@@ -59,6 +59,7 @@ Select the backend with `ODE_ADAPTER_FHIR_BACKEND` (default `generic-r4`).
 | Generic R4 | `generic-r4` | any conformant R4 server (e.g. HAPI); default | — |
 | OnyxOS | `onyx` | server-specific PUT/upsert loading | — |
 | Medplum | `medplum` | Medplum 5.1.x; OAuth2 SMART Backend Services auth + Medplum-safe search | `ODE_ADAPTER_MEDPLUM_CLIENT_ID`, `ODE_ADAPTER_MEDPLUM_CLIENT_SECRET`, `ODE_ADAPTER_MEDPLUM_TOKEN_URL` (optional; defaults to `<origin>/oauth2/token`) |
+| OHIA test server | `ohia-test-server` | the connectathon server: shared bearer token, `/ode/receive/{useCase}` delivery with ARex image callback, receipts (see below) | `ODE_ADAPTER_ODE_BEARER_TOKEN`, `ODE_ADAPTER_ODE_DELIVERY`, `ODE_ADAPTER_ODE_USE_CASE` |
 
 The Medplum backend runs the `client_credentials` grant, caches the bearer token
 in-process (refreshing 60s early), retries once on a 401, and sends
@@ -72,6 +73,128 @@ export ODE_ADAPTER_ODE_BASE_URL=https://your-project.medplum.com/fhir/R4
 export ODE_ADAPTER_MEDPLUM_CLIENT_ID=...        # SMART Backend Services client
 export ODE_ADAPTER_MEDPLUM_CLIENT_SECRET=...    # keep out of logs / VCS
 ```
+
+---
+
+## `ohia-test-server` quick start
+
+The `ohia-test-server` backend drives the OHIA FHIR test server
+([contract](../spec/contract/ohia-test-server.md)). The adapter delivers the referral
+(with images published under an ARex manifest the *bridge* serves), then the server
+calls back to the bridge and pulls the images; you read the result as a **receipt**.
+
+```bash
+pip install -e ".[server,arex]"          # fastapi + cryptography + httpx
+
+# 1. The stand-in (no network, nothing to configure): the whole loop in-process
+python samples/demo_test_server.py
+
+# 2. The real server. Replace the placeholders; never commit real values.
+export ODE_ADAPTER_FHIR_BACKEND=ohia-test-server
+export ODE_ADAPTER_DRY_RUN=false
+export ODE_ADAPTER_ODE_BASE_URL="https://<server-host>"       # server ROOT: no /fhir
+export ODE_ADAPTER_ODE_BEARER_TOKEN="<your-token>"            # never logged or echoed
+export ODE_ADAPTER_ODE_USE_CASE=uc04a                         # uc03 | uc04a | uc07
+export ODE_ADAPTER_BRIDGE_PUBLIC_BASE_URL="https://<bridge-host>"   # https, public
+export ODE_ADAPTER_AREX_CLIENTS_FILE=./arex-clients.json      # registers the server (below)
+export ODE_ADAPTER_AREX_PRIVATE_KEY=./bridge-arex-key.pem     # only to PULL from dental systems
+python samples/demo_test_server.py --live --use-case uc04a --port 8000
+# or run the service:  uvicorn ode_adapter.app:app   (the bridge's ARex server is at /arex)
+```
+
+Before the server can call back, **register it with the bridge** (client id
+`ohia-test-server`, `RS384`, public key at `GET https://<server-host>/arex/jwks.json`,
+identity at `GET https://<server-host>/ode/identity` with the token) in the clients
+file, in the same shape as the server's own `clients.json`:
+
+```json
+{"clients": [{"clientId": "ohia-test-server",
+              "requestingOrganization": "Organization/org-restorative-dental-tx",
+              "organizationsByUseCase": {"uc04a": "Organization/org-barton-springs-dental"},
+              "jwks": {"keys": [{"kty": "RSA", "kid": "ohia-server-1", "alg": "RS384",
+                                 "n": "<modulus>", "e": "AQAB"}]}}]}
+```
+
+(`--live` fetches the identity and key for you.) Read the result:
+`GET /episodes/{referral_id}/inbox` returns the receipt (`state`: `submitted` →
+`pending` → `complete` | `failed` | `interrupted`, plus `findings` and per-object
+status) and the episode's loss notes; receipt findings are loss notes too.
+
+Delivery (`ODE_ADAPTER_ODE_DELIVERY`): `receive` (default) `POST /ode/receive/{use_case}`
+with the ARex callback and a receipt; `hie` `POST /hie/connie/fhir`; `store`
+`POST /fhir` (stored, no ARex callback, no receipt). HTTP 422/413/415 from the server
+become a 422 at the bridge (never retried); 401/502 a 502 (the message never contains
+the token).
+
+---
+
+## Attachments (ARex)
+
+Implements [`spec/mapping/attachments.md`](../spec/mapping/attachments.md). The bridge
+plays both ARex roles:
+
+| Case | What the bridge does | Code |
+|---|---|---|
+| 1 inbound (physician → dentist) | extracts `observationMedia` (type from the bytes, size, SHA-256; inbound ceiling + loss note), then per `attachment_delivery`: **`arex`** — publishes a manifest `List` + content-entry `DocumentReference`s on its own content server, puts them in the referral Bundle (`PUT`, urls under `bridge_public_base_url`), links them to the ServiceRequest (`supportingInfo`), Task (`input`) and patient; **`inline`** — `DocumentReference.attachment.data` | `ccda_to_fhir.py`, `attachments.py`, `arex_server.py` |
+| 2 outbound, small | pulls via ARex (verified), embeds as `observationMedia` | `arex_client.py`, `fhir_to_ccda.py` |
+| 3 outbound, large | mints a signed expiring **capability link** (HMAC, TTL = min(`capability_link_ttl_days`, manifest expiry)); `GET /attachments/{token}` pulls via ARex at click time, verifies, **streams** the bytes (never redirects), audit-logs each retrieval; retracted/expired → explanatory page (410) | `capability_links.py`, `engine.retrieve_attachment`, `app.py` |
+
+Ports: `ContentFetcher` (plugin `("fetcher","arex")`) and `ContentPublisher`
+(`("publisher","arex-server")` or `("publisher","none")`). The consumer follows
+*Pulling* (discovery, RS384/ES384 assertion, one token per manifest, published-manifest
+check, size + SHA-256 before anything is kept) and the safety rules (https, public
+address, ARex origin only, **no redirects**, 20 objects / 10 MB / 50 MB); gaps are
+named findings (shared codes with the test server). The manifest signature is **not
+verified** and is always reported as `SIGNATURE_NOT_VERIFIED`. The content server
+serves `/arex/.well-known/smart-configuration`, `/arex/jwks.json`,
+`POST /arex/auth/token` (`private_key_jwt`; every assertion failure is the same
+`401 invalid_client`), `GET /arex/List/{id}`, `GET /arex/Binary/{id}` (raw, FHIR
+`Binary`, `Range`); a token (300 s) opens one manifest only; not entitled = 404, never
+403; digests are checked before serving; expiry and retraction end retrieval.
+
+Core stays zero-dependency: signing/verifying needs `cryptography` and the transport
+`httpx` (extra `arex`), imported lazily with a clear error if missing.
+`pip install -e ".[server,arex]"`.
+
+### Configuration
+
+All settings are environment variables with the prefix `ODE_ADAPTER_`.
+
+| Setting (`Settings` field) | Env suffix | Default | Meaning |
+|---|---|---|---|
+| `ode_native_bearer_token` | `ODE_BEARER_TOKEN` | — | test-server shared token; never logged |
+| `ode_delivery` | `ODE_DELIVERY` | `receive` | `receive` \| `hie` \| `store` |
+| `ode_use_case` | `ODE_USE_CASE` | `uc03` | `uc03` \| `uc04a` \| `uc07` (for `receive`) |
+| `attachment_delivery` | `ATTACHMENT_DELIVERY` | `inline` (`arex` when the backend is `ohia-test-server`) | case 1 mode |
+| `attachment_embed_max_bytes` | `ATTACHMENT_EMBED_MAX_BYTES` | 524288 | embed if ≤, else link (outbound) |
+| `attachment_inbound_max_bytes` | `ATTACHMENT_INBOUND_MAX_BYTES` | 524288 | inbound ceiling |
+| `capability_link_ttl_days` | `CAPABILITY_LINK_TTL_DAYS` | 7 | link lifetime (capped at manifest expiry) |
+| `capability_link_secret` | `CAPABILITY_LINK_SECRET` | random per process | HMAC key; set it or links die on restart |
+| `bridge_public_base_url` | `BRIDGE_PUBLIC_BASE_URL` | — | base for capability links **and** ARex content URLs; https + public in `arex` mode |
+| `arex_client_id` | `AREX_CLIENT_ID` | the adapter id | the bridge's ARex client id |
+| `arex_private_key` | `AREX_PRIVATE_KEY` | — | PEM file path or PEM text; never logged; public half at `/arex/jwks.json` |
+| `arex_kid` | `AREX_KID` | RFC 7638-style thumbprint | `kid` of the signing key |
+| `arex_manifest_ttl_days` | `AREX_MANIFEST_TTL_DAYS` | 30 | `arex-expires` on published manifests |
+| `arex_allow_insecure_targets` | `AREX_ALLOW_INSECURE_TARGETS` | `false` | **test only**: allow `http` + non-public addresses |
+| `arex_clients_file` | `AREX_CLIENTS_FILE` | — | JSON registry of ARex clients allowed to pull (shape above) |
+| `arex_data_dir` | `AREX_DATA_DIR` | `./arex-data` | where published bytes and manifests are stored |
+| `arex_receiver_client_id` | `AREX_RECEIVER_CLIENT_ID` | `ohia-test-server` | which registered client receives case-1 manifests |
+| `content_fetcher` / `content_publisher` | `CONTENT_FETCHER` / `CONTENT_PUBLISHER` | `arex` / `arex-server` when delivery is `arex`, else `none` | plugin selection |
+
+### What is NOT verified
+
+- **No live test server was available.** Everything is tested against in-process
+  stand-ins written from the server's docs and Java source (`tests/arex_support.py`);
+  `--live` in the demo and the live paths of the `ohia-test-server` backend are
+  untested against the real thing.
+- No real DNS/TLS/network: the public-address rule is tested with a stub resolver;
+  DNS rebinding between the check and the connection is **not** closed.
+- The manifest signature is not verified (the draft defines no canonical form).
+- The `arex-manifest` `authorization_details` type is the test server's own choice.
+- PDFs and other non-image types are embedded as `observationMedia` as the spec says;
+  C-CDA's observationMedia value set is images, so a strict receiver may not render them.
+- Capability-link audit entries are logged (`ode_adapter.audit`) and kept in memory;
+  there is no persistent audit store. The correlation store is still in-memory.
 
 ---
 
@@ -105,6 +228,9 @@ the dental system (ODE Native) is the Referral Recipient / COW Fulfiller.
 | `POST /360x/inbound` | a Direct/XDM receiver | accept an unpacked XDM envelope, drive ODE Native |
 | `POST /ode/task-event` | a FHIR Subscription callback | accept an ODE Task change, emit outbound 360X |
 | `GET /episodes` | — | inspect the correlation store |
+| `GET /episodes/{id}/inbox` | a PMS/EHR inbox | the FHIR the bridge wrote, the delivery **receipt** state and the episode's loss notes |
+| `GET /attachments/{token}` | a human click | capability link (case 3): pull via ARex now, verify, stream |
+| `/arex/*` | an ARex content server | discovery, `jwks.json`, token, `List`, `Binary` (when the publisher is `arex-server`) |
 | `GET /healthz` | — | liveness |
 
 The `InboundEnvelope` is the unpacked output of a Direct message (v2 + C-CDA);
@@ -159,7 +285,7 @@ narrative section and emits **loss notes** rather than dropping it:
 | CDT procedures (`http://www.ada.org/cdt`) | `Procedure.code` | narrative only |
 | Tooth numbering (Universal / FDI ISO 3950) | `bodySite` (ODE ext.) | narrative only |
 | Periodontal observations | ODE perio `Observation` | narrative only |
-| Radiographs / images | `DocumentReference` / `Media` | attachment, metadata lost |
+| Radiographs / images | `DocumentReference` (ARex content entry) / `Media` | embedded or linked attachment; manifest, digest and retrieval metadata reduced to a loss note |
 
 This asymmetry is the architectural argument for **ODE Native end-to-end**: the
 dentist-to-dentist and FHIR-HIE paths avoid the loss entirely.
@@ -175,6 +301,11 @@ dentist-to-dentist and FHIR-HIE paths avoid the loss entirely.
 - Outbound `PCC-57` Referral Outcome → C-CDA Consultation Note from Task + result
   resources, with the dental loss profile applied and loss notes surfaced.
 - Episode correlation across both directions; tolerant handling of an orphan `PCC-58`.
+
+- Attachments (ARex): inbound `observationMedia` extraction and delivery (inline or
+  ARex manifest), outbound pull/embed/capability link, the bridge's ARex content server,
+  the `ohia-test-server` backend with receipts (see **Attachments (ARex)** and its
+  *What is NOT verified*).
 
 **Stubbed / extension points (clearly marked in code):**
 - `PCC-56` accept/decline, `PCC-59` interim, `PCC-60`/`PCC-61` scheduling — the
@@ -222,7 +353,13 @@ delayed/out-of-order messages; and record `Provenance`/`AuditEvent` across the b
 ```
 ode_adapter/
   config.py         versions, terminology systems, LOINC codes, plugin selection
-  ports.py          FhirBackend / IheCodec / IheOutboundTransport interfaces
+  ports.py          FhirBackend / IheCodec / IheOutboundTransport / ContentFetcher / ContentPublisher
+  attachments.py    attachments through the engine (inbound case 1, outbound cases 2/3)
+  arex_common.py    ARex profiles/extensions, content sniffing, URL safety guard (stdlib)
+  arex_jwt.py       RS384/ES384 JWS (needs the `arex` extra, imported lazily)
+  arex_client.py    ARex consumer = ContentFetcher "arex"
+  arex_server.py    ARex content server = ContentPublisher "arex-server" + HTTP router
+  capability_links.py  signed, expiring capability links (stdlib HMAC)
   registry.py       plugin registry (name -> class; entry points)
   xdm.py            Layer 1 transport: XDM envelope model (in/out)
   hl7v2.py          Layer 1 transport: minimal v2 parse/build
@@ -236,12 +373,14 @@ ode_adapter/
     fhir/generic_r4.py   any conformant R4 server (default)
     fhir/onyx.py         OnyxOS (server-specific loading)
     fhir/medplum.py      Medplum 5.1.x (OAuth2 backend services + strict search)
+    fhir/ohia_test_server.py  OHIA test server (bearer token, receive/hie/store, receipts)
     ihe/json_envelope.py default codec + capture transport
     ihe/xdm_zip.py       real XDM ZIP codec (scaffold)
     ihe/direct_smtp.py   Direct/SMTP send (scaffold)
 samples/
   referral_request.xml   sample C-CDA Referral Note (dental clearance)
   demo.py                runnable end-to-end demo (no server needed)
+  demo_test_server.py    referral + images to the test server (stand-in; --live for the real one)
   inbound_pcc55.json     generated by demo; use with curl
 ```
 

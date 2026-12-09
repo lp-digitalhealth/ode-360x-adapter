@@ -356,7 +356,8 @@ class FakeTestServer:
             r = s.receipts.get(rid)
             if r is None:
                 return Response(status_code=404)
-            if r["state"] == "pending" and s.bridge_http is not None:
+            has_manifest = any(ac.is_manifest(e["resource"]) for e in r["bundle"]["entry"])
+            if r["state"] == "pending" and (s.bridge_http is not None or not has_manifest):
                 s._callback(r)
             return {k: v for k, v in r.items() if k != "bundle"}
 

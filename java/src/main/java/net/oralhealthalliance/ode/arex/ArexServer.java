@@ -43,7 +43,8 @@ public final class ArexServer implements ContentPublisher {
     private static final Duration MAX_ASSERTION_LIFETIME = Duration.ofMinutes(5);
     private static final Duration SKEW = Duration.ofSeconds(30);
     private static final String ASSERTION_TYPE = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer";
-    private static final Set<String> SCOPES = Set.of("system/List.rs", "system/Binary.r");
+    private static final Set<String> SCOPES = Set.of("system/List.rs", "system/List.r", "system/Binary.r",
+            "system/DocumentReference.r", "system/Provenance.r");
     private static final Pattern RANGE = Pattern.compile("bytes=(\\d*)-(\\d*)");
 
     private record Client(String clientId, String organization, Map<String, Object> jwk, PublicKey key) {}

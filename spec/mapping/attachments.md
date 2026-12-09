@@ -233,7 +233,7 @@ Used by case 1 in mode `arex`. The bridge exposes, under `<bridge_public_base_ur
 |---|---|---|
 | `GET /.well-known/smart-configuration` | open | `issuer`, `token_endpoint`, `grant_types_supported` `["client_credentials"]`, `token_endpoint_auth_methods_supported` `["private_key_jwt"]`, `token_endpoint_auth_signing_alg_values_supported` `["RS384","ES384"]`, `scopes_supported`, `authorization_details_types_supported` `["arex-manifest"]` |
 | `GET /jwks.json` | open | The bridge's **public** key (`application/jwk-set+json`), so a receiver can verify the bridge when the bridge pulls from it |
-| `POST /auth/token` | signed assertion | Accepts scopes `system/List.rs`, `system/List.r`, `system/Binary.r` (the test server's own client requests `List.r`); issues an opaque access token valid for **one manifest**, **300 seconds**; every failure of the assertion returns the same `401 invalid_client` |
+| `POST /auth/token` | signed assertion | Accepts scopes `system/List.rs`, `system/List.r`, `system/Binary.r`, `system/DocumentReference.r` and `system/Provenance.r` (other ARex clients request the longer set; the test server's own requests `List.r`) and advertises only `system/List.rs` and `system/Binary.r`; issues an opaque access token valid for **one manifest**, **300 seconds**; every failure of the assertion returns the same `401 invalid_client` |
 | `GET /List/{manifestId}` | ARex token | The manifest |
 | `GET /Binary/{id}` | ARex token | Raw bytes with the declared type (or a FHIR `Binary` for `Accept: application/fhir+json`); `Range` supported |
 
@@ -320,6 +320,9 @@ recipient is never left guessing:
 - DICOM volumes MUST use ImagingStudy + WADO-RS/DICOMweb, never embedding.
 
 ## Open items
+
+- The capability-link route is a bridge detail; the Python reference serves it at `GET /attachments/{token}`.
+- C-CDA's `observationMedia` image value set does not cover PDFs; a PDF is carried as a capability link (case 3), or embedded only where the receiver accepts it, and the loss note says which.
 
 - The `authorization_details` `type` value `arex-manifest` is **the test server's own
   choice**; the ARex draft read so far does not name one.

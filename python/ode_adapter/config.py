@@ -175,19 +175,19 @@ class Settings:
         repr=False)
     # receive -> POST /ode/receive/{use_case} | hie -> POST /hie/connie/fhir |
     # store -> POST /fhir (a plain transaction: stored, no ARex callback).
-    ode_delivery: str = os.getenv("ODE_ADAPTER_ODE_DELIVERY", "receive")
-    ode_use_case: str = os.getenv("ODE_ADAPTER_ODE_USE_CASE", "uc03")
+    ode_delivery: str = field(default_factory=lambda: os.getenv("ODE_ADAPTER_ODE_DELIVERY", "receive"))
+    ode_use_case: str = field(default_factory=lambda: os.getenv("ODE_ADAPTER_ODE_USE_CASE", "uc03"))
 
     # --- Attachments (spec/mapping/attachments.md) ---
     # "inline" | "arex". Empty = the spec default: `arex` for the ohia-test-server
     # backend, `inline` otherwise (see resolved_attachment_delivery()).
-    attachment_delivery: str = os.getenv("ODE_ADAPTER_ATTACHMENT_DELIVERY", "")
-    attachment_embed_max_bytes: int = int(
-        os.getenv("ODE_ADAPTER_ATTACHMENT_EMBED_MAX_BYTES", str(512 * 1024)))
-    attachment_inbound_max_bytes: int = int(
-        os.getenv("ODE_ADAPTER_ATTACHMENT_INBOUND_MAX_BYTES", str(512 * 1024)))
-    capability_link_ttl_days: float = float(
-        os.getenv("ODE_ADAPTER_CAPABILITY_LINK_TTL_DAYS", "7"))
+    attachment_delivery: str = field(default_factory=lambda: os.getenv("ODE_ADAPTER_ATTACHMENT_DELIVERY", ""))
+    attachment_embed_max_bytes: int = field(default_factory=lambda: int(
+        os.getenv("ODE_ADAPTER_ATTACHMENT_EMBED_MAX_BYTES", str(512 * 1024))))
+    attachment_inbound_max_bytes: int = field(default_factory=lambda: int(
+        os.getenv("ODE_ADAPTER_ATTACHMENT_INBOUND_MAX_BYTES", str(512 * 1024))))
+    capability_link_ttl_days: float = field(default_factory=lambda: float(
+        os.getenv("ODE_ADAPTER_CAPABILITY_LINK_TTL_DAYS", "7")))
     # HMAC key for capability links. Empty = a random per-process key (links stop
     # working on restart; set it for any real deployment). Never logged.
     capability_link_secret: str = field(
@@ -195,32 +195,32 @@ class Settings:
         repr=False)
     # Base for capability links AND the bridge's ARex content URLs. MUST be https and
     # public in arex mode (the receiver refuses anything else).
-    bridge_public_base_url: str = os.getenv("ODE_ADAPTER_BRIDGE_PUBLIC_BASE_URL", "")
+    bridge_public_base_url: str = field(default_factory=lambda: os.getenv("ODE_ADAPTER_BRIDGE_PUBLIC_BASE_URL", ""))
 
     # --- ARex (consumer + content server) ---
     # The bridge's ARex client id; empty = the adapter id.
-    arex_client_id: str = os.getenv("ODE_ADAPTER_AREX_CLIENT_ID", "")
+    arex_client_id: str = field(default_factory=lambda: os.getenv("ODE_ADAPTER_AREX_CLIENT_ID", ""))
     # Signing key: a path to a PEM file, or the PEM itself. Never logged. The public
     # half is served at <bridge_public_base_url>/arex/jwks.json.
     arex_private_key: str = field(
         default_factory=lambda: os.getenv("ODE_ADAPTER_AREX_PRIVATE_KEY", ""),
         repr=False)
-    arex_kid: str = os.getenv("ODE_ADAPTER_AREX_KID", "")
-    arex_manifest_ttl_days: float = float(
-        os.getenv("ODE_ADAPTER_AREX_MANIFEST_TTL_DAYS", "30"))
+    arex_kid: str = field(default_factory=lambda: os.getenv("ODE_ADAPTER_AREX_KID", ""))
+    arex_manifest_ttl_days: float = field(default_factory=lambda: float(
+        os.getenv("ODE_ADAPTER_AREX_MANIFEST_TTL_DAYS", "30")))
     # TEST ONLY: allow http and non-public addresses. Production MUST leave false.
-    arex_allow_insecure_targets: bool = os.getenv(
-        "ODE_ADAPTER_AREX_ALLOW_INSECURE_TARGETS", "false").lower() == "true"
+    arex_allow_insecure_targets: bool = field(default_factory=lambda: os.getenv(
+        "ODE_ADAPTER_AREX_ALLOW_INSECURE_TARGETS", "false").lower() == "true")
     # Content server: client registry (JSON like the test server's clients.json),
     # where bytes are stored, which client/organization receives manifests.
-    arex_clients_file: str = os.getenv("ODE_ADAPTER_AREX_CLIENTS_FILE", "")
-    arex_data_dir: str = os.getenv("ODE_ADAPTER_AREX_DATA_DIR", "./arex-data")
-    arex_receiver_client_id: str = os.getenv(
-        "ODE_ADAPTER_AREX_RECEIVER_CLIENT_ID", "ohia-test-server")
+    arex_clients_file: str = field(default_factory=lambda: os.getenv("ODE_ADAPTER_AREX_CLIENTS_FILE", ""))
+    arex_data_dir: str = field(default_factory=lambda: os.getenv("ODE_ADAPTER_AREX_DATA_DIR", "./arex-data"))
+    arex_receiver_client_id: str = field(default_factory=lambda: os.getenv(
+        "ODE_ADAPTER_AREX_RECEIVER_CLIENT_ID", "ohia-test-server"))
     # Plugin selection for the two ARex ports. Empty = fetcher "arex"; publisher
     # "arex-server" when attachment delivery is arex, else "none".
-    content_fetcher: str = os.getenv("ODE_ADAPTER_CONTENT_FETCHER", "arex")
-    content_publisher: str = os.getenv("ODE_ADAPTER_CONTENT_PUBLISHER", "")
+    content_fetcher: str = field(default_factory=lambda: os.getenv("ODE_ADAPTER_CONTENT_FETCHER", "arex"))
+    content_publisher: str = field(default_factory=lambda: os.getenv("ODE_ADAPTER_CONTENT_PUBLISHER", ""))
 
     def resolved_attachment_delivery(self) -> str:
         if self.attachment_delivery:
