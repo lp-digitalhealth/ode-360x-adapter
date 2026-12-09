@@ -139,6 +139,12 @@ public static class Config
     private static string Env(string key, string fallback) =>
         Environment.GetEnvironmentVariable(key) is { Length: > 0 } v ? v : fallback;
 
+    private static string? EnvOrNull(string key) =>
+        Environment.GetEnvironmentVariable(key) is { Length: > 0 } v ? v : null;
+
+    private static long EnvLong(string key, long fallback) =>
+        long.TryParse(Environment.GetEnvironmentVariable(key), out var v) ? v : fallback;
+
     public static class Settings
     {
         public static string OdeNativeBaseUrl =>
@@ -153,6 +159,33 @@ public static class Config
         public static string AdapterId => Env("ODE_ADAPTER_ID", "ohia-360ode-adapter");
         public static string IheOutboundUrl =>
             Env("ODE_ADAPTER_IHE_OUTBOUND_URL", "http://localhost:9000/360x/receive");
+
+        // --- ohia-test-server backend (spec/contract/ohia-test-server.md) ---
+        /// <summary>The shared access token. Never log it or echo it in an error.</summary>
+        public static string? OdeBearerToken => EnvOrNull("ODE_ADAPTER_ODE_BEARER_TOKEN");
+        /// <summary>receive | hie | store.</summary>
+        public static string OdeDelivery => Env("ODE_ADAPTER_ODE_DELIVERY", "receive");
+        /// <summary>uc03 | uc04a | uc07 (the {useCase} of POST /ode/receive/{useCase}).</summary>
+        public static string OdeUseCase => Env("ODE_ADAPTER_ODE_USE_CASE", "uc03");
+
+        // --- attachments / ARex (spec/mapping/attachments.md, Adapter configuration) ---
+        /// <summary>inline | arex. Default inline (arex for the ohia-test-server backend).</summary>
+        public static string AttachmentDelivery =>
+            Env("ODE_ADAPTER_ATTACHMENT_DELIVERY", FhirBackend == "ohia-test-server" ? "arex" : "inline");
+        public static long AttachmentEmbedMaxBytes => EnvLong("ODE_ADAPTER_ATTACHMENT_EMBED_MAX_BYTES", 512 * 1024);
+        public static long AttachmentInboundMaxBytes => EnvLong("ODE_ADAPTER_ATTACHMENT_INBOUND_MAX_BYTES", 512 * 1024);
+        /// <summary>Base for capability links and the bridge's ARex content URLs (https://&lt;bridge-host&gt;).</summary>
+        public static string? BridgePublicBaseUrl => EnvOrNull("ODE_ADAPTER_BRIDGE_PUBLIC_BASE_URL");
+        /// <summary>The bridge's ARex client id; defaults to the adapter id.</summary>
+        public static string ArexClientId => Env("ODE_ADAPTER_AREX_CLIENT_ID", AdapterId);
+        /// <summary>The bridge's signing key, PEM (RSA >= 2048 or EC P-384). Never logged.</summary>
+        public static string? ArexPrivateKey => EnvOrNull("ODE_ADAPTER_AREX_PRIVATE_KEY");
+        /// <summary>Path to a JSON file: [{"clientId":..,"organizations":["Organization/.."],"jwks":{"keys":[..]}}].</summary>
+        public static string? ArexClientsFile => EnvOrNull("ODE_ADAPTER_AREX_CLIENTS_FILE");
+        public static int ArexManifestTtlDays => (int)EnvLong("ODE_ADAPTER_AREX_MANIFEST_TTL_DAYS", 30);
+        /// <summary>TEST ONLY: allow http and private/loopback addresses when pulling.</summary>
+        public static bool ArexAllowInsecureTargets =>
+            Env("ODE_ADAPTER_AREX_ALLOW_INSECURE_TARGETS", "false").ToLowerInvariant() == "true";
 
         public static double RequestTimeoutSeconds => 30.0;
     }

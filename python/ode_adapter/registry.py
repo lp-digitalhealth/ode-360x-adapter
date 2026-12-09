@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from typing import Type
 
-KINDS = ("fhir", "codec", "transport")
+KINDS = ("fhir", "codec", "transport", "fetcher", "publisher")
 _REGISTRY: dict[str, dict[str, type]] = {k: {} for k in KINDS}
 _ENTRY_POINTS_LOADED = False
 

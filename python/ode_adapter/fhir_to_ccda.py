@@ -15,13 +15,14 @@ architectural argument for ODE Native end-to-end.
 """
 from __future__ import annotations
 
+import base64
 import html
 from datetime import datetime, timezone
 
 from . import config
 
 CDA_HEADER_TEMPLATE = """<?xml version="1.0" encoding="UTF-8"?>
-<ClinicalDocument xmlns="urn:hl7-org:v3">
+<ClinicalDocument xmlns="urn:hl7-org:v3" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
   <realmCode code="US"/>
   <typeId root="2.16.840.1.113883.1.3" extension="POCD_HD000040"/>
   <templateId root="2.16.840.1.113883.10.20.22.1.4"/>
@@ -76,10 +77,15 @@ def _is_dental(coding: dict) -> bool:
 
 
 def build_consultation_note(*, patient: dict | None, result_resources: list[dict],
-                            interim: bool = False) -> tuple[str, list[str]]:
+                            interim: bool = False,
+                            attachments: list | None = None
+                            ) -> tuple[str, list[str]]:
     """Return (cda_xml, loss_notes).
 
     `loss_notes` lists dental-origin items that could only be carried as narrative.
+    `attachments` (attachments.OutboundAttachment) are rendered as a "Key images"
+    section: embedded ones as base64 `observationMedia`, large ones as a capability
+    link in the narrative.
     """
     sections: list[str] = []
     loss_notes: list[str] = []
@@ -120,6 +126,9 @@ def build_consultation_note(*, patient: dict | None, result_resources: list[dict
         sections.append(SECTION_TEMPLATE.format(
             code="34109-9", name="Note", title="Dental Findings (narrative)",
             text=dental_text))
+
+    if attachments:
+        sections.append(_attachments_section(attachments))
 
     doc_name = "Consultation Note"
     title = "Interim Consultation Note" if interim else "Referral Outcome — Consultation Note"
@@ -421,6 +430,39 @@ def _section_with_entries(code: str, name: str, title: str,
 
 
 # --------------------------------------------------------------------------- #
+def _attachments_section(attachments: list) -> str:
+    """Supporting images: embedded -> observationMedia + renderMultiMedia narrative;
+    link -> a linkHtml in the narrative (human retrieval)."""
+    items: list[str] = []
+    entries: list[str] = []
+    n = 0
+    for a in attachments:
+        if a.kind == "embed":
+            n += 1
+            mid = f"MEDIA{n}"
+            items.append(f'<item>{_esc(a.title)}<renderMultiMedia '
+                         f'referencedObject="{mid}"><caption>{_esc(a.title)}'
+                         '</caption></renderMultiMedia></item>')
+            entries.append(
+                f'<entry><observationMedia classCode="OBS" moodCode="EVN" ID="{mid}">'
+                '<templateId root="2.16.840.1.113883.10.20.6.2.1"/>'
+                f'<value xsi:type="ED" mediaType="{_esc(a.content_type)}" '
+                f'representation="B64">{base64.b64encode(a.data).decode("ascii")}'
+                '</value></observationMedia></entry>')
+        else:
+            items.append(f'<item>{_esc(a.title)} ({_esc(a.content_type)}, {a.size} bytes): '
+                         f'<linkHtml href="{_esc(a.url)}">retrieve image</linkHtml> '
+                         f'(link expires {_esc(a.expires or "")})</item>')
+    text = "<list>" + "\n".join(items) + "</list>"
+    return ("    <component><section>\n"
+            '      <code code="55113-5" codeSystem="2.16.840.1.113883.6.1" '
+            'displayName="Key images"/>\n'
+            "      <title>Supporting images</title>\n"
+            f"      <text>{text}</text>\n"
+            f"      {''.join(entries)}\n"
+            "    </section></component>")
+
+
 def _first_display(code: dict) -> str:
     for c in code.get("coding", []):
         if c.get("display"):

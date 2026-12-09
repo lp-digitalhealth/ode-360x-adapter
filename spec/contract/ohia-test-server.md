@@ -30,7 +30,8 @@ It satisfies the same [`FhirBackend`](ports.md) methods as `generic-r4`. It diff
 | `update_request_status` | `PATCH {base}/fhir/ServiceRequest/{id}` | |
 | `get_task` | `GET {base}/fhir/Task/{id}` | |
 | `fetch_results` | `GET {base}/fhir/{Type}/{id}` for each `Task.output` reference | |
-| `find_by_referral` | `GET {base}/fhir/Task?identifier=urn:ohia:referral-id\|<id>` and the same on `ServiceRequest`; plus, when an episode holds a receipt id, `GET {base}/ode/receipts/{id}` for the callback result | The server defines no `referral-id` search parameter; use `identifier`. |
+| `find_by_referral` | `GET {base}/fhir/Task?identifier=urn:ohia:referral-id\|<id>` and the same on `ServiceRequest` | Returns **FHIR resources only**. The server defines no `referral-id` search parameter; use `identifier`. |
+| `receipt_id_for(episode)` / `read_receipt(id)` (backend-specific, not on the `FhirBackend` port) | `GET {base}/ode/receipts/{id}` | A receipt is **not** a FHIR resource; it is never returned from `find_by_referral`. The engine keeps the receipt id on the episode and the episode inbox shows the receipt beside the resources. |
 | `watch_tasks` | not supported | The server delivers no Subscription notifications; the bridge stays message-driven. |
 
 ## Receipts and the ARex callback

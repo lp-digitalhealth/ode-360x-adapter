@@ -117,6 +117,26 @@ app.MapGet("/episodes/{referralId}/inbox", (string referralId) =>
     return Results.Text(o.ToJsonString(), "application/json");
 });
 
+// ARex content server ("arex-server"): served only when ODE_ADAPTER_BRIDGE_PUBLIC_BASE_URL and
+// ODE_ADAPTER_AREX_PRIVATE_KEY are set. Routes under /arex: smart-configuration, jwks.json, auth/token,
+// List/{id}, Binary/{id} (see spec/mapping/attachments.md). The public base URL must be https in production.
+var arex = Ode.Adapter.Plugins.BuiltinPlugins.ArexServer;
+if (arex != null)
+{
+    app.MapMethods("/arex/{**path}", new[] { "GET", "POST" }, async (HttpContext ctx) =>
+    {
+        using var ms = new MemoryStream();
+        await ctx.Request.Body.CopyToAsync(ms);
+        var headers = ctx.Request.Headers.ToDictionary(h => h.Key, h => h.Value.ToString());
+        var rel = ctx.Request.Path.Value!["/arex".Length..];
+        var r = arex.Handle(new Ode.Adapter.Plugins.Arex.ArexRequest(ctx.Request.Method, rel, headers, ms.ToArray()));
+        ctx.Response.StatusCode = r.Status;
+        ctx.Response.ContentType = r.ContentType;
+        foreach (var h in r.Headers ?? new Dictionary<string, string>()) ctx.Response.Headers[h.Key] = h.Value;
+        await ctx.Response.Body.WriteAsync(r.Body);
+    });
+}
+
 app.Run();
 
 // Serialize a handler result (Dictionary<string, object?>) to JSON, cloning JsonNodes

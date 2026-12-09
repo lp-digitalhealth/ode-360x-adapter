@@ -177,12 +177,13 @@ as the test server reads it:
 3. **Assertion.** A JWT signed with the bridge's key: header `alg` `RS384` (RSA ≥ 2048)
    or `ES384` (P-384) and `kid`; claims `iss` = `sub` = the bridge's client id, `aud` =
    the `token_endpoint` **exactly**, `exp` ≤ 2 minutes ahead (the ceiling is 5), unique
-   `jti`. Every assertion is used once.
+   `jti`. A verifier tolerates 30 seconds of clock skew on `exp`/`nbf`. Every assertion is used once.
 4. **Token.** `POST <token_endpoint>`, `application/x-www-form-urlencoded`:
    `grant_type=client_credentials`,
    `client_assertion_type=urn:ietf:params:oauth:client-assertion-type:jwt-bearer`,
-   `client_assertion=<jwt>`, `scope=system/List.rs system/Binary.r` (plus
-   `system/DocumentReference.r system/Provenance.r` where the server offers them), and
+   `client_assertion=<jwt>`, `scope=system/List.rs system/Binary.r` (add
+   `system/DocumentReference.r` or `system/Provenance.r` **only if** the server's
+   `scopes_supported` lists them; the OHIA test server offers just `system/List.rs` and `system/Binary.r`), and
    `authorization_details=[{"type":"arex-manifest","manifest":"<manifest id>"}]`.
    **One token per manifest.** If the server advertises a different type, use its first;
    record `AUTHORIZATION_DETAILS_TYPE_ADJUSTED`. A transport error on the token request
@@ -232,7 +233,7 @@ Used by case 1 in mode `arex`. The bridge exposes, under `<bridge_public_base_ur
 |---|---|---|
 | `GET /.well-known/smart-configuration` | open | `issuer`, `token_endpoint`, `grant_types_supported` `["client_credentials"]`, `token_endpoint_auth_methods_supported` `["private_key_jwt"]`, `token_endpoint_auth_signing_alg_values_supported` `["RS384","ES384"]`, `scopes_supported`, `authorization_details_types_supported` `["arex-manifest"]` |
 | `GET /jwks.json` | open | The bridge's **public** key (`application/jwk-set+json`), so a receiver can verify the bridge when the bridge pulls from it |
-| `POST /auth/token` | signed assertion | Issues an opaque access token valid for **one manifest**, **300 seconds**; every failure of the assertion returns the same `401 invalid_client` |
+| `POST /auth/token` | signed assertion | Accepts scopes `system/List.rs`, `system/List.r`, `system/Binary.r` (the test server's own client requests `List.r`); issues an opaque access token valid for **one manifest**, **300 seconds**; every failure of the assertion returns the same `401 invalid_client` |
 | `GET /List/{manifestId}` | ARex token | The manifest |
 | `GET /Binary/{id}` | ARex token | Raw bytes with the declared type (or a FHIR `Binary` for `Accept: application/fhir+json`); `Range` supported |
 
