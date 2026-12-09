@@ -115,3 +115,24 @@ to a **complete, fully-documented reference implementation (v1.0)**.
 - [ ] `P1` **`pyproject.toml`** — proper packaging, pinned deps, console entry point.
 - [ ] `P1` **Versioning + tags** — semantic version; `v1.0.0` when the Definition of Done is met.
 - [ ] `P1` **Release notes** per tag; cut a **Connectathon build** tag for July.
+
+---
+
+## 11. Attachments (ARex) & `ohia-test-server` backend
+
+*(spec: `spec/mapping/attachments.md`, `spec/contract/ohia-test-server.md`; checklist in `spec/contract/conformance-checklist.md`)*
+
+- [x] `P0` **Config** — `ode_native_bearer_token`, `ode_delivery`, `ode_use_case`, `attachment_delivery`, `attachment_embed_max_bytes`, `attachment_inbound_max_bytes`, `capability_link_ttl_days`, `bridge_public_base_url`, `arex_client_id`, `arex_private_key`, `arex_manifest_ttl_days`, `arex_allow_insecure_targets` (+ clients file, data dir, receiver client).
+- [x] `P0` **`ohia-test-server` plugin** — bearer on every call, never logged; delivery `receive`/`hie`/`store`; receipt id captured and exposed in the episode inbox; receipt findings -> loss notes; dry-run keeps working; selectable by config.
+- [x] `P0` **ARex consumer** (`ContentFetcher`) — discovery, RS384/ES384 assertion, one token per manifest, published manifest check, digest + size verification, safety rules (https/public/origin/no redirects), limits, shared finding codes.
+- [x] `P0` **ARex content server** (`ContentPublisher` + `/arex` routes) — `private_key_jwt` token endpoint, 300 s single-manifest tokens, `List`/`Binary`, 404-never-403, digest before serving, expiry, retraction, client registry file.
+- [x] `P0` **Inbound `observationMedia`** — type/size/SHA-256, ceiling + loss note, inline or ARex manifest in the referral Bundle, linked to ServiceRequest/Task/patient.
+- [x] `P0` **Outbound** — pull + embed (<= threshold), capability link (> threshold, TTL capped at manifest expiry, proxy not redirect, audited), loss notes for every path.
+- [x] `P0` **Tests** — unit per piece + end-to-end with in-process stand-ins (`tests/arex_support.py`), negative cases (bad assertion, replay, wrong audience, other-manifest token, retraction, digest mismatch, private address, redirect, token never logged).
+- [x] `P1` **Docs/demo** — README (config table, quick start), `samples/demo_test_server.py`.
+- [ ] `P0` **Run against the live OHIA test server** (nothing here was verified live): `--live` demo, UC04a and UC07, real DNS/TLS, the server's own callback to the bridge.
+- [ ] `P1` Manifest signature verification once the ARex draft defines a canonical form, key source and trust anchor (today always `SIGNATURE_NOT_VERIFIED`).
+- [ ] `P1` Close DNS rebinding between the address check and the connection (pin the resolved address).
+- [ ] `P1` Persistent audit store for capability-link retrievals and ARex serving (today: log + in-memory).
+- [ ] `P1` Persist the episode receipt/loss-note state (the correlation store is in-memory).
+- [ ] `P2` Single-use capability tokens as an option; `purge_expired()` scheduling for the content store; DICOM -> `ImagingStudy` + WADO-RS.

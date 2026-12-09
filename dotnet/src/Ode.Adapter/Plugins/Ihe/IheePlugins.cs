@@ -88,12 +88,21 @@ public static class BuiltinPlugins
 {
     private static bool _done;
 
+    // One shared content server per process, so Publish() and the HTTP face see the same store.
+    // Null when ARex is not configured (no public base URL / signing key).
+    private static readonly Lazy<Arex.ArexServer?> SharedArexServer = new(Arex.ArexServer.FromConfig);
+    public static Arex.ArexServer? ArexServer => SharedArexServer.Value;
+
     public static void RegisterAll()
     {
         if (_done) return;
         _done = true;
         Registry.RegisterFhir("generic-r4", o => new GenericR4Backend(o));
         Registry.RegisterFhir("onyx", o => new OnyxBackend(o));
+        Registry.RegisterFhir("ohia-test-server", o => new OhiaTestServerBackend(o));
+        Registry.RegisterFetcher("arex", () => new Arex.ArexFetcher());
+        Registry.RegisterPublisher("arex-server", () => SharedArexServer.Value);
+        Registry.RegisterPublisher("none", () => null);   // inline attachments only
         Registry.RegisterCodec("json-envelope", () => new JsonEnvelopeCodec());
         Registry.RegisterCodec("xdm-zip", () => new XdmZipCodec());
         Registry.RegisterTransport("capture", () => new CaptureTransport());

@@ -3,6 +3,8 @@
   POST /360x/inbound     accept an inbound 360X message (via the configured codec)
   POST /ode/task-event   accept an ODE Native Task change, emit outbound 360X
   GET  /episodes         inspect the correlation store
+  GET  /attachments/{token}   capability link: pull an image via ARex and proxy it
+  /arex/...              the bridge's ARex content server (when publisher=arex-server)
   GET  /plugins          list available plugins (plug-and-play visibility)
   GET  /healthz
 
@@ -14,15 +16,35 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import FastAPI, HTTPException
+import html
+
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import HTMLResponse, JSONResponse, Response
 from pydantic import BaseModel
 
 from . import registry
+from .arex_server import build_router
 from .config import settings
 from .engine import Adapter
+from .ports import BackendError
 
 app = FastAPI(title="360/ODE Adapter (OHIA reference)", version="0.1.0")
 adapter = Adapter.from_config()
+
+
+@app.exception_handler(BackendError)
+async def _backend_error(_request: Request, exc: BackendError):
+    # 502 = the ODE Native backend refused/failed (never echoes credentials).
+    return JSONResponse({"detail": str(exc)}, status_code=502)
+
+
+def mount_arex(application: FastAPI, adp: Adapter) -> None:
+    """Mount the ARex content server routes at /arex when a serving publisher is set."""
+    if adp.publisher is not None and adp.publisher.serves_content:
+        application.include_router(build_router(adp.publisher), prefix="/arex")
+
+
+mount_arex(app, adapter)
 
 
 class TaskEvent(BaseModel):
@@ -65,7 +87,9 @@ def healthz() -> dict:
 def plugins() -> dict:
     return {"selected": {"fhir": settings.fhir_backend,
                          "codec": settings.ihe_codec,
-                         "transport": settings.ihe_transport},
+                         "transport": settings.ihe_transport,
+                         "fetcher": settings.content_fetcher,
+                         "publisher": settings.resolved_content_publisher()},
             "available": registry.all_plugins()}
 
 
@@ -130,12 +154,55 @@ def episodes() -> dict:
 @app.get("/episodes/{referral_id}/inbox")
 def episode_inbox(referral_id: str) -> dict:
     """The FHIR a PMS/EHR would read for this referral. Live: query the FHIR server
-    (find_by_referral); dry-run: the per-episode cache the bridge accumulated."""
+    (find_by_referral); dry-run: the per-episode cache the bridge accumulated. Also the
+    delivery receipt state (ARex callback result) and the loss notes for the episode."""
     live = adapter.fhir.find_by_referral(referral_id)
     ep = adapter.store.get(referral_id)
     resources = live or (ep.inbox if ep else [])
-    return {"referral_id": referral_id,
-            "source": "fhir-server" if live else "episode-cache",
-            "status": ep.status if ep else None,
-            "business_status": ep.business_status if ep else None,
-            "resources": resources}
+    receipt_error = None
+    try:
+        receipt = adapter.refresh_receipt(referral_id)
+    except BackendError as exc:      # the receipt read must not hide the inbox
+        receipt, receipt_error = (ep.receipt if ep else None), str(exc)
+    out = {"referral_id": referral_id,
+           "source": "fhir-server" if live else "episode-cache",
+           "status": ep.status if ep else None,
+           "business_status": ep.business_status if ep else None,
+           "receipt": receipt,
+           "loss_notes": ep.loss_notes if ep else [],
+           "manifest_ids": ep.manifest_ids if ep else [],
+           "resources": resources}
+    if receipt_error:
+        out["receipt_error"] = receipt_error
+    return out
+
+
+def _page(title: str, message: str, status: int) -> HTMLResponse:
+    body = (f"<!doctype html><html><head><meta charset='utf-8'><title>{html.escape(title)}"
+            f"</title></head><body><h1>{html.escape(title)}</h1><p>{html.escape(message)}"
+            "</p></body></html>")
+    return HTMLResponse(body, status_code=status,
+                        headers={"Cache-Control": "no-store",
+                                 "X-Content-Type-Options": "nosniff"})
+
+
+@app.get("/attachments/{token}")
+def capability_link(token: str, request: Request):
+    """Case 3: a human clicked a capability link. The bridge pulls the object via ARex
+    NOW (its own client key), verifies SHA-256 + size, and STREAMS the bytes (never a
+    redirect to the dental system). Expired/retracted -> an explanatory page."""
+    who = request.client.host if request.client else None
+    r = adapter.retrieve_attachment(token, requester=who)
+    if r.kind != "ok":
+        titles = {"gone": "Attachment no longer available",
+                  "invalid": "Link not valid",
+                  "unavailable": "Attachment unavailable"}
+        return _page(titles[r.kind], r.message, r.status)
+    # Served by what the bytes ARE (verified), never by the declaration; images, PDFs
+    # and text only inline, everything else a download. nosniff always.
+    inline = r.content_type in ("image/jpeg", "image/png", "application/pdf", "text/plain")
+    disp = "inline" if inline else "attachment"
+    return Response(r.data, media_type=r.content_type or "application/octet-stream",
+                    headers={"Content-Disposition": f'{disp}; filename="{r.filename}"',
+                             "X-Content-Type-Options": "nosniff",
+                             "Cache-Control": "private, no-store"})

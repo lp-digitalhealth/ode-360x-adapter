@@ -31,6 +31,23 @@ transaction); the normative content mapping is in
 |---|---|---|
 | send | packaged message | transport result |
 
+## ContentFetcher — pull attachment content (ARex consumer)
+| Method | Input | Output | Notes |
+|---|---|---|---|
+| pull | manifest id, ARex base, content entries (id, url, content type, size, SHA-256) | `PullResult` | Discovery, assertion, token (one per manifest), published manifest, objects, digest check. See [`../mapping/attachments.md`](../mapping/attachments.md) *Pulling*. Never raises for a gap the draft leaves open: returns **findings**. |
+
+`PullResult`: `state` (`complete` | `stopped`), `stopped_because?`, `findings[]` (code,
+message), `objects[]` (entry id, `status` — `saved` | `digest-mismatch` |
+`size-mismatch` | `refused` | `not-pulled` | `http-<status>`, content type as
+classified from the bytes, size, SHA-256, **bytes only when verified**).
+
+## ContentPublisher — publish attachment content (ARex content server)
+| Method | Input | Output | Notes |
+|---|---|---|---|
+| publish | referral id, requesting organization, receiver client id, objects (bytes, content type, name) | manifest `List` + content-entry `DocumentReference`s | Stores the bytes, computes size and SHA-256, mints ids and URLs under `bridge_public_base_url`, sets `arex-expires` and `status` `current`. |
+| retract | manifest id | — | Retrieval fails at once. |
+| (HTTP face) | — | — | `GET /arex/.well-known/smart-configuration`, `GET /arex/jwks.json`, `POST /arex/auth/token`, `GET /arex/List/{id}`, `GET /arex/Binary/{id}` per [`../mapping/attachments.md`](../mapping/attachments.md) *ARex content server*. |
+
 ## Envelope shapes
 **InboundEnvelope**: direct_message_id, submission_set_id, sender_direct_address,
 recipient_direct_address, transaction, hl7v2, documents[] (id, mime_type, content).
@@ -38,6 +55,9 @@ recipient_direct_address, transaction, hl7v2, documents[] (id, mime_type, conten
 hl7v2, documents[].
 
 ## Built-in plugin names (all languages should align)
-- FhirBackend: `generic-r4`, `onyx`
+- FhirBackend: `generic-r4`, `onyx`, `medplum`, `ohia-test-server`
+  (see [`ohia-test-server.md`](ohia-test-server.md))
 - IheCodec: `json-envelope`, `xdm-zip`
 - IheOutboundTransport: `capture`, `direct`
+- ContentFetcher: `arex`
+- ContentPublisher: `arex-server`, `none` (inline attachments only)

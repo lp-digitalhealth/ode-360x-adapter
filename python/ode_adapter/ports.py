@@ -6,17 +6,38 @@ these interfaces. Concrete implementations live in `ode_adapter/plugins/` and ar
 selected at runtime by name (see registry.py + config.py). This is what makes the
 adapter "plug and play": swap servers or transports without touching the core.
 
-Three ports:
+Five ports:
   FhirBackend          — the ODE Native (FHIR R4) side
   IheCodec             — packaging: bytes/dict <-> envelope (XDM, XDR, JSON)
   IheOutboundTransport — sending an outbound 360X message (Direct, HTTP, file)
+  ContentFetcher       — pull attachment content (ARex consumer)
+  ContentPublisher     — publish attachment content (ARex content server)
 """
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from .xdm import InboundEnvelope, OutboundEnvelope
+
+
+class BackendError(RuntimeError):
+    """A FHIR backend refused or failed a call (HTTP 5xx / 401). The message never
+    contains credentials. The HTTP face maps it to 502."""
+
+    def __init__(self, message: str, status: int | None = None):
+        super().__init__(message)
+        self.status = status
+
+
+class BackendBadInput(ValueError):
+    """The backend judged the payload unusable (HTTP 413/415/422). Never retry. The
+    HTTP face maps it to 422 like any other bad input."""
+
+    def __init__(self, message: str, status: int | None = None):
+        super().__init__(message)
+        self.status = status
 
 
 class FhirBackend(ABC):
@@ -70,6 +91,11 @@ class FhirBackend(ABC):
         default empty (the engine falls back to its per-episode cache)."""
         return []
 
+    def get_receipt(self, receipt_id: str, *, wait: bool = False) -> dict | None:
+        """Optional: the delivery receipt a backend issued for a submitted bundle (the
+        `ohia-test-server` ARex callback result). Default None (no receipts)."""
+        return None
+
     def watch_tasks(self, handler: Callable[[dict], None]) -> None:
         """Subscribe to Task changes (FHIR Subscriptions) or poll. Optional.
         Out of scope per the crosswalk; the bridge is message-driven."""
@@ -98,4 +124,99 @@ class IheOutboundTransport(ABC):
 
     @abstractmethod
     def send(self, packaged: Any) -> Any:
+        ...
+
+
+# --------------------------------------------------------------------------- #
+# Attachments (ARex) ports — see spec/mapping/attachments.md
+# --------------------------------------------------------------------------- #
+@dataclass
+class ContentEntry:
+    """One content object as declared by a manifest's content entry."""
+    id: str
+    url: str
+    content_type: str | None = None
+    size: int | None = None
+    sha256: str | None = None
+    name: str | None = None
+
+
+@dataclass
+class Finding:
+    code: str
+    message: str
+
+    def to_dict(self) -> dict:
+        return {"code": self.code, "message": self.message}
+
+
+@dataclass
+class PulledObject:
+    """Per-object result. `data` is set ONLY when the bytes were verified (status
+    `saved`). `content_type` is classified from the bytes, never the declaration."""
+    entry_id: str
+    status: str            # saved | digest-mismatch | size-mismatch | refused |
+    #                        not-pulled | http-<status> | error
+    content_type: str | None = None
+    size: int = 0
+    sha256: str | None = None
+    data: bytes | None = None
+
+
+@dataclass
+class PullResult:
+    state: str = "complete"             # complete | stopped
+    stopped_because: str | None = None
+    findings: list[Finding] = field(default_factory=list)
+    objects: list[PulledObject] = field(default_factory=list)
+
+    def finding_codes(self) -> list[str]:
+        return [f.code for f in self.findings]
+
+
+class ContentFetcher(ABC):
+    """ARex content consumer: discovery, assertion, one token per manifest, published
+    manifest check, objects, digest + size verification. Never raises for a gap the
+    draft leaves open: it returns findings."""
+
+    name: str = "content-fetcher"
+
+    @abstractmethod
+    def pull(self, manifest_id: str, arex_base: str | None,
+             entries: list[ContentEntry], *,
+             embedded_manifest: dict | None = None) -> PullResult:
+        ...
+
+
+@dataclass
+class PublishObject:
+    data: bytes
+    content_type: str | None = None
+    name: str | None = None
+
+
+@dataclass
+class PublishResult:
+    manifest_id: str
+    manifest: dict                      # the arex-manifest List
+    entries: list[dict]                 # arex-content-entry DocumentReferences
+    expires: str                        # ISO instant (arex-expires)
+    client_id: str
+
+
+class ContentPublisher(ABC):
+    """ARex content server side: stores bytes, mints ids and URLs, serves them."""
+
+    name: str = "content-publisher"
+    #: True when the publisher actually serves content (so the HTTP face is mounted).
+    serves_content: bool = False
+
+    @abstractmethod
+    def publish(self, referral_id: str, requesting_organization: str,
+                receiver_client_id: str, objects: list[PublishObject], **kwargs
+                ) -> PublishResult:
+        ...
+
+    @abstractmethod
+    def retract(self, manifest_id: str) -> None:
         ...

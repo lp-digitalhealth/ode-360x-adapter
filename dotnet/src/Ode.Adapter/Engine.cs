@@ -32,6 +32,9 @@ public sealed class Adapter
         {
             BaseUrl = Config.Settings.OdeNativeBaseUrl,
             DryRun = Config.Settings.DryRun,
+            BearerToken = Config.Settings.OdeBearerToken,
+            Delivery = Config.Settings.OdeDelivery,
+            UseCase = Config.Settings.OdeUseCase,
         });
         var codec = Registry.CreateCodec(Config.Settings.IheCodec);
         var outbound = Registry.CreateTransport(Config.Settings.IheTransport);

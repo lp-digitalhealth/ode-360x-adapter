@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased — ARex attachments and the `ohia-test-server` backend (#2)
+- **Spec:** `spec/mapping/attachments.md` now moves attachments by ARex (draft v0.2.0)
+  instead of a CDex `$submit-attachment` push; the bridge is both an ARex content
+  consumer and a content server. New `spec/contract/ohia-test-server.md`; new
+  `ContentFetcher` and `ContentPublisher` ports; conformance checklist and loss profile
+  updated (billing rail, coverage, linkage and claims do not travel in 360X).
+- **Python:** `ohia-test-server` backend, ARex client and content server, inbound media
+  extraction, capability links, outbound embed-or-link. 216 tests pass.
+- **Java:** ports, `generic-r4` and `ohia-test-server` backends, ARex fetcher and
+  publisher. 52 tests pass. The engine is still not built.
+- **.NET:** the same pieces. 237 checks pass. Engine attachment handling is not built.
+- Nothing was run against the live test server; see each language's `STATUS.md`.
+
 ## 0.2.0 — stub peer, attachments contract, docs, tests
 - **Two-way stub 360X peer** (`python/tools/`): receiver core (`stub_360x_core.py`)
   + sender (`stub_360x_sender.py`) + thin FastAPI server (`stub_360x_server.py`).

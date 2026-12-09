@@ -1,5 +1,45 @@
 # ODE Adapter — Java
 
-Java reference implementation. Contract lives in `../spec/`. Build with Maven
-(`mvn -q test`). Start from `src/main/java/net/oralhealthalliance/ode/ports/`.
-See `STATUS.md` for current state and `../PROGRAM-PLAN.md` for the roadmap.
+Java reference implementation. Contract lives in `../spec/`. Build and test with Maven
+(`cd java && mvn -q test`; no output means success, drop `-q` for counts). Java 17 or later.
+See `STATUS.md` for exactly what exists and what was verified, and `../PROGRAM-PLAN.md`
+for the roadmap.
+
+## What is here
+
+Package `net.oralhealthalliance.ode`:
+
+| Package | Contents |
+|---|---|
+| `ports` | `FhirBackend`, `IheCodec`, `IheOutboundTransport`, envelope records, plus `ContentFetcher`, `ContentPublisher`, `PullResult`, `Finding`, `PulledObject`, `ContentEntry`, `PublishObject`, `PublishedManifest` |
+| `plugins` | `PluginRegistry` (kind + name -> factory), `GenericR4Backend` (`generic-r4`), `OhiaTestServerBackend` (`ohia-test-server`), `BackendException` / `BadInputException` |
+| `arex` | `ArexFetcher` (`arex`), `ArexServer` (`arex-server`, with its HTTP face), `Jwt` (RS384/ES384), `Jwk`, `TypeSniffer`, `Json` |
+
+## Configuration (setting names from the spec)
+
+`ode_native_base_url` (`https://<server-host>`, no `/fhir` for `ohia-test-server`),
+`ode_native_bearer_token` (`<your-token>`; never logged or echoed), `ode_delivery`
+(`receive` | `hie` | `store`), `ode_use_case`, `dry_run`, `bridge_public_base_url`,
+`arex_client_id`, `arex_private_key` (PKCS#8 PEM), `arex_key_id`,
+`arex_allow_insecure_targets` (test only), `arex_manifest_ttl_days`.
+`PluginRegistry.fromEnv(System.getenv())` maps the `ODE_ADAPTER_*` variables.
+
+```java
+var reg = PluginRegistry.withBuiltins();
+FhirBackend be = reg.create(PluginRegistry.FHIR, "ohia-test-server", Map.of(
+    "ode_native_base_url", "https://<server-host>", "ode_native_bearer_token", "<your-token>"));
+```
+
+## Dependencies
+
+Runtime: `jackson-databind` 2.17.2 (JSON trees). Test: `junit-jupiter` 5.10.3.
+Everything else is the JDK: `java.net.http.HttpClient`, `java.security` (RS384 / ES384 with
+DER to P1363 conversion for ES384), `com.sun.net.httpserver.HttpServer`.
+
+## Known limits
+
+- The manifest signature is not verified (finding `SIGNATURE_NOT_VERIFIED`, as the spec requires).
+- The public-address check resolves the host before the request; the JDK client resolves it
+  again when connecting, so DNS rebinding between the two is not closed here. Production
+  deployments should also restrict egress.
+- Assertion `exp` and `nbf` allow 30 s of clock skew (as the test server does).

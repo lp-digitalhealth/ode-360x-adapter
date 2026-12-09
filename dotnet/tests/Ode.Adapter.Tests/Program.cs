@@ -475,5 +475,8 @@ Check("appointment_event no_show=true -> PCC-61", StateMachine.AppointmentEvent(
     Check("dental->dental keeps CDT", systems.Contains(Config.SysCdt));
 }
 
+// ---------------------------- ARex + ohia-test-server ---------------------------- //
+ArexTests.Run((name, ok) => Check(name, ok));
+
 Console.WriteLine($"\n{passed} passed, {failed} failed, {passed + failed} total");
 return failed == 0 ? 0 : 1;

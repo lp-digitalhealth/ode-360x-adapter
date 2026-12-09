@@ -45,3 +45,45 @@ public interface IIheOutboundTransport
     string Name { get; }
     object Send(object packaged);
 }
+
+// ---------------------------------------------------------------------------------------
+// Attachment content ports (ARex). See spec/contract/ports.md and spec/mapping/attachments.md.
+// ---------------------------------------------------------------------------------------
+
+/// <summary>One content entry to pull: id, ARex content URL, declared type, declared size, SHA-256 (hex).</summary>
+public sealed record ContentEntry(string Id, string Url, string? ContentType, long Size, string? Sha256);
+
+/// <summary>A named finding (shared code vocabulary; the pull reports a gap, it does not throw).</summary>
+public sealed record Finding(string Code, string Message);
+
+/// <summary>Per-object result. <see cref="Bytes"/> is non-null ONLY when Status is "saved" (size and SHA-256 verified).
+/// Status: saved | digest-mismatch | size-mismatch | refused | not-pulled | http-&lt;status&gt; (also too-large, error).</summary>
+public sealed record PulledObject(string EntryId, string Status, string? ContentType, long Size, string? Sha256, byte[]? Bytes);
+
+/// <summary>State is "complete" or "stopped" (StoppedBecause names the finding code that ended the pull).</summary>
+public sealed record PullResult(string State, string? StoppedBecause,
+                                IReadOnlyList<Finding> Findings, IReadOnlyList<PulledObject> Objects);
+
+/// <summary>Pulls attachment content (ARex consumer). Never throws for a gap the draft leaves open: returns findings.</summary>
+public interface IContentFetcher
+{
+    string Name { get; }
+    PullResult Pull(string manifestId, string arexBase, IReadOnlyList<ContentEntry> entries,
+                    JsonObject? embeddedManifest = null);
+}
+
+/// <summary>One object to publish: bytes, declared content type, display name.</summary>
+public sealed record ContentObject(byte[] Bytes, string ContentType, string Name);
+
+/// <summary>The manifest List and its content-entry DocumentReferences.</summary>
+public sealed record PublishResult(JsonObject Manifest, IReadOnlyList<JsonObject> Entries);
+
+/// <summary>Publishes attachment content (ARex content server).</summary>
+public interface IContentPublisher
+{
+    string Name { get; }
+    PublishResult Publish(string referralId, string requestingOrganization, string receiverClientId,
+                          IReadOnlyList<ContentObject> objects);
+    /// <summary>Retrieval fails at once.</summary>
+    void Retract(string manifestId);
+}

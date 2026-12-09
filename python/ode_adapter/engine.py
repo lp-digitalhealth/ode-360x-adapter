@@ -14,35 +14,66 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any
 
-from . import (ccda_to_fhir, cow, fhir_to_ccda, hl7v2, referral_fhir, registry,
-               state_machine)
-from .config import settings
-from .ports import FhirBackend, IheCodec, IheOutboundTransport
+from dataclasses import dataclass
+
+from . import (attachments, ccda_to_fhir, cow, fhir_to_ccda, hl7v2, referral_fhir,
+               registry, state_machine)
+from .capability_links import CapabilityLinks, LinkExpired, LinkInvalid
+from .config import Settings, settings as _global_settings
+from .ports import (ContentFetcher, ContentPublisher, FhirBackend, IheCodec,
+                    IheOutboundTransport)
 from .stores import CorrelationStore, Directory, Episode
 from .xdm import InboundEnvelope, OutboundEnvelope, XdmDocument
+
+
+@dataclass
+class Retrieval:
+    """Outcome of a capability-link click (see Adapter.retrieve_attachment)."""
+    kind: str                      # ok | gone | invalid | unavailable
+    status: int
+    message: str = ""
+    data: bytes | None = None
+    content_type: str | None = None
+    filename: str | None = None
 
 
 class Adapter:
     def __init__(self, fhir: FhirBackend, codec: IheCodec,
                  outbound: IheOutboundTransport,
                  store: CorrelationStore | None = None,
-                 directory: Directory | None = None):
+                 directory: Directory | None = None,
+                 *, fetcher: ContentFetcher | None = None,
+                 publisher: ContentPublisher | None = None,
+                 links: CapabilityLinks | None = None,
+                 config: Settings | None = None):
         self.fhir = fhir
         self.codec = codec
         self.outbound = outbound
         self.store = store or CorrelationStore()
         self.directory = directory or Directory()
+        self.config = config or _global_settings
+        self.fetcher = fetcher          # ARex consumer (outbound cases 2/3)
+        self.publisher = publisher      # ARex content server (inbound case 1, arex mode)
+        self.links = links              # capability links (outbound case 3)
 
     @classmethod
     def from_config(cls) -> "Adapter":
         """Build an adapter from config-selected plugins."""
         import ode_adapter.plugins  # noqa: F401  (registers built-ins)
-        fhir = registry.create("fhir", settings.fhir_backend,
-                               base_url=settings.ode_native_base_url,
-                               dry_run=settings.dry_run)
-        codec = registry.create("codec", settings.ihe_codec)
-        outbound = registry.create("transport", settings.ihe_transport)
-        return cls(fhir=fhir, codec=codec, outbound=outbound)
+        cfg = _global_settings
+        fhir = registry.create("fhir", cfg.fhir_backend,
+                               base_url=cfg.ode_native_base_url,
+                               dry_run=cfg.dry_run)
+        codec = registry.create("codec", cfg.ihe_codec)
+        outbound = registry.create("transport", cfg.ihe_transport)
+        fetcher = (None if cfg.content_fetcher in ("", "none")
+                   else registry.create("fetcher", cfg.content_fetcher))
+        publisher = registry.create("publisher", cfg.resolved_content_publisher())
+        links = (CapabilityLinks(cfg.capability_link_secret, cfg.bridge_public_base_url,
+                                 cfg.capability_link_ttl_days)
+                 if cfg.bridge_public_base_url else None)
+        return cls(fhir=fhir, codec=codec, outbound=outbound, fetcher=fetcher,
+                   publisher=publisher, links=links, config=cfg)
 
     # ----------------------------- INBOUND ------------------------------- #
     def handle_inbound(self, raw: bytes | str | dict) -> dict:
@@ -63,10 +94,16 @@ class Adapter:
         cda = env.primary_cda()
         if not cda:
             raise ValueError("PCC-55 missing C-CDA Referral Note")
-        bundle = ccda_to_fhir.transform_referral_note(cda, referral_id=referral_id)
+        loss_notes: list[str] = []
+        handler = attachments.InboundAttachmentHandler(
+            self.config, self.publisher, getattr(self.publisher, "registry", None))
+        bundle = ccda_to_fhir.transform_referral_note(
+            cda, referral_id=referral_id, media_handler=handler,
+            loss_notes=loss_notes)
         _stamp_provenance(bundle)
 
         result = self.fhir.submit_referral_bundle(bundle)
+        receipt = result.pop("_receipt", None) if isinstance(result, dict) else None
         task_id, sr_id = _ids_from_response(result)
 
         ep = self.store.create(Episode(
@@ -80,9 +117,16 @@ class Adapter:
         # Cache the referral FHIR so the receiving side's inbox shows the full
         # diagnose/treat/bill dataset the C-CDA carried (providers, coverage, dx...).
         ep.add_to_inbox(_produced(bundle))
+        ep.add_loss_notes(loss_notes)
+        ep.manifest_ids.extend(handler.manifest_ids)
+        if receipt:
+            ep.receipt_id = receipt.get("id")
+            ep.receipt = {"id": receipt.get("id"), "state": "submitted"}
         ep.note(f"PCC-55 received; Task {task_id} created (requested)")
         return {"referral_id": referral_id, "task_id": task_id,
-                "service_request_id": sr_id, "bundle": bundle, "ode_response": result}
+                "service_request_id": sr_id, "bundle": bundle, "ode_response": result,
+                "loss_notes": loss_notes, "manifest_ids": list(handler.manifest_ids),
+                "receipt": receipt}
 
     def _inbound_cancellation(self, referral_id: str) -> dict:
         ep = self.store.get(referral_id)
@@ -245,11 +289,13 @@ class Adapter:
         """
         produced: list[dict] = []
         bundle = None
+        receipt = None
         if rich is not None:
             rich = {**rich, "referral_id": referral_id}
             bundle = referral_fhir.build_referral_bundle(rich)
             _stamp_provenance(bundle)
-            self.fhir.submit_referral_bundle(bundle)
+            sub = self.fhir.submit_referral_bundle(bundle)
+            receipt = sub.pop("_receipt", None) if isinstance(sub, dict) else None
             produced = _produced(bundle)
             cda, loss_notes = fhir_to_ccda.build_referral_note(rich=rich)
             sender = sender or rich.get("sender")
@@ -282,11 +328,14 @@ class Adapter:
             business_status="referral-sent", initiated_by="dental"))
         if produced:
             ep.add_to_inbox(produced)
+        if receipt:
+            ep.receipt_id = receipt.get("id")
+            ep.receipt = {"id": receipt.get("id"), "state": "submitted"}
         ep.note("PCC-55 initiated (dental -> medical); referral sent")
         return {"referral_id": referral_id, "transaction": "PCC-55",
                 "packaged": packaged, "loss_notes": loss_notes,
                 "bundle": bundle, "resources": produced,
-                "service_request_id": sr_id}
+                "service_request_id": sr_id, "receipt": receipt}
 
     # ----------------------------- OUTBOUND ------------------------------ #
     def handle_task_event(self, task: dict, *,
@@ -305,9 +354,16 @@ class Adapter:
         documents: list[XdmDocument] = []
         loss_notes: list[str] = []
         if decision.needs_document:
+            # Attachments (cases 2/3): pull via ARex and embed, or mint a capability link.
+            prepared = attachments.prepare_outbound(
+                result_resources or [], cfg=self.config, fetcher=self.fetcher,
+                links=self.links)
             cda, loss_notes = fhir_to_ccda.build_consultation_note(
                 patient=patient, result_resources=result_resources or [],
-                interim=interim)
+                interim=interim, attachments=prepared.attachments)
+            loss_notes = loss_notes + prepared.loss_notes
+            if ep:
+                ep.add_loss_notes(prepared.loss_notes)
             documents.append(XdmDocument(
                 id=f"{referral_id}-{decision.transaction}", mime_type="text/xml",
                 content=cda))
@@ -335,6 +391,82 @@ class Adapter:
 
         return self._finish_outbound(ep, referral_id, decision, packaged, status,
                                      loss_notes)
+
+    # ------------------- receipt + capability-link retrieval -------------- #
+    def refresh_receipt(self, referral_id: str, *, wait: bool = False) -> dict | None:
+        """Read the backend's delivery receipt for this episode (ohia-test-server: the
+        result of the server's ARex callback to the bridge), keep its state on the
+        episode and surface its findings as loss notes."""
+        ep = self.store.get(referral_id)
+        if not ep or not ep.receipt_id:
+            return None
+        raw = self.fhir.get_receipt(ep.receipt_id, wait=wait)
+        if not raw:
+            return ep.receipt
+        findings = raw.get("findings") or []
+        ep.receipt = {
+            "id": ep.receipt_id, "state": raw.get("state"),
+            "accepted": raw.get("accepted"), "manifestId": raw.get("manifestId"),
+            "stoppedBecause": raw.get("stoppedBecause"), "findings": findings,
+            "objects": raw.get("objects") or []}
+        notes = []
+        for f in findings:
+            notes.append(f"ARex receipt finding {f.get('code')}: {f.get('message', '')}")
+        if raw.get("stoppedBecause"):
+            notes.append(f"ARex pull by the receiver stopped: {raw['stoppedBecause']}.")
+        for o in raw.get("objects") or []:
+            status = o.get("status")
+            if status and status != "saved":
+                notes.append(f"ARex receipt: object {o.get('entryId') or o.get('id') or '?'} "
+                             f"was not retrieved by the receiver (status {status}).")
+        if raw.get("state") in ("failed", "interrupted"):
+            notes.append(f"ARex callback {raw['state']}: the referral is stored but no "
+                         "images were retrieved.")
+        ep.add_loss_notes(notes)
+        return ep.receipt
+
+    def retrieve_attachment(self, token: str, requester: str | None = None) -> Retrieval:
+        """A human clicked a capability link (attachments case 3): validate the token,
+        pull the object via ARex NOW with the bridge's own client key, verify it and
+        hand back the verified bytes for the caller to stream (never redirect). Every
+        attempt is audit-logged. A retracted or expired manifest yields `gone`."""
+        links = self.links
+        if links is None:
+            return Retrieval("invalid", 404, "This link is not valid.")
+        try:
+            claims = links.verify(token)
+        except LinkExpired as exp:
+            c = exp.claims
+            links.record(c.get("i"), c.get("m"), c["e"].get("id"), "expired", requester)
+            return Retrieval("gone", 410, "This link has expired.")
+        except LinkInvalid:
+            links.record(None, None, None, "invalid-token", requester)
+            return Retrieval("invalid", 404, "This link is not valid.")
+        tid, mid = claims["i"], claims["m"]
+        entry = CapabilityLinks.entry_of(claims)
+        if self.fetcher is None:
+            links.record(tid, mid, entry.id, "no-fetcher", requester)
+            return Retrieval("unavailable", 503,
+                             "The bridge cannot retrieve this attachment right now.")
+        result = self.fetcher.pull(mid, claims["b"], [entry])
+        obj = result.objects[0] if result.objects else None
+        gone_stops = ("MANIFEST_NOT_CURRENT", "TOKEN_REFUSED")
+        if obj is not None and obj.status == "saved" and obj.data is not None:
+            links.record(tid, mid, entry.id, "served", requester)
+            return Retrieval("ok", 200, data=obj.data, content_type=obj.content_type,
+                             filename=_safe_filename(entry.name, obj.content_type))
+        if result.stopped_because in gone_stops or (
+                obj is not None and obj.status in ("http-404", "http-410")):
+            links.record(tid, mid, entry.id, f"gone:{result.stopped_because or obj.status}",
+                         requester)
+            return Retrieval("gone", 410,
+                             "This attachment is no longer available. The sending "
+                             "practice may have retracted it, or it has expired.")
+        outcome = (obj.status if obj else None) or result.stopped_because or "failed"
+        links.record(tid, mid, entry.id, f"failed:{outcome}", requester)
+        return Retrieval("unavailable", 502,
+                         "The attachment could not be retrieved or did not pass "
+                         "verification, so it was not delivered.")
 
     def handle_appointment_event(self, *, referral_id: str, no_show: bool = False,
                                  appointment_start: str | None = None,
@@ -388,6 +520,14 @@ class Adapter:
         return {"referral_id": referral_id, "transaction": decision.transaction,
                 "business_status": business,
                 "packaged": packaged, "loss_notes": loss_notes}
+
+
+def _safe_filename(name: str | None, content_type: str | None) -> str:
+    import re
+    ext = {"image/jpeg": ".jpg", "image/png": ".png", "application/pdf": ".pdf",
+           "text/plain": ".txt"}.get(content_type or "", ".bin")
+    stem = re.sub(r"[^A-Za-z0-9._-]+", "-", name or "attachment").strip("-.")[:60] or "attachment"
+    return stem if stem.lower().endswith(ext) else stem + ext
 
 
 # COW business-status applied when emitting each outbound reply (medical-initiated).

@@ -20,6 +20,7 @@ import uuid
 import xml.etree.ElementTree as ET
 
 from . import config, cow
+from .attachments import EmbeddedMedia, InboundAttachmentHandler
 
 NS = {"v3": "urn:hl7-org:v3"}
 
@@ -58,7 +59,9 @@ def _entry(method: str, url: str, resource: dict) -> dict:
 
 
 def transform_referral_note(cda_xml: str, *, referral_id: str,
-                            direction: str | None = None) -> dict:
+                            direction: str | None = None,
+                            media_handler=None,
+                            loss_notes: list[str] | None = None) -> dict:
     """Return a FHIR transaction Bundle for a Referral Request C-CDA.
 
     Reconstructs the referral-grade dataset the receiver needs to diagnose, treat,
@@ -67,6 +70,10 @@ def transform_referral_note(cda_xml: str, *, referral_id: str,
     Organization, coded diagnoses (Condition), Coverage (payers section), and a
     ServiceRequest that ties them together (requested service, priority, requester,
     performer, reasonCode/reasonReference, insurance, supporting note) + a Task.
+
+    Embedded `observationMedia` is extracted (attachments case 1) and handed to
+    `media_handler(media, ctx)` -> loss notes (default: an inline handler built from
+    the global settings). Notes are appended to the caller's `loss_notes` list.
     """
     root = ET.fromstring(cda_xml)
     direction = (direction or config.DEFAULT_DIRECTION).lower()
@@ -149,10 +156,21 @@ def transform_referral_note(cda_xml: str, *, referral_id: str,
         supporting_refs, service_code=service_code, priority=priority,
         coverage_url=coverage_url, note=supporting_note,
         support_info_refs=support_info_refs)
-    entries.append(_entry("POST", "ServiceRequest", service_request))
-
     # --- Task (COW/ODE workflow object, status=requested) ---
     task = _build_task(referral_id, patient_url, service_request["_fullUrl"])
+
+    # --- Embedded media (attachments case 1) — links itself to the SR/Task/patient ---
+    media = extract_observation_media(root)
+    if media:
+        handler = media_handler or InboundAttachmentHandler(config.settings)
+        notes = handler(media, {
+            "referral_id": referral_id, "patient_url": patient_url,
+            "service_request_url": service_request["_fullUrl"],
+            "service_request": service_request, "task": task, "entries": entries})
+        if loss_notes is not None:
+            loss_notes.extend(notes)
+
+    entries.append(_entry("POST", "ServiceRequest", service_request))
     entries.append(_entry("POST", "Task", task))
 
     # --- Provenance for the translation ---
@@ -160,6 +178,42 @@ def transform_referral_note(cda_xml: str, *, referral_id: str,
     entries.append(_entry("POST", "Provenance", prov))
 
     return {"resourceType": "Bundle", "type": "transaction", "entry": entries}
+
+
+def extract_observation_media(root) -> list[EmbeddedMedia]:
+    """Every `observationMedia` in the document: id, caption, declared media type and
+    the base64 bytes. Media that is not embedded (a `reference` link, or a
+    representation other than B64) is returned with `problem` set so the caller can
+    record a loss note — this bridge never pulls a link inbound (no inbound mirror of
+    case 3)."""
+    captions: dict[str, str] = {}
+    for rm in root.iter(_q("renderMultiMedia")):
+        ref = rm.get("referencedObject")
+        cap = _text(rm.find("v3:caption", NS))
+        if ref and cap:
+            captions.setdefault(ref, cap)
+    out: list[EmbeddedMedia] = []
+    for n, om in enumerate(root.iter(_q("observationMedia")), 1):
+        mid = om.get("ID") or f"media-{n}"
+        title = captions.get(mid) or mid
+        value = om.find("v3:value", NS)
+        declared = value.get("mediaType") if value is not None else None
+        if value is None:
+            out.append(EmbeddedMedia(mid, title, declared, None, "no value element"))
+        elif value.get("representation", "TXT").upper() != "B64":
+            ref = om.find(".//v3:reference", NS)
+            out.append(EmbeddedMedia(mid, title, declared, None,
+                                     "linked media is not pulled inbound"
+                                     if ref is not None or value.find("v3:reference", NS)
+                                     is not None else "representation is not B64"))
+        else:
+            try:
+                raw = base64.b64decode("".join((value.text or "").split()), validate=True)
+            except Exception:
+                out.append(EmbeddedMedia(mid, title, declared, None, "invalid base64"))
+                continue
+            out.append(EmbeddedMedia(mid, title, declared, raw))
+    return out
 
 
 def _add_provider(entries: list[dict], el, *, author: bool) -> str | None:

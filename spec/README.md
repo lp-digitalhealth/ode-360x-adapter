@@ -7,12 +7,13 @@ not by reading another language's source.
 
 | File | What it defines |
 |---|---|
-| `contract/ports.md` | the three ports every implementation exposes |
+| `contract/ports.md` | the ports every implementation exposes (FHIR backend, IHE codec and transport, ARex content fetcher and publisher) |
+| `contract/ohia-test-server.md` | the `ohia-test-server` backend: token, delivery routes, receipts |
 | `contract/conformance-checklist.md` | per-feature "definition of done" (all languages) |
 | `mapping/transactions.md` | 360X transaction ⟷ FHIR `Task` state + v2 bindings |
 | `mapping/content.md` | C-CDA ⟷ FHIR section/entry mapping |
 | `mapping/loss-profile.md` | dental data that degrades on the 360X bridge |
-| `mapping/attachments.md` | supporting images/documents: embed vs. capability link, the 3 cases |
+| `mapping/attachments.md` | supporting images/documents via ARex: the 3 cases, pulling, the content server |
 | `use-cases/*` | runnable end-to-end scenarios (UC01, UC03, …) |
 | `fixtures/` | canonical synthetic test data shared by all implementations |
 

@@ -31,6 +31,19 @@ class Episode:
     # The FHIR the bridge wrote for this episode, so a harness "inbox" can read it
     # (in dry-run there is no live server to query). Newest last.
     inbox: list[dict] = field(default_factory=list)
+    # Loss notes the bridge emitted for this episode (dental content degraded, images
+    # delivered by a non-inline path, receipt findings ...). Newest last, de-duplicated.
+    loss_notes: list[str] = field(default_factory=list)
+    # ARex manifests the bridge published for this episode (inbound images).
+    manifest_ids: list[str] = field(default_factory=list)
+    # The ODE Native server's delivery receipt (ohia-test-server): id + last state read.
+    receipt_id: str | None = None
+    receipt: dict | None = None
+
+    def add_loss_notes(self, notes) -> None:
+        for n in notes or []:
+            if n not in self.loss_notes:
+                self.loss_notes.append(n)
 
     def note(self, msg: str) -> None:
         self.history.append(f"{datetime.now(timezone.utc).isoformat()} {msg}")
