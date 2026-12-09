@@ -17,7 +17,7 @@ src/Ode.Adapter/            class library (ports, core, plugins)
   Plugins/Ihe/              json-envelope, capture, http, xdm-zip*, direct*  (*scaffold)
 src/Ode.Adapter.Host/       ASP.NET minimal API (mirrors app.py)
 samples/Ode.Adapter.Demo/   console demo (mirrors demo.py)
-tests/Ode.Adapter.Tests/    dependency-free console test runner (229 checks; ArexTests.cs holds the ARex + ohia-test-server ones)
+tests/Ode.Adapter.Tests/    dependency-free console test runner (237 checks; ArexTests.cs holds the ARex + ohia-test-server ones)
 ```
 
 ## Build, run, test (requires .NET 8 SDK)

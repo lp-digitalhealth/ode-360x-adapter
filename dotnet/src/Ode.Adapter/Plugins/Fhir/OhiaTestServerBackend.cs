@@ -142,8 +142,8 @@ public sealed class OhiaTestServerBackend : IFhirBackend
     }
 
     /// <summary>The Task and ServiceRequest the bridge wrote (search by identifier: the server defines no
-    /// referral-id search parameter), plus the ARex callback receipt when this backend delivered one for the
-    /// referral (returned with resourceType "OhiaReceipt"; see <see cref="ReceiptLossNotes"/>).</summary>
+    /// referral-id search parameter). FHIR resources only; for the ARex callback result use
+    /// <see cref="ReceiptIdFor"/> + <see cref="ReadReceipt"/> + <see cref="ReceiptLossNotes"/>.</summary>
     public List<JsonObject> FindByReferral(string referralId)
     {
         var found = new List<JsonObject>();
@@ -156,13 +156,7 @@ public sealed class OhiaTestServerBackend : IFhirBackend
             foreach (var e in JsonX.Arr((JsonNode.Parse(text) as JsonObject)?["entry"]) ?? new JsonArray())
                 if (JsonX.Obj((e as JsonObject)?["resource"]) is { } res) found.Add(res);
         }
-        if (_receiptByReferral.TryGetValue(referralId, out var rid))
-        {
-            var receipt = GetReceipt(rid);
-            receipt["resourceType"] = "OhiaReceipt";
-            found.Add(receipt);
-        }
-        return found;
+        return found;   // FHIR resources only; the receipt is read with ReadReceipt(ReceiptIdFor(referralId))
     }
 
     // ------------------------------------------------------------------ receipts
@@ -171,7 +165,7 @@ public sealed class OhiaTestServerBackend : IFhirBackend
     public string? ReceiptIdFor(string referralId) => _receiptByReferral.GetValueOrDefault(referralId);
 
     /// <summary>GET {base}/ode/receipts/{id}. <paramref name="wait"/> (?wait=true) is for tests only.</summary>
-    public JsonObject GetReceipt(string receiptId, bool wait = false)
+    public JsonObject ReadReceipt(string receiptId, bool wait = false)
     {
         using var _ = Call(HttpMethod.Get, $"/ode/receipts/{Uri.EscapeDataString(receiptId)}{(wait ? "?wait=true" : "")}", null, out var text);
         return Parse(text);

@@ -82,9 +82,11 @@ static class ArexTests
     static string PostToken(ArexServer s, string assertion, string manifest, out int status) =>
         PostToken(s, assertion, manifest, "arex-manifest", out status);
 
-    static string PostToken(ArexServer s, string assertion, string manifest, string type, out int status)
+    static string PostToken(ArexServer s, string assertion, string manifest, string type, out int status) =>
+        PostToken(s, assertion, manifest, type, "system/List.rs system/Binary.r", out status);
+
+    static string PostToken(ArexServer s, string assertion, string manifest, string type, string scope, out int status)
     {
-        var scope = "system/List.rs system/Binary.r";
         var detail = new JsonArray { new JsonObject { ["type"] = type, ["manifest"] = manifest } }.ToJsonString();
         var form = "grant_type=client_credentials&client_assertion_type=" + Uri.EscapeDataString(ArexConst.AssertionType)
             + "&client_assertion=" + Uri.EscapeDataString(assertion) + "&scope=" + Uri.EscapeDataString(scope)
@@ -229,6 +231,18 @@ static class ArexTests
             check($"assertion refused ({name}): 401 invalid_client", s == 401 && body.Contains("invalid_client"));
         check("every assertion failure answers byte-identically", bodies.Select(b => b.Item2).Distinct().Count() == 1);
 
+        PostToken(srv, ck.SignJwt(Claims("test-receiver", aud, 120)), manifestId, "arex-manifest", "system/List.r system/Binary.r", out var listR);
+        check("scope system/List.r accepted", listR == 200);
+        PostToken(srv, ck.SignJwt(Claims("test-receiver", aud, 120)), manifestId, "arex-manifest", "system/Provenance.r", out var provScope);
+        check("unlisted scope refused (400)", provScope == 400);
+        var nowS = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        PostToken(srv, ck.SignJwt(new JsonObject { ["iss"] = "test-receiver", ["sub"] = "test-receiver", ["aud"] = aud, ["exp"] = nowS - 10, ["jti"] = "skew-exp" }), manifestId, out var skewExp);
+        check("exp 10 s in the past tolerated (30 s skew)", skewExp == 200);
+        PostToken(srv, ck.SignJwt(new JsonObject { ["iss"] = "test-receiver", ["sub"] = "test-receiver", ["aud"] = aud, ["exp"] = nowS + 120, ["nbf"] = nowS + 20, ["jti"] = "skew-nbf" }), manifestId, out var skewNbf);
+        check("nbf 20 s ahead tolerated", skewNbf == 200);
+        PostToken(srv, ck.SignJwt(new JsonObject { ["iss"] = "test-receiver", ["sub"] = "test-receiver", ["aud"] = aud, ["exp"] = nowS + 120, ["nbf"] = nowS + 90, ["jti"] = "bad-nbf" }), manifestId, out var badNbf);
+        check("nbf 90 s ahead refused (401)", badNbf == 401);
+
         var replay = ck.SignJwt(Claims("test-receiver", aud, 120, jti: "same-jti"));
         PostToken(srv, replay, manifestId, out var first);
         PostToken(srv, replay, manifestId, out var second);
@@ -341,6 +355,7 @@ static class ArexTests
         public string ManifestStatus = "current";
         public string? AdvertisedType = "arex-manifest";
         public bool Discovery = true;
+        public string[] Scopes = { "system/List.rs", "system/Binary.r" };
         public Func<string, byte[]>? Body;            // binary id -> bytes served
         public Func<string, Reply?>? ObjectOverride;  // binary id -> full reply override
         public int TokensIssued;
@@ -362,6 +377,7 @@ static class ArexTests
             {
                 if (!Discovery) return J(404, new JsonObject());
                 var d = new JsonObject { ["token_endpoint"] = Base + "/auth/token" };
+                d["scopes_supported"] = new JsonArray(Scopes.Select(x => (JsonNode)x).ToArray());
                 if (AdvertisedType != null) d["authorization_details_types_supported"] = new JsonArray { AdvertisedType };
                 return J(200, d);
             }
@@ -432,6 +448,19 @@ static class ArexTests
             check("token request: form fields per spec", form.Contains("grant_type=client_credentials")
                 && form.Contains("client_assertion_type=urn%3Aietf%3Aparams%3Aoauth%3Aclient-assertion-type%3Ajwt-bearer")
                 && form.Contains("authorization_details=") && Uri.UnescapeDataString(form).Contains("\"type\":\"arex-manifest\",\"manifest\":\"man-1\""));
+        }
+
+        using (var f = new FakeArex())
+        {
+            Fetcher(key).Pull("man-1", f.Base, new[] { f.Add("a", Jpeg(10)) });
+            var sc = Uri.UnescapeDataString(Encoding.UTF8.GetString(f.Srv.Requests.First(q => q.Path.EndsWith("/auth/token")).Body));
+            check("fetcher scope: List.rs + Binary.r only when server lists just those", sc.Contains("scope=system/List.rs system/Binary.r&") && !sc.Contains("Provenance"));
+        }
+        using (var f = new FakeArex { Scopes = new[] { "system/List.rs", "system/Binary.r", "system/DocumentReference.r", "system/Provenance.r" } })
+        {
+            Fetcher(key).Pull("man-1", f.Base, new[] { f.Add("a", Jpeg(10)) });
+            var sc = Uri.UnescapeDataString(Encoding.UTF8.GetString(f.Srv.Requests.First(q => q.Path.EndsWith("/auth/token")).Body));
+            check("fetcher scope: adds DocumentReference.r/Provenance.r when listed", sc.Contains("system/DocumentReference.r") && sc.Contains("system/Provenance.r"));
         }
 
         using (var f = new FakeArex { ManifestStatus = "retired" })
@@ -628,8 +657,9 @@ static class ArexTests
             var q = srv.Requests.Where(x => x.Path == "/fhir/Task" || x.Path == "/fhir/ServiceRequest").ToList();
             check("find_by_referral: identifier search on Task and ServiceRequest", q.Count >= 2
                 && Uri.UnescapeDataString(q[0].Query).Contains("identifier=urn:ohia:referral-id|REF-OHIA-1"));
-            check("find_by_referral: includes the receipt when one is held", found.Any(r => JsonX.Str(r["resourceType"]) == "OhiaReceipt"));
-            var notes = OhiaTestServerBackend.ReceiptLossNotes(found.First(r => JsonX.Str(r["resourceType"]) == "OhiaReceipt"));
+            check("find_by_referral: FHIR resources only", found.Count == 1 && found.All(r => JsonX.Str(r["resourceType"]) == "Task"));
+            var notes = OhiaTestServerBackend.ReceiptLossNotes(recv.ReadReceipt(recv.ReceiptIdFor("REF-OHIA-1")!));
+            check("ReadReceipt: GET /ode/receipts/{id}", srv.Requests.Any(x => x.Path == "/ode/receipts/rcpt-1"));
             check("receipt findings surface as loss notes", notes.Count == 1 && notes[0].Contains("DIGEST_MISMATCH"));
 
             check("token sent on EVERY call", srv.Requests.All(r => r.Headers["Authorization"] == "Bearer " + Tok));

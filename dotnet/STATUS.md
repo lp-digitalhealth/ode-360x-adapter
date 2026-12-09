@@ -7,7 +7,7 @@ are `JsonObject`s).
 
 > Verified with .NET SDK 8.0.428 (installed under a scratch directory): `dotnet build` in `dotnet/`
 > succeeds with 0 warnings / 0 errors, and `dotnet run --project tests/Ode.Adapter.Tests` reports
-> **229 passed, 0 failed** (98 earlier checks + 131 new ARex / ohia-test-server checks). The demo
+> **237 passed, 0 failed** (98 earlier checks + 139 new ARex / ohia-test-server checks). The demo
 > runs; the Host was started and its `/plugins` and `/arex/*` routes answered (curl).
 
 ## In parity
@@ -42,7 +42,7 @@ are `JsonObject`s).
   (bytes only when verified), `ContentObject`, `PublishResult`. Registry kinds `fetcher`, `publisher`.
 - `ohia-test-server` backend: bearer token on every call (scrubbed from errors), delivery `receive|hie|store`,
   receipt id from `X-Receipt-Id` or `Link rel="receipt"`, PATCH/GET under `{base}/fhir`, `FindByReferral`
-  via `identifier` (+ receipt as an `OhiaReceipt` element), `FetchResults`, `GetReceipt`, `ReceiptLossNotes`,
+  via `identifier` (FHIR resources only; receipt via `ReceiptIdFor` + `ReadReceipt`), `FetchResults`, `ReadReceipt`, `ReceiptLossNotes`,
   dry-run with no HTTP, 401/422/502 mapped to `OdeBackendException.Kind`.
 - `arex` fetcher: discovery, RS384/ES384 assertion, one token per manifest, published-manifest check,
   size + SHA-256 verification, https/public/same-origin/no-redirect (address re-checked at connect time),

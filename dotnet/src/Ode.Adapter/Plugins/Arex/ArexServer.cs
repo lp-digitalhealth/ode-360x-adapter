@@ -58,7 +58,8 @@ public sealed class ArexServer : IContentPublisher
     public string Name => "arex-server";
 
     private static readonly string[] SupportedScopes =
-        { "system/List.rs", "system/List.r", "system/Binary.r", "system/DocumentReference.r", "system/Provenance.r" };
+        { "system/List.rs", "system/List.r", "system/Binary.r" };
+    private static readonly string[] AdvertisedScopes = { "system/List.rs", "system/Binary.r" };
     private static readonly TimeSpan MaxAssertionLifetime = TimeSpan.FromMinutes(5);
     private static readonly TimeSpan Skew = TimeSpan.FromSeconds(30);
 
@@ -251,7 +252,7 @@ public sealed class ArexServer : IContentPublisher
             ["grant_types_supported"] = new JsonArray { "client_credentials" },
             ["token_endpoint_auth_methods_supported"] = new JsonArray { "private_key_jwt" },
             ["token_endpoint_auth_signing_alg_values_supported"] = new JsonArray { "RS384", "ES384" },
-            ["scopes_supported"] = new JsonArray(SupportedScopes.Select(s => (JsonNode)s).ToArray()),
+            ["scopes_supported"] = new JsonArray(AdvertisedScopes.Select(s => (JsonNode)s).ToArray()),
             ["authorization_details_types_supported"] = new JsonArray { ArexConst.DetailsType },
         };
         return Json(200, "application/json", doc);
@@ -350,7 +351,12 @@ public sealed class ArexServer : IContentPublisher
             if (claims["exp"] is not JsonValue ev || !ev.TryGetValue<long>(out var expSec)) return null;
             var exp = DateTimeOffset.FromUnixTimeSeconds(expSec);
             var now = _clock();
-            if (exp <= now - Skew || exp > now + MaxAssertionLifetime) return null;   // not past; at most 5 minutes ahead
+            if (exp <= now - Skew || exp > now + MaxAssertionLifetime + Skew) return null;   // 30 s skew tolerated
+            if (claims["nbf"] is JsonValue nv)
+            {
+                if (!nv.TryGetValue<long>(out var nbfSec)) return null;
+                if (DateTimeOffset.FromUnixTimeSeconds(nbfSec) > now + Skew) return null;
+            }
             var jti = JsonX.Str(claims["jti"]);
             if (string.IsNullOrWhiteSpace(jti)) return null;
             foreach (var kv in _seenJti.Where(s => s.Value < now).ToList()) _seenJti.TryRemove(kv.Key, out _);

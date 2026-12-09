@@ -123,6 +123,7 @@ public sealed class ArexFetcher : IContentFetcher
             if (doc != null && JsonX.Str(doc["token_endpoint"]) is { Length: > 0 } te)
             {
                 run.AdvertisedTypes = doc["authorization_details_types_supported"] as JsonArray;
+                run.AdvertisedScopes = (JsonX.Arr(doc["scopes_supported"]) ?? new JsonArray()).Select(JsonX.Str).Where(x => x != null).Select(x => x!).ToHashSet();
                 return te;
             }
         }
@@ -154,7 +155,7 @@ public sealed class ArexFetcher : IContentFetcher
             var form = "grant_type=client_credentials"
                 + "&client_assertion_type=" + Uri.EscapeDataString(ArexConst.AssertionType)
                 + "&client_assertion=" + Uri.EscapeDataString(Assertion(tokenEndpoint))
-                + "&scope=" + Uri.EscapeDataString(_o.Scope)
+                + "&scope=" + Uri.EscapeDataString(ScopeFor(run))
                 + "&authorization_details=" + Uri.EscapeDataString(detail.ToJsonString());
             r = Send(HttpMethod.Post, uri, null, new StringContent(form, Encoding.UTF8, "application/x-www-form-urlencoded"), 1_000_000);
             if (r.Error == null)
@@ -174,6 +175,15 @@ public sealed class ArexFetcher : IContentFetcher
         if (string.IsNullOrWhiteSpace(token))
             throw run.StopWith(ArexConst.TokenRefused, "The token response had no usable access_token.");
         return token;
+    }
+
+    /// <summary>system/List.rs system/Binary.r, plus DocumentReference.r / Provenance.r only if the server lists them.</summary>
+    private string ScopeFor(Run run)
+    {
+        var scopes = _o.Scope.Split(' ', StringSplitOptions.RemoveEmptyEntries).ToList();
+        foreach (var extra in new[] { "system/DocumentReference.r", "system/Provenance.r" })
+            if (run.AdvertisedScopes.Contains(extra) && !scopes.Contains(extra)) scopes.Add(extra);
+        return string.Join(" ", scopes);
     }
 
     private string Assertion(string audience)
@@ -421,6 +431,7 @@ public sealed class ArexFetcher : IContentFetcher
         public string? Stopped;
         public string Base = "";
         public JsonArray? AdvertisedTypes;
+        public HashSet<string> AdvertisedScopes = new();
 
         public void Note(string code, string message)
         {
