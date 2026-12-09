@@ -28,8 +28,10 @@ info:
 
     **Imaging by direction** — dental&#8594;dental uses **support-a-pull** (receiver retrieves via
     CDex); whenever the **receiver is on the medical side** (medical&#8594;dental, dental&#8594;medical)
-    it exposes no inbound pull, so images follow as a **separate `$submit-attachment` push**
-    after the referral. The clinical substance (screening result, note) always travels in
+    it exposes no inbound pull, so images are made available as an **ARex manifest**
+    (`List` + content-entry `DocumentReference`s) that the receiver pulls with a short-lived
+    token (the bridge's attachment convention; see `spec/mapping/attachments.md`). Da Vinci
+    CDex `$submit-attachment` is retained below for non-bridged flows. The clinical substance (screening result, note) always travels in
     the referral.
 
 
@@ -58,7 +60,7 @@ tags:
   - name: Attachments
     description: >
       Supporting documents & imaging. Dental&#8594;dental = support-a-pull (read/search below);
-      medical-side receivers = separate $submit-attachment push after the referral.
+      medical-side receivers = an ARex manifest the receiver pulls (bridge convention; $submit-attachment is retained for non-bridged flows).
   - name: Notifications
     description: Topic-based Subscriptions on referral status
 
@@ -309,7 +311,7 @@ paths:
       description: >
         The **support-a-pull** path for **dental&#8594;dental**: the referral references the image
         and the receiver retrieves it here (or via a CDex Task Data Request). Dental systems
-        can serve a pull; medical-side receivers instead get a push (see $submit-attachment).
+        can serve a pull; for medical-side receivers the bridge publishes an ARex manifest instead (see spec/mapping/attachments.md).
       parameters: [{ $ref: '#/components/parameters/id' }]
       responses:
         '200':
@@ -323,7 +325,7 @@ paths:
     post:
       tags: [Attachments]
       operationId: submitAttachment
-      summary: Push a supporting image (separate push — medical-side receivers)
+      summary: Push a supporting image (CDex push; not used by the bridge, which uses ARex)
       description: >
         Da Vinci CDex `$submit-attachment` — the **separate-push** imaging path used whenever
         the **receiver is on the medical side** (medical&#8594;dental and dental&#8594;medical): images
