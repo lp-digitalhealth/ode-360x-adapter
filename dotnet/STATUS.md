@@ -1,6 +1,8 @@
 # .NET implementation — status
 
-**Reference-complete core, full parity with the Python reference.** Faithful port of
+**Reference-complete core, full parity with the Python reference** (core referral loop;
+not at parity for attachments in the engine or the `medplum` backend — see *Not built*
+below). Faithful port of
 the tested Python reference (`python/ode_adapter/`). Dependency-free: `System.Text.Json`
 + `System.Xml.Linq` only — no FHIR SDK, mirroring the Python approach (FHIR resources
 are `JsonObject`s).
@@ -54,6 +56,7 @@ are `JsonObject`s).
 - Engine wiring: nothing in `Engine` yet extracts `observationMedia`, calls the publisher/fetcher, applies the
   embed-vs-link threshold, mints capability links, or records the receipt id on the `Episode`
   (the backend keeps `LastReceiptId` / `ReceiptIdFor(referralId)`). Config settings for these exist.
+- No `medplum` backend (Python has `plugins/fhir/medplum.py`), and no `/attachments/{token}` Host route.
 - Manifest signature verification (the draft defines none); IHE imaging/WADO-RS; DICOM `ImagingStudy`.
 - Not run against the live OHIA test server or any real https/public host; the public-address and
   DNS paths were exercised only for IP literals and `.invalid`, and the https+TLS path was not exercised
