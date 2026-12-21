@@ -46,6 +46,21 @@ Notes:
   and `scheduled` are the contract's example codes; the remaining codes are the
   additional 360X-driven states this bridge tracks. (PCC-55 intake stamps `received`.)
 
+> **Known inconsistency (recorded, not resolved — open decision).** Table 1 above and
+> the workflow-state summary in [transactions.md](transactions.md) do not say the same
+> thing:
+>
+> - **PCC-58 Referral Cancellation — `revoked` vs `cancelled`.** This crosswalk says:
+>   "revoke the Request + Task", `Request.status` = `revoked`, `Task.status` =
+>   `cancelled`. `transactions.md` says: Task interaction "revoke", `Task.status`
+>   "cancelled" — it has no `ServiceRequest.status` column and names no ServiceRequest
+>   change. The same gap exists for PCC-56 decline (here: `Request.status` = `revoked`;
+>   `transactions.md`: no ServiceRequest change stated).
+> - **PCC-60 / PCC-61 `Task.status`.** This crosswalk says `in-progress`;
+>   `transactions.md` says "(unchanged)".
+>
+> Which document is right has not been decided. Neither is edited here.
+
 ### 1a. Reply content payloads (not just a status flip)
 
 Each reply carries a real content payload. It is **lossless on the FHIR (COW) side**
