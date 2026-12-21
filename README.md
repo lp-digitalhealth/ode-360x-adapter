@@ -14,11 +14,14 @@ container. *(Add the published IG URL here once available.)*
 |---|---|
 | `spec/` | **the language-neutral contract** — ports, mappings, conformance, use cases (source of truth) |
 | `python/` | reference implementation (most complete) |
-| `java/` | Java implementation (building to parity) |
-| `dotnet/` | .NET implementation (building to parity) |
-| `docker/` | `docker compose up` — FHIR server + adapter (Connectathon-in-a-box) |
+| `java/` | Java implementation (building to parity; no mapping engine yet — see `java/STATUS.md`) |
+| `dotnet/` | .NET implementation (building to parity — see `dotnet/STATUS.md`) |
+| `node/` | dual-persona browser demo UI that drives the bridge's HTTP API |
+| `docker/` | `docker compose up` — FHIR server + adapter + demo UI (Connectathon-in-a-box) |
+| `docs/` | FHIR server comparison and a HAPI/Firely run guide |
 | `wiki/` | navigation / front door for implementers |
-| `PROGRAM-PLAN.md` | the roadmap and the current 3-week sprint |
+| `ARCHITECTURE.md` | ports and adapters, layers, repository structure |
+| `PROGRAM-PLAN.md` | the roadmap and the 3-week sprint plan |
 
 ## Quick start
 
@@ -26,7 +29,7 @@ container. *(Add the published IG URL here once available.)*
 # Python reference, zero dependencies:
 python python/samples/demo.py
 
-# Everything in containers (FHIR server + adapter):
+# Everything in containers (FHIR server + adapter + demo UI):
 docker compose -f docker/docker-compose.yml up --build
 ```
 
