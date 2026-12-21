@@ -1,6 +1,7 @@
 # ODE Adapter — Java
 
-Java reference implementation. Contract lives in `../spec/`. Build and test with Maven
+Java implementation (ports, two FHIR backends and the ARex pieces; no mapping engine yet).
+Contract lives in `../spec/`. Build and test with Maven
 (`cd java && mvn -q test`; no output means success, drop `-q` for counts). Java 17 or later.
 See `STATUS.md` for exactly what exists and what was verified, and `../PROGRAM-PLAN.md`
 for the roadmap.
@@ -22,7 +23,9 @@ Package `net.oralhealthalliance.ode`:
 (`receive` | `hie` | `store`), `ode_use_case`, `dry_run`, `bridge_public_base_url`,
 `arex_client_id`, `arex_private_key` (PKCS#8 PEM), `arex_key_id`,
 `arex_allow_insecure_targets` (test only), `arex_manifest_ttl_days`.
-`PluginRegistry.fromEnv(System.getenv())` maps the `ODE_ADAPTER_*` variables.
+`PluginRegistry.fromEnv(System.getenv())` maps `ODE_ADAPTER_ODE_BASE_URL`,
+`ODE_ADAPTER_ODE_BEARER_TOKEN`, `ODE_ADAPTER_ODE_DELIVERY`, `ODE_ADAPTER_ODE_USE_CASE` and
+`ODE_ADAPTER_DRY_RUN`; the other settings are passed in the config map.
 
 ```java
 var reg = PluginRegistry.withBuiltins();

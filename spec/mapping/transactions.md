@@ -22,3 +22,18 @@ The full bidirectional mapping (360X ⟷ COW/FHIR, including `Task.businessStatu
 [360x-cow-crosswalk.md](360x-cow-crosswalk.md). **COW is scoped there to only what
 360X supports for this use case.** This table is the workflow-state summary; the
 crosswalk is normative.
+
+> **Known inconsistency (recorded, not resolved — open decision).** This table and
+> [360x-cow-crosswalk.md](360x-cow-crosswalk.md) §1 do not say the same thing:
+>
+> - **PCC-58 Referral Cancellation — `revoked` vs `cancelled`.** This table says: Task
+>   interaction "revoke", `Task.status` "cancelled" — it has no `ServiceRequest.status`
+>   column and names no ServiceRequest change. The crosswalk says: "revoke the Request +
+>   Task", `Request.status` = `revoked`, `Task.status` = `cancelled`. So "revoke" here
+>   labels a Task that ends `cancelled`, while the crosswalk applies `revoked` to the
+>   ServiceRequest and `cancelled` to the Task. The same gap exists for PCC-56 decline
+>   (crosswalk: `Request.status` = `revoked`; this table: no ServiceRequest change stated).
+> - **PCC-60 / PCC-61 `Task.status`.** This table says "(unchanged)"; the crosswalk says
+>   `in-progress`.
+>
+> Which document is right has not been decided. Neither is edited here.

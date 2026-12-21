@@ -13,6 +13,26 @@
 - **.NET:** the same pieces. 237 checks pass. Engine attachment handling is not built.
 - Nothing was run against the live test server; see each language's `STATUS.md`.
 
+## Unreleased — earlier changes not previously recorded here
+Entries added afterwards from the git history (commits `10e5b0e`, `0d6942d`,
+`567f6d1`, `3482bdb`); the test counts are the ones those commits state.
+- **Symmetric / bidirectional adapter** (`10e5b0e`): dental-initiated referrals
+  (`POST /ode/referral` → outbound PCC-55), reply ingestion (PCC-56/57/59/60/61) onto
+  the COW `Task` / `ServiceRequest`, per-episode inbox, outbound PCC-60/61
+  (`POST /ode/appointment-event`); new `cow.py` and `referral_fhir.py`.
+- **ODE Native contract conformance** (`10e5b0e`): directional
+  `ServiceRequest.meta.profile`, `ODEMedicationList`, `ODEReferralTask` businessStatus;
+  vendored `spec/api/ode-openapi.yaml`; new `spec/mapping/360x-cow-crosswalk.md`.
+- **.NET** (`10e5b0e`): engine, mappers, COW helpers, host endpoints, demo and console
+  test runner (commit message: 98 checks).
+- **Node demo UI** (`10e5b0e`, `0d6942d`): `node/` dual-persona harness; added as the
+  `harness-ui` service in `docker/docker-compose.yml`; PowerShell run steps.
+- **Docs** (`10e5b0e`, `567f6d1`): `ARCHITECTURE.md` rewritten and moved from `python/`
+  to the repo root; `CHANGE_MANAGEMENT.md`, `.github/CODEOWNERS` and the pull-request
+  template added.
+- **Python Medplum backend** (`3482bdb`, PR #1): `medplum` FHIR backend plugin
+  (`python/ode_adapter/plugins/fhir/medplum.py`) with `tests/test_medplum.py`.
+
 ## 0.2.0 — stub peer, attachments contract, docs, tests
 - **Two-way stub 360X peer** (`python/tools/`): receiver core (`stub_360x_core.py`)
   + sender (`stub_360x_sender.py`) + thin FastAPI server (`stub_360x_server.py`).

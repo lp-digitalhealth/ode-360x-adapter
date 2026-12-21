@@ -22,7 +22,7 @@ to a **complete, fully-documented reference implementation (v1.0)**.
 
 - [ ] `P0` **PCC-56 Referral Request Status (accept)** — emit `OSU^O51` on `Task.status → accepted/in-progress`. Wire `engine.handle_task_event` to a real Subscription event.
 - [ ] `P0` **PCC-56 Referral Request Status (decline)** — emit `OSU^O51` on `Task.status → rejected`, including reason mapping (`Task.statusReason`).
-- [ ] `P0` **PCC-58 Cancellation (inbound)** — replace the record-only stub in `engine._inbound_cancellation` with a real ODE Native `Task.status=cancelled` PATCH + `ServiceRequest` revoke.
+- [ ] `P0` **PCC-58 Cancellation (inbound)** — `engine._inbound_cancellation` now calls `update_task_status(task, "cancelled")` on the backend; the `ServiceRequest` revoke is still missing (see the known inconsistency noted in `spec/mapping/transactions.md`).
 - [ ] `P0` **PCC-59 Interim Consultation Note** — emit on interim result while in-progress; reuse `fhir_to_ccda.build_consultation_note(interim=True)`; define what triggers it (new result resource on open Task).
 - [ ] `P0` **PCC-60 Appointment Notification** — build `SIU^S12` from an ODE `Appointment` (date/time, location, provider); add SCH/AIS/AIL/PID segments in `hl7v2.py`.
 - [ ] `P0` **PCC-61 No-Show Notification** — build `SIU^S26` from a missed `Appointment`.
@@ -53,7 +53,7 @@ to a **complete, fully-documented reference implementation (v1.0)**.
 - [ ] `P1` **Narrative generation** — generate readable `<text>` for every FHIR resource and every C-CDA section.
 
 ## 4. State, correlation & reliability
-*(module: `ode_client.py` → split into `stores/`)*
+*(module: `stores.py`; the `ode_client.py` this section was written against no longer exists)*
 
 - [ ] `P0` **Persistent correlation store** — SQLite reference implementation behind the `CorrelationStore` interface (today it's in-memory).
 - [ ] `P0` **Idempotency** — dedupe on Direct message ID / submission set ID; safe redelivery handling.
@@ -62,12 +62,12 @@ to a **complete, fully-documented reference implementation (v1.0)**.
 - [ ] `P1` **Episode query/inspection** API improvements (filter by status, referral id, date).
 
 ## 5. ODE Native integration
-*(module: `ode_client.py`)*
+*(modules: `ports.py`, `plugins/fhir/*`; `ode_client.py` no longer exists)*
 
 - [ ] `P0` **FHIR Subscriptions (Backport R4)** — subscribe to `Task` changes so the outbound path is event-driven; replace the manual `/ode/task-event` endpoint as the primary trigger.
 - [ ] `P1` **Polling fallback** for servers without Subscriptions.
 - [ ] `P1` **SMART on FHIR / OAuth2** (backend services) client for the FHIR face; token management.
-- [x] **FHIR backend plugin layer** — `FhirBackend` port + registry; `generic-r4` (any R4 / HAPI) and `onyx` (OnyxOS) plugins exist (selectable via config).
+- [x] **FHIR backend plugin layer** — `FhirBackend` port + registry; `generic-r4` (any R4 / HAPI), `onyx` (OnyxOS), `medplum` and `ohia-test-server` plugins exist (selectable via config).
 - [ ] `P1` **Live-server validation** against HAPI and **Onyx OnyxOS** (the two candidate backends); confirm transaction-bundle + reference-resolution behavior; validate the `onyx` upsert path.
 - [ ] `P1` Read/search helpers for `Task`, `ServiceRequest`, and result resources.
 

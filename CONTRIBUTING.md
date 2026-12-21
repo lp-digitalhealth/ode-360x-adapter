@@ -9,7 +9,9 @@ language's code.**
    `good-first-issue`.
 2. Implement it in one language (`python/`, `java/`, or `dotnet/`).
 3. Validate against the shared `spec/` fixtures and the conformance checklist.
-4. Open a PR. CI runs only the affected language's jobs.
+   (`spec/fixtures/` does not exist yet; the sample data is under `python/samples/`.)
+4. Open a PR. CI (`.github/workflows/ci.yml`) currently runs the Python, Java and
+   .NET jobs on every push and pull request; it has no per-language path filter.
 
 ## Behavior changes
 Change `spec/` first (it is the source of truth), then update implementations to
@@ -17,5 +19,6 @@ match. A PR that changes behavior in one language without updating `spec/` will 
 asked to update the contract.
 
 ## Per-language state
-See each directory's `STATUS.md`. Python is the reference; Java and .NET are being
-built to parity.
+See `java/STATUS.md` and `dotnet/STATUS.md`; `python/` has no `STATUS.md` — its state
+is in `python/README.md` and `python/TODO.md`. Python is the reference; Java and .NET
+are being built to parity.

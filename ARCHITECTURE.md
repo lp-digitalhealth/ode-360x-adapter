@@ -1,8 +1,9 @@
 # Architecture & Repository Structure
 
 This is a **plug-and-play** edge server. The C-CDA↔FHIR mapping core never depends
-on a specific FHIR server or a specific 360X transport — it depends on three
-**ports** (interfaces), and concrete **plugins** are selected at runtime. Swapping
+on a specific FHIR server or a specific 360X transport — it depends on
+**ports** (interfaces: three for the FHIR server and the 360X edge, plus two ARex
+content ports for attachments), and concrete **plugins** are selected at runtime. Swapping
 HAPI for OnyxOS, or a JSON test envelope for real Direct/XDM, is a config change,
 not a code change.
 
@@ -39,44 +40,55 @@ flowchart LR
         P1["FhirBackend"]
         P2["IheCodec"]
         P3["IheOutboundTransport"]
+        P4["ContentFetcher / ContentPublisher"]
     end
 
     subgraph FHIRP["FHIR plugins"]
         G["generic-r4 (HAPI/any R4)"]
         O["onyx (OnyxOS)"]
+        M["medplum"]
+        T["ohia-test-server"]
     end
     subgraph IHEP["IHE plugins"]
         J["json-envelope (default)"]
         X["xdm-zip (scaffold)"]
         D["direct (scaffold)"]
         C["capture (default outbound)"]
+        H["http"]
+    end
+    subgraph AREXP["ARex plugins"]
+        AF["arex (fetcher)"]
+        AP["arex-server / none (publisher)"]
     end
 
     ENG --> P1 --> FHIRP
     ENG --> P2 --> IHEP
     ENG --> P3 --> IHEP
+    ENG --> P4 --> AREXP
 ```
 
-The engine imports `FhirBackend`, `IheCodec`, `IheOutboundTransport` — never a
-concrete class. Plugins register themselves with the registry and are chosen by
+The engine imports `FhirBackend`, `IheCodec`, `IheOutboundTransport` (and the
+`ContentFetcher` / `ContentPublisher` content ports) — never a concrete class. Plugins register themselves with the registry and are chosen by
 name from config.
 
-### The three ports (`ode_adapter/ports.py`)
+### The ports (`ode_adapter/ports.py`)
 
 | Port | Responsibility | Built-in plugins |
 |---|---|---|
-| `FhirBackend` | drive an ODE Native FHIR R4 server: `submit_referral_bundle`, `update_task_status` (status + businessStatus + owner/statusReason/note/period + output), `update_request_status`, `get_task`, `find_by_referral` | `generic-r4`, `onyx` |
+| `FhirBackend` | drive an ODE Native FHIR R4 server: `submit_referral_bundle`, `update_task_status` (status + businessStatus + owner/statusReason/note/period + output), `update_request_status`, `get_task`, `find_by_referral` | `generic-r4`, `onyx`, `medplum`, `ohia-test-server` |
 | `IheCodec` | package ↔ envelope (XDM/XDR/JSON) | `json-envelope`, `xdm-zip` |
-| `IheOutboundTransport` | send an outbound 360X message | `capture`, `direct` |
+| `IheOutboundTransport` | send an outbound 360X message | `capture`, `direct`, `http` |
+| `ContentFetcher` | pull attachment content (ARex consumer): `pull` | `arex` |
+| `ContentPublisher` | publish attachment content (ARex content server): `publish`, `retract` | `arex-server`, `none` |
 
 ### Selecting plugins
 
 By environment variable (or `ode_adapter/config.py`):
 
 ```bash
-export ODE_ADAPTER_FHIR_BACKEND=onyx          # generic-r4 | onyx | <yours>
+export ODE_ADAPTER_FHIR_BACKEND=onyx          # generic-r4 | onyx | medplum | ohia-test-server | <yours>
 export ODE_ADAPTER_IHE_CODEC=xdm-zip          # json-envelope | xdm-zip | <yours>
-export ODE_ADAPTER_IHE_TRANSPORT=direct       # capture | direct | <yours>
+export ODE_ADAPTER_IHE_TRANSPORT=direct       # capture | direct | http | <yours>
 export ODE_ADAPTER_ODE_BASE_URL=https://ode-native.example.org/fhir
 export ODE_ADAPTER_DRY_RUN=false
 ```
@@ -188,27 +200,33 @@ Outbound FHIR conforms to the ODE Native contract (`spec/api/ode-openapi.yaml`,
 
 A polyglot monorepo of independent implementations that share only the `spec/`
 contract. The **Python** package is the tested reference; **`dotnet/`** is a
-dependency-free C# implementation at full parity; **`java/`** holds implementation
-scaffolds; **`node/`** hosts the dual-persona demo UI. Each language tree builds and
+dependency-free C# implementation at parity for the core referral loop (it has no
+`medplum` backend and its engine does not handle attachments — see `dotnet/STATUS.md`);
+**`java/`** holds the ports, the `generic-r4` and `ohia-test-server` backends and the
+ARex fetcher/publisher, with no mapping engine (see `java/STATUS.md`); **`node/`** hosts
+the dual-persona demo UI. Each language tree builds and
 runs on its own.
 
 ```
 ode-360x-adapter/
-├── README.md                  overview, quick start, mapping tables, conformance
+├── README.md                  overview, layout, quick start
 ├── ARCHITECTURE.md            this file (ports/adapters + repo structure)
-├── CHANGELOG.md  CONTRIBUTING.md  PROGRAM-PLAN.md  LICENSE
+├── CHANGELOG.md  CONTRIBUTING.md  CHANGE_MANAGEMENT.md  PROGRAM-PLAN.md
+├── STRUCTURE.txt  LICENSE
 ├── docker/                    container assets for the test harness
-├── docs/                      deploy / config / extending notes
+├── docs/                      fhir-servers.md, running-a-fhir-server.md
 ├── spec/                      the normative ODE contract (source of truth)
 │   ├── api/                   ode-openapi.yaml (vendored ODE Native contract)
-│   ├── contract/ports.md      the port interfaces, documented
-│   ├── mapping/               360x-cow-crosswalk.md (360X <-> COW/FHIR)
+│   ├── contract/              ports.md, ohia-test-server.md, conformance-checklist.md
+│   ├── mapping/               360x-cow-crosswalk.md (360X <-> COW/FHIR), transactions.md,
+│   │                          content.md, loss-profile.md, attachments.md
 │   └── use-cases/             Connectathon scenarios
 │
 ├── python/                    ★ the tested reference implementation
 │   ├── ode_adapter/
 │   │   ├── config.py          settings + plugin selection + systems/profiles
-│   │   ├── ports.py           ★ FhirBackend / IheCodec / IheOutboundTransport
+│   │   ├── ports.py           ★ FhirBackend / IheCodec / IheOutboundTransport /
+│   │   │                        ContentFetcher / ContentPublisher
 │   │   ├── registry.py        ★ plugin registry (name -> class, entry points)
 │   │   ├── engine.py          orchestration; depends only on ports
 │   │   ├── state_machine.py   Layer 2: task_to_360x + reply_to_fhir + appointment
@@ -219,21 +237,31 @@ ode-360x-adapter/
 │   │   ├── hl7v2.py           Layer 1: minimal v2 parse/build (+ reply fields)
 │   │   ├── xdm.py             Layer 1: envelope models (in/out)
 │   │   ├── stores.py          correlation store (episode + inbox) + directory
+│   │   ├── attachments.py     attachments through the engine (inbound + outbound)
+│   │   ├── capability_links.py  signed, expiring capability links
+│   │   ├── arex_common.py  arex_jwt.py  arex_client.py  arex_server.py   ARex consumer + content server
 │   │   ├── app.py             FastAPI: the two faces + /plugins + /episodes/*/inbox
+│   │   │                        + /attachments/{token} + /arex/*
 │   │   └── plugins/           ★ swappable implementations
-│   │       ├── fhir/          generic_r4 (default), onyx
+│   │       ├── fhir/          generic_r4 (default), onyx, medplum, ohia_test_server
 │   │       └── ihe/           json_envelope + capture, xdm_zip*, direct_smtp*, http*
-│   ├── samples/               referral_request.xml, demo.py, inbound_pcc55.json
-│   ├── tools/                 helper scripts
-│   └── tests/                 test_adapter.py (self-contained runner)
+│   ├── samples/               referral_request.xml, demo.py, demo_test_server.py,
+│   │                          inbound_pcc55.json
+│   ├── tools/                 the stub 360X peer (core, sender, FastAPI server)
+│   └── tests/                 test_adapter.py, test_stub_*.py (also self-contained
+│                              runners), test_medplum.py, test_ohia_test_server.py,
+│                              test_arex_*.py, test_attachments_*.py, ... (pytest)
 │
-├── dotnet/                    independent C# implementation at parity (dotnet/STATUS.md)
-│   └── src/Ode.Adapter/ ...   Config, Cow, ReferralFhir, CcdaToFhir, FhirToCcda,
-│                              Engine, StateMachine, Stores, Hl7v2, Plugins/
+├── dotnet/                    independent C# implementation (parity detail: dotnet/STATUS.md)
+│   ├── src/Ode.Adapter/ ...   Config, Cow, ReferralFhir, CcdaToFhir, FhirToCcda,
+│   │                          Engine, StateMachine, Stores, Hl7v2, Plugins/{Fhir,Ihe,Arex}
+│   ├── src/Ode.Adapter.Host/  ASP.NET minimal API
+│   └── samples/  tests/       console demo, console test runner
 ├── node/                      dual-persona demo UI (stdlib http, zero deps)
 │   ├── server.js  lib/payloads.js  public/app.js
-├── java/                      independent implementation scaffolds (ports package)
-└── wiki/                      long-form docs
+├── java/                      ports, plugins (generic-r4, ohia-test-server), arex; no engine
+│                              (java/STATUS.md)
+└── wiki/                      Home.md (navigation)
 ```
 
 ★ = the seams that make it plug and play.  (* = scaffold)
