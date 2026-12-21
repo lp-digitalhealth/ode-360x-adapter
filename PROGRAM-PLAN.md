@@ -60,6 +60,14 @@ ode-360x-adapter/
 ├── PROGRAM-PLAN.md, CONTRIBUTING.md, README.md, LICENSE
 ```
 
+> *Repository state as of the ARex / `ohia-test-server` change (the tree above is the
+> Phase 0 picture):* `python/` also has reply ingestion, dental-initiated referrals,
+> the `medplum` and `ohia-test-server` backends and ARex attachments; `dotnet/` has an
+> engine, mappers, host and test runner (`dotnet/STATUS.md`); `java/` has the ports,
+> two backends and the ARex fetcher/publisher but no mapping engine (`java/STATUS.md`);
+> `node/` (demo UI), `docs/` and a root `ARCHITECTURE.md` exist; `docker/` compose also
+> starts the Node demo UI; `wiki/` holds only `Home.md`. See `STRUCTURE.txt`.
+
 ---
 
 ## 3. Phased roadmap
@@ -92,7 +100,8 @@ Each workstream draws its "definition of done" from `spec/contract/conformance-c
 
 ## 5. Containerization
 
-`docker/docker-compose.yml` already brings up **HAPI FHIR + the Python adapter**.
+`docker/docker-compose.yml` already brings up **HAPI FHIR + the Python adapter** (and
+the Node demo UI, `harness-ui`).
 The path forward:
 - Add a `Dockerfile` per language; add `adapter-java` and `adapter-dotnet` services as they become runnable.
 - Add a Direct/XDM stub service for transport testing.
