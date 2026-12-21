@@ -2,39 +2,58 @@ WHERE EVERYTHING GOES (repo root = ode-360x-adapter/)
 
   spec/                              language-neutral contract (source of truth)
     README.md
+    api/ode-openapi.yaml             vendored ODE Native contract
     contract/ports.md
+    contract/ohia-test-server.md     the ohia-test-server backend: token, delivery, receipts
     contract/conformance-checklist.md
     mapping/transactions.md
+    mapping/360x-cow-crosswalk.md    360X <-> COW/FHIR crosswalk
     mapping/content.md
     mapping/loss-profile.md
-    mapping/attachments.md           supporting images: embed vs capability link
+    mapping/attachments.md           supporting images/documents via ARex
     use-cases/uc01-head-neck-cancer.md
     use-cases/uc03-pediatric-referral.md
 
   python/                            the reference implementation
-    README.md  ARCHITECTURE.md  TODO.md  pyproject.toml  requirements.txt
+    README.md  TODO.md  pyproject.toml  requirements.txt
     ode_adapter/                     the package
       __init__.py config.py ports.py registry.py engine.py
-      state_machine.py ccda_to_fhir.py fhir_to_ccda.py hl7v2.py xdm.py stores.py app.py
+      state_machine.py ccda_to_fhir.py fhir_to_ccda.py cow.py referral_fhir.py
+      hl7v2.py xdm.py stores.py app.py
+      attachments.py capability_links.py
+      arex_common.py arex_jwt.py arex_client.py arex_server.py
       plugins/__init__.py
-      plugins/fhir/{generic_r4.py, onyx.py}
+      plugins/fhir/{generic_r4.py, onyx.py, medplum.py, ohia_test_server.py}
       plugins/ihe/{json_envelope.py, xdm_zip.py, direct_smtp.py, http_transport.py}
-    samples/{referral_request.xml, demo.py, inbound_pcc55.json}
+    samples/{referral_request.xml, demo.py, demo_test_server.py, inbound_pcc55.json}
     tools/                           test/reference utilities (the stub 360X peer)
       stub_360x_core.py              receiver core (pure python, tested)
       stub_360x_sender.py            sender: builds + sends PCC-55/58 to the adapter
       stub_360x_server.py            thin FastAPI wrapper (receive + send endpoints)
       README.md
-    tests/                           45 passing (stdlib runner; pytest-compatible)
-      test_adapter.py  test_stub_360x.py  test_stub_sender.py
+    tests/                           216 tests under pytest (needs the server + arex extras and PyJWT)
+      test_adapter.py  test_stub_360x.py  test_stub_sender.py  test_medplum.py
+      test_ohia_test_server.py  test_arex_client.py  test_arex_server.py  test_arex_jwt.py
+      test_arex_e2e.py  test_attachments_inbound.py  test_attachments_outbound.py
+      test_demo_test_server.py  test_packaging.py  arex_support.py (stand-ins)
 
-  java/                              ports as Java interfaces + pom + STATUS/README
-  dotnet/                            ports as C# interfaces + csproj + STATUS/README
+  dotnet/                            C# implementation + STATUS/README
+    Ode.Adapter.sln
+    src/Ode.Adapter/                 core, Ports/, Plugins/{Fhir, Ihe, Arex}
+    src/Ode.Adapter.Host/            ASP.NET minimal API
+    src/Ode.Adapter.Ports/           standalone ports project (not in the solution)
+    samples/Ode.Adapter.Demo/        console demo
+    tests/Ode.Adapter.Tests/         console test runner
+  java/                              pom + STATUS/README
+    src/main/java/net/oralhealthalliance/ode/{ports, plugins, arex}
+    src/test/java/net/oralhealthalliance/ode/
+  node/                              dual-persona demo UI (server.js, lib/payloads.js, public/)
 
   docs/                              fhir-servers.md, running-a-fhir-server.md
   docker/                            Dockerfile.python, docker-compose.yml
   wiki/Home.md
-  .github/workflows/ci.yml
-  README.md  PROGRAM-PLAN.md  CONTRIBUTING.md  CHANGELOG.md  LICENSE  .gitignore
+  .github/workflows/ci.yml  .github/CODEOWNERS  .github/pull_request_template.md
+  README.md  ARCHITECTURE.md  PROGRAM-PLAN.md  CONTRIBUTING.md  CHANGE_MANAGEMENT.md
+  CHANGELOG.md  STRUCTURE.txt  LICENSE  .gitignore
 
-NOTE: architecture doc = python/ARCHITECTURE.md. Monorepo overview = top README.md.
+NOTE: architecture doc = ARCHITECTURE.md (repo root). Monorepo overview = top README.md.
