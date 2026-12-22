@@ -189,7 +189,7 @@ Outbound FHIR conforms to the ODE Native contract (`spec/api/ode-openapi.yaml`,
   LOINC `10160-0`) aggregating the current-medication `MedicationRequest`s, referenced
   from `ServiceRequest.supportingInfo`.
 - **`ODEReferralTask`** — the Task profile, with `businessStatus` drawn from
-  `http://ohia-codes.org/CodeSystem/ode-referral-sub-status` (`received`, `accepted`,
+  `http://hl7.org/fhir/us/ode/CodeSystem/ode-referral-sub-status` (`received`, `accepted`,
   `declined`, `interim-results`, `outcome-final`, `appointment-booked`, …).
 - **`referral-id`** — the loop key (`urn:ohia:referral-id`), used as the token search
   parameter for `find_by_referral` (with an `identifier` fallback).

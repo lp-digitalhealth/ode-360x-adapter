@@ -459,7 +459,7 @@ Check("appointment_event no_show=true -> PCC-61", StateMachine.AppointmentEvent(
     var tProfiles = (task["meta"] as JsonObject)!["profile"] as JsonArray;
     Check("Task profile ode-referral-task", JsonX.Str(tProfiles![0]) == Config.ProfileOdeReferralTask);
     var bs = ((task["businessStatus"] as JsonObject)!["coding"] as JsonArray)![0] as JsonObject;
-    Check("Task businessStatus system", JsonX.Str(bs!["system"]) == "http://ohia-codes.org/CodeSystem/ode-referral-sub-status");
+    Check("Task businessStatus system", JsonX.Str(bs!["system"]) == "http://hl7.org/fhir/us/ode/CodeSystem/ode-referral-sub-status");
     Check("Task businessStatus code received", JsonX.Str(bs["code"]) == "received");
 }
 {

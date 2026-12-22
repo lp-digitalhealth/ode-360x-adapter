@@ -591,7 +591,7 @@ def test_conformance_referral_task_profile_and_business_status():
     task = _find_all(b, "Task")[0]
     assert task["meta"]["profile"] == [config.PROFILE_ODE_REFERRAL_TASK]
     bs = task["businessStatus"]["coding"][0]
-    assert bs["system"] == "http://ohia-codes.org/CodeSystem/ode-referral-sub-status"
+    assert bs["system"] == "http://hl7.org/fhir/us/ode/CodeSystem/ode-referral-sub-status"
     assert bs["code"] == "received"
 
 

@@ -23,7 +23,7 @@ import net.oralhealthalliance.ode.ports.FhirBackend;
  */
 public class GenericR4Backend implements FhirBackend {
     public static final String SYS_REFERRAL_ID = "urn:ohia:referral-id";
-    public static final String SUB_STATUS_SYSTEM = "http://ohia-codes.org/CodeSystem/ode-referral-sub-status";
+    public static final String SUB_STATUS_SYSTEM = "http://hl7.org/fhir/us/ode/CodeSystem/ode-referral-sub-status";
 
     protected final String baseUrl;
     protected final boolean dryRun;

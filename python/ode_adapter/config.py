@@ -50,7 +50,7 @@ SYS_REFERRAL_ID = "urn:ohia:referral-id"
 # top of Task.status. This is the CodeSystem the ODE contract (openapi.yaml) uses for
 # Task.businessStatus. `received`/`scheduled` are the contract's example codes; the
 # rest are the additional 360X-driven states this bridge tracks.
-COW_BUSINESS_STATUS_SYSTEM = "http://ohia-codes.org/CodeSystem/ode-referral-sub-status"
+COW_BUSINESS_STATUS_SYSTEM = "http://hl7.org/fhir/us/ode/CodeSystem/ode-referral-sub-status"
 COW_BUSINESS_STATUS = {
     "received":           "Received",
     "scheduled":          "Scheduled",
@@ -95,9 +95,11 @@ CLEARANCE_DISPOSITIONS = {
     "partial":     "Partially cleared / conditional",
 }
 
-# ODE profile canonical URLs (match the ODE Native contract in openapi.yaml — domain
-# oralhealthalliance.net). Unpublished ballot artifacts; flagged provisional.
-_ODE_SD = "https://oralhealthalliance.net/fhir/StructureDefinition"
+# ODE profile canonical URLs (match the ODE Native contract in openapi.yaml and the ODE
+# guide). Unpublished ballot artifacts; flagged provisional.
+_ODE_SD = "http://hl7.org/fhir/us/ode/StructureDefinition"
+# Profiles the ODE guide does not define stay off the HL7 address.
+_OHIA_SD = "https://oralhealthalliance.net/fhir/StructureDefinition"
 
 # The referral order (ServiceRequest) — three directional profiles, one per direction
 # that involves dental. Each carries its own must-support (see the crosswalk).
@@ -121,8 +123,8 @@ MED_LIST_LOINC = "10160-0"   # History of Medication use Narrative (List.code)
 
 # Provisional ODE dental profile canonicals (dental-flavored resources).
 PROFILE_COW_TASK = PROFILE_ODE_REFERRAL_TASK
-PROFILE_DENTAL_PROCEDURE = f"{_ODE_SD}/ode-dental-procedure"
-PROFILE_PERIO_OBSERVATION = f"{_ODE_SD}/ode-perio-observation"
+PROFILE_DENTAL_PROCEDURE = f"{_OHIA_SD}/ode-dental-procedure"
+PROFILE_PERIO_OBSERVATION = f"{_OHIA_SD}/ode-perio-observation"
 
 # --- LOINC section codes used for section-level mapping (C-CDA <-> US Core) ---
 SECTION_LOINC = {

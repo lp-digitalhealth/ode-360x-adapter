@@ -30,7 +30,7 @@ are `JsonObject`s).
   interim→PCC-59; completed→PCC-57(doc); cancelled→PCC-58. Reply content rides the
   degraded v2 (ORC-12/15/16, NTE, SCH-11/12).
 - ODE-contract conformance: directional `ServiceRequest.meta.profile`, must-support
-  CDT drop for medical-side receivers, `ohia-codes.org` businessStatus system,
+  CDT drop for medical-side receivers, `hl7.org/fhir/us/ode` businessStatus system,
   `referral-id` token search (`FindByReferral`).
 - Loss profile (CDT/tooth/perio → narrative + loss notes) in `FhirToCcda`.
 - Plugins: `generic-r4`, `onyx`, `json-envelope`, `capture`, `http` (+ `xdm-zip`,
