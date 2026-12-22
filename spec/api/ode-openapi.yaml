@@ -42,7 +42,7 @@ info:
     url: https://oralhealthalliance.net
 externalDocs:
   description: ODE IG profiles & conformance (IG-development spec)
-  url: https://oralhealthalliance.net/fhir
+  url: http://hl7.org/fhir/us/ode
 
 servers:
   - url: https://ode.example.org/fhir
@@ -235,7 +235,7 @@ paths:
                   intent: order
                   businessStatus:
                     coding:
-                      - system: http://ohia-codes.org/CodeSystem/ode-referral-sub-status
+                      - system: http://hl7.org/fhir/us/ode/CodeSystem/ode-referral-sub-status
                         code: scheduled
                         display: Scheduled
       responses:
@@ -348,7 +348,7 @@ paths:
                   resource:
                     resourceType: DocumentReference
                     meta:
-                      profile: ['https://oralhealthalliance.net/fhir/StructureDefinition/ode-referral-documentreference']
+                      profile: ['http://hl7.org/fhir/us/ode/StructureDefinition/ode-referral-documentreference']
                     status: current
                     category: [{ text: imaging }]
                     content:
@@ -377,7 +377,7 @@ paths:
             example:
               resourceType: Subscription
               status: requested
-              topic: https://oralhealthalliance.net/fhir/SubscriptionTopic/ode-referral-status
+              topic: http://hl7.org/fhir/us/ode/SubscriptionTopic/ode-referral-status
               reason: Follow referral REF-2026-002
               channel:
                 type: rest-hook
@@ -540,7 +540,7 @@ components:
         Tooth is *should* (the medical sender often won't know it). Imaging is a **separate
         push** after the referral. Radiation dosimetry for clearance is required-when-
         applicable but currently unmodeled.
-      x-fhir-profile: https://oralhealthalliance.net/fhir/StructureDefinition/ode-medical-to-dental-referral
+      x-fhir-profile: http://hl7.org/fhir/us/ode/StructureDefinition/ode-medical-to-dental-referral
       allOf:
         - $ref: '#/components/schemas/ODEReferralBase'
         - type: object
@@ -552,7 +552,7 @@ components:
         extract "a tooth"); **SNODENT should**; medical codes not required. Supporting
         imaging uses **support-a-pull** (receiver retrieves via CDex). Pre-procedure risk
         observations are should-populate.
-      x-fhir-profile: https://oralhealthalliance.net/fhir/StructureDefinition/ode-dental-to-dental-referral
+      x-fhir-profile: http://hl7.org/fhir/us/ode/StructureDefinition/ode-dental-to-dental-referral
       allOf:
         - $ref: '#/components/schemas/ODEReferralBase'
         - type: object
@@ -565,7 +565,7 @@ components:
         should** (preserve dental origin); **CDT not required**. The **screening result**
         (Observation + RiskAssessment) is must-support and travels in `supportingInfo`
         (AI-result shape is a gap). Imaging is a **separate push**. Coverage is cross-benefit.
-      x-fhir-profile: https://oralhealthalliance.net/fhir/StructureDefinition/ode-dental-to-medical-referral
+      x-fhir-profile: http://hl7.org/fhir/us/ode/StructureDefinition/ode-dental-to-medical-referral
       allOf:
         - $ref: '#/components/schemas/ODEReferralBase'
         - type: object
@@ -574,7 +574,7 @@ components:
     ODEReferralTask:
       type: object
       description: The ODE/COW workflow object — source of truth for referral state. Inherits base FHIR Task (US Core has no Task profile).
-      x-fhir-profile: https://oralhealthalliance.net/fhir/StructureDefinition/ode-referral-task
+      x-fhir-profile: http://hl7.org/fhir/us/ode/StructureDefinition/ode-referral-task
       required: [resourceType, status, intent, code, focus, for]
       properties:
         resourceType: { type: string, enum: [Task] }
@@ -594,7 +594,7 @@ components:
     ODEMedicationList:
       type: object
       description: The medication list. Inherits base FHIR List (US Core has no List profile); entries reference US Core MedicationRequest.
-      x-fhir-profile: https://oralhealthalliance.net/fhir/StructureDefinition/ode-medication-list
+      x-fhir-profile: http://hl7.org/fhir/us/ode/StructureDefinition/ode-medication-list
       required: [resourceType, status, mode, code, subject]
       properties:
         resourceType: { type: string, enum: [List] }
@@ -617,7 +617,7 @@ components:
       value:
         resourceType: ServiceRequest
         meta:
-          profile: ['https://oralhealthalliance.net/fhir/StructureDefinition/ode-medical-to-dental-referral']
+          profile: ['http://hl7.org/fhir/us/ode/StructureDefinition/ode-medical-to-dental-referral']
         identifier:
           - { system: 'urn:ohia:referral-id', value: 'REF-2026-001' }
         status: active
@@ -642,7 +642,7 @@ components:
       value:
         resourceType: ServiceRequest
         meta:
-          profile: ['https://oralhealthalliance.net/fhir/StructureDefinition/ode-dental-to-dental-referral']
+          profile: ['http://hl7.org/fhir/us/ode/StructureDefinition/ode-dental-to-dental-referral']
         identifier:
           - { system: 'urn:ohia:referral-id', value: 'REF-2026-002' }
         status: active
@@ -667,7 +667,7 @@ components:
       value:
         resourceType: ServiceRequest
         meta:
-          profile: ['https://oralhealthalliance.net/fhir/StructureDefinition/ode-dental-to-medical-referral']
+          profile: ['http://hl7.org/fhir/us/ode/StructureDefinition/ode-dental-to-medical-referral']
         identifier:
           - { system: 'urn:ohia:referral-id', value: 'REF-2026-005' }
         status: active
@@ -691,14 +691,14 @@ components:
       value:
         resourceType: Task
         meta:
-          profile: ['https://oralhealthalliance.net/fhir/StructureDefinition/ode-referral-task']
+          profile: ['http://hl7.org/fhir/us/ode/StructureDefinition/ode-referral-task']
         identifier:
           - { system: 'urn:ohia:referral-id', value: 'REF-2026-002' }
         status: requested
         intent: order
         businessStatus:
           coding:
-            - { system: 'http://ohia-codes.org/CodeSystem/ode-referral-sub-status', code: 'received', display: 'Received' }
+            - { system: 'http://hl7.org/fhir/us/ode/CodeSystem/ode-referral-sub-status', code: 'received', display: 'Received' }
         code:
           coding:
             - { system: 'http://hl7.org/fhir/CodeSystem/task-code', code: 'fulfill' }
@@ -717,7 +717,7 @@ components:
             resource:
               resourceType: ServiceRequest
               meta:
-                profile: ['https://oralhealthalliance.net/fhir/StructureDefinition/ode-dental-to-dental-referral']
+                profile: ['http://hl7.org/fhir/us/ode/StructureDefinition/ode-dental-to-dental-referral']
               identifier:
                 - { system: 'urn:ohia:referral-id', value: 'REF-2026-002' }
               status: active
@@ -732,7 +732,7 @@ components:
             resource:
               resourceType: Task
               meta:
-                profile: ['https://oralhealthalliance.net/fhir/StructureDefinition/ode-referral-task']
+                profile: ['http://hl7.org/fhir/us/ode/StructureDefinition/ode-referral-task']
               identifier:
                 - { system: 'urn:ohia:referral-id', value: 'REF-2026-002' }
               status: requested
@@ -753,7 +753,7 @@ components:
           - resource:
               resourceType: List
               meta:
-                profile: ['https://oralhealthalliance.net/fhir/StructureDefinition/ode-medication-list']
+                profile: ['http://hl7.org/fhir/us/ode/StructureDefinition/ode-medication-list']
               status: current
               mode: snapshot
               title: Medication List

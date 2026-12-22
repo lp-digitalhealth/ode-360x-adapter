@@ -41,7 +41,7 @@ Notes:
   order number); on the FHIR side it is `ServiceRequest.identifier` and
   `Task.identifier` with system `urn:ohia:referral-id`.
 - `businessStatus` codes above are the **ODE referral sub-status** value set
-  (`http://ohia-codes.org/CodeSystem/ode-referral-sub-status`) — the CodeSystem the ODE
+  (`http://hl7.org/fhir/us/ode/CodeSystem/ode-referral-sub-status`) — the CodeSystem the ODE
   Native contract ([../api/ode-openapi.yaml](../api/ode-openapi.yaml)) uses. `received`
   and `scheduled` are the contract's example codes; the remaining codes are the
   additional 360X-driven states this bridge tracks. (PCC-55 intake stamps `received`.)
@@ -137,7 +137,7 @@ world the *receiving clinician* acts and bills in.**
 | **dental → dental** | `…/ode-dental-to-dental-referral` | CDT `code` + tooth `bodySite`; SNODENT *should*; medical codes not required |
 | **dental → medical** | `…/ode-dental-to-medical-referral` | ICD-10-CM `reasonCode` + CPT/HCPCS `code`; **no CDT**; SNODENT *should*; screening result in `supportingInfo` |
 
-Canonical profile base: `https://oralhealthalliance.net/fhir/StructureDefinition/…`.
+Canonical profile base: `http://hl7.org/fhir/us/ode/StructureDefinition/…`.
 The workflow object is `ODEReferralTask` (`…/ode-referral-task`, base FHIR `Task`) and the
 medication list is `ODEMedicationList` (`…/ode-medication-list`, base FHIR `List`). For
 medical-side receivers (medical→dental, dental→medical) the bridge drops any CDT coding

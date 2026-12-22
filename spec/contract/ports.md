@@ -13,7 +13,7 @@ transaction); the normative content mapping is in
 | Method | Input | Output | Notes |
 |---|---|---|---|
 | submit_referral_bundle | transaction `Bundle` | transaction-response `Bundle` | `POST /` transaction Bundle (ODE contract). Carries a directional `ServiceRequest` (ODE profile per direction — see crosswalk §4) + `ODEReferralTask`. Expected supporting set: `Condition` (diagnoses, via `reasonReference`), the current medication list as an `ODEMedicationList` (`List`, LOINC `10160-0`) over US Core `MedicationRequest` (RxNorm), and `AllergyIntolerance` — the medication list + allergy linked from `ServiceRequest.supportingInfo` |
-| update_task_status | task id, status, reason?, business_status?, outputs? | `Task` | COW: also carries `businessStatus` (system `http://ohia-codes.org/CodeSystem/ode-referral-sub-status`) + `Task.output` |
+| update_task_status | task id, status, reason?, business_status?, outputs? | `Task` | COW: also carries `businessStatus` (system `http://hl7.org/fhir/us/ode/CodeSystem/ode-referral-sub-status`) + `Task.output` |
 | update_request_status | request id, status, reason? | `ServiceRequest` | COW: authorization lifecycle (`completed`/`revoked`) |
 | get_task | task id | `Task` | |
 | fetch_results (opt) | task id | result resources | reads `Task.output`; for outbound documents |
