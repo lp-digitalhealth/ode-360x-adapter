@@ -23,6 +23,38 @@ jobs:
       - name: Tests
         run: pytest -q
         env: { ODE_TEST_DATA_DIR: "${{ github.workspace }}/ohia-test-data" }
+  fhir-output:
+    # The files the bridge writes, checked by HL7's validator against the ODE guide.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: lp-digitalhealth/ohia-test-data
+          ref: 437fab851ddda4583b13598ea049019f856af900
+          path: ohia-test-data
+          sparse-checkout: 2026-CMS-Connectathon/360x
+      # The guide the output must follow. Pinned: a new commit is a reviewed change here.
+      - uses: actions/checkout@v4
+        with:
+          repository: lp-digitalhealth/ode-ig
+          ref: 808d4d75c87ebd21859cd49381b26ab959093008
+          path: ode-ig
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - uses: actions/setup-node@v4
+        with: { node-version: "22" }
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: "17" }
+      - name: Build the guide
+        run: npx --yes fsh-sushi@3.21.1 ode-ig
+      - name: Get the validator
+        run: curl -fsSL --retry 4 -o validator_cli.jar https://github.com/hapifhir/org.hl7.fhir.core/releases/download/7.0.10/validator_cli.jar
+      - name: Validate
+        run: python python/tools/validate_output.py --test-data ohia-test-data --guide ode-ig --jar validator_cli.jar --out validated
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: validated, path: validated }
   java:
     runs-on: ubuntu-latest
     defaults: { run: { working-directory: java } }

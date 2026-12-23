@@ -18,7 +18,7 @@ from typing import Any
 from urllib.parse import quote
 
 from . import (attachments, ccda_to_fhir, cow, fhir_to_ccda, hl7v2, referral_fhir,
-               registry, state_machine)
+               registry, request_to_fhir, state_machine)
 from .capability_links import CapabilityLinks, LinkExpired, LinkInvalid
 from .config import (APPOINTMENT_TYPES, DECLINE_REASONS, NOSHOW_REASONS, SYS_NPI, Settings,
                      settings as _global_settings)
@@ -80,8 +80,11 @@ class Adapter:
     # ----------------------------- INBOUND ------------------------------- #
     def handle_inbound(self, raw: bytes | str | dict) -> dict:
         """Read one 360X message. What it means is taken from the HL7 v2 message, not from
-        the transaction name on the envelope: the same `OSU^O51` can be PCC-55 to PCC-59."""
-        env = self.codec.unpack(raw)
+        the transaction name on the envelope: the same `OSU^O51` can be PCC-55 to PCC-59.
+        A real XDM package (a ZIP) is always recognized, whatever codec is configured."""
+        zipped = isinstance(raw, bytes) and raw[:2] == b"PK"
+        codec = registry.create("codec", "xdm-zip") if zipped else self.codec
+        env = codec.unpack(raw)
         if env.transaction and env.transaction not in state_machine.TRANSACTIONS:
             raise ValueError(f"Unsupported inbound transaction: {env.transaction}")
         v2 = hl7v2.parse(env.hl7v2)
@@ -104,14 +107,11 @@ class Adapter:
 
     def _inbound_referral_request(self, env: InboundEnvelope, v2: hl7v2.V2Message) -> dict:
         referral_id = v2.referral_id
-        cda = env.primary_cda()
-        if not cda:
-            raise ValueError("PCC-55 missing C-CDA Referral Note")
         loss_notes: list[str] = []
         handler = attachments.InboundAttachmentHandler(
             self.config, self.publisher, getattr(self.publisher, "registry", None))
-        bundle = ccda_to_fhir.transform_referral_note(
-            cda, referral_id=referral_id, media_handler=handler,
+        bundle = request_to_fhir.transform_request(
+            env.documents, referral_id=referral_id, v2=v2, media_handler=handler,
             loss_notes=loss_notes)
         _stamp_provenance(bundle)
 

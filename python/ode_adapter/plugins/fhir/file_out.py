@@ -1,0 +1,81 @@
+"""`file` backend: writes each referral as one FHIR transaction Bundle, instead of calling a server.
+
+`<referral id>.json` in ODE_ADAPTER_OUTPUT_DIR. The same referral sent again replaces its file.
+Later resources about a referral (a cancellation request, an answer) go beside it, as
+`<referral id>.update-1.json` and so on: the referral's own file is never changed by them.
+A change of status only (`update_task_status`) is returned, not written.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import tempfile
+from pathlib import Path
+
+from ... import config
+from ...registry import register
+from .generic_r4 import GenericR4Backend
+
+
+@register("fhir", "file")
+class FileBackend(GenericR4Backend):
+    def __init__(self, base_url: str | None = None, dry_run: bool | None = None,
+                 output_dir: str | None = None):
+        super().__init__(base_url=base_url, dry_run=True)       # it never calls a server
+        self.folder = Path(output_dir or config.settings.output_dir)
+
+    def submit_referral_bundle(self, bundle: dict) -> dict:
+        request = _first(bundle, "ServiceRequest")
+        about = request or next((e["resource"] for e in bundle["entry"] if _number(e["resource"])), {})
+        name = _safe(_number(about) or "unknown")
+        self.folder.mkdir(parents=True, exist_ok=True)
+        path = self.folder / f"{name}.json"
+        if request:
+            # A referral id is unique only within the practice that gave it.
+            if path.exists() and _authority(_first(json.loads(path.read_text("utf-8")), "ServiceRequest")) != _authority(request):
+                path = self.folder / f"{name}.{_safe(_authority(request) or 'other')}.json"
+        else:
+            n = 1
+            while (path := self.folder / f"{name}.update-{n}.json").exists():
+                n += 1
+        self._write(path, bundle)
+        return self._echo(bundle)
+
+    def _write(self, path: Path, bundle: dict) -> None:
+        """All or nothing: a reader never sees half a file."""
+        handle, temporary = tempfile.mkstemp(dir=self.folder, suffix=".part")
+        try:
+            with os.fdopen(handle, "w", encoding="utf-8") as f:
+                json.dump(bundle, f, indent=2, ensure_ascii=False)
+                f.write("\n")
+            os.replace(temporary, path)
+        except BaseException:
+            Path(temporary).unlink(missing_ok=True)
+            raise
+
+
+def _first(bundle: dict, kind: str) -> dict | None:
+    return next((e["resource"] for e in bundle.get("entry", [])
+                 if e["resource"]["resourceType"] == kind), None)
+
+
+def _identifiers(resource: dict | None) -> list[dict]:
+    found = (resource or {}).get("identifier") or []
+    return found if isinstance(found, list) else [found]
+
+
+def _number(resource: dict) -> str | None:
+    return next((i["value"] for i in _identifiers(resource) if i.get("system") == config.SYS_REFERRAL_ID), None)
+
+
+def _authority(resource: dict | None) -> str | None:
+    return next((i["system"].removeprefix("urn:oid:") for i in _identifiers(resource)
+                 if i.get("system", "").startswith("urn:oid:")), None)
+
+
+def _safe(text: str) -> str:
+    """A file name, never a path: the id comes from outside. Two ids never share a name."""
+    name = re.sub(r"[^A-Za-z0-9_.-]", "_", text)[:80].lstrip(".")
+    return name if name == text else f"{name}-{hashlib.sha256(text.encode()).hexdigest()[:8]}"

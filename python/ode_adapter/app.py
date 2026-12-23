@@ -1,6 +1,6 @@
 """FastAPI app — the two faces of the 360/ODE Adapter.
 
-  POST /360x/inbound     accept an inbound 360X message (via the configured codec)
+  POST /360x/inbound     accept an inbound 360X message: an XDM package (ZIP) or a JSON envelope
   POST /ode/task-event   accept an ODE Native Task change, emit outbound 360X
   GET  /episodes         inspect the correlation store
   GET  /attachments/{token}   capability link: pull an image via ARex and proxy it
@@ -14,11 +14,12 @@ _IHE_TRANSPORT).
 """
 from __future__ import annotations
 
+import base64
+import html
 from typing import Any
 
-import html
-
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 from pydantic import BaseModel
 
@@ -94,20 +95,37 @@ def plugins() -> dict:
             "available": registry.all_plugins()}
 
 
-@app.post("/360x/inbound")
-def inbound_360x(envelope: dict[str, Any]) -> dict:
+@app.post("/360x/inbound", openapi_extra={"requestBody": {"required": True, "content": {
+    "application/zip": {"schema": {"type": "string", "format": "binary"}},
+    "application/json": {"schema": {"type": "object"}}}}})
+async def inbound_360x(request: Request) -> dict:
+    """One 360X message: the XDM package itself (application/zip), or its content as a JSON
+    envelope (application/json)."""
+    body = b""
+    async for chunk in request.stream():
+        body += chunk
+        if len(body) > settings.inbound_max_bytes:
+            raise HTTPException(status_code=413, detail="the message is too large")
     try:
-        return adapter.handle_inbound(envelope)
-    except (KeyError, ValueError, NotImplementedError) as exc:
+        return _json_safe(await run_in_threadpool(adapter.handle_inbound, body))
+    except (KeyError, TypeError, ValueError, NotImplementedError) as exc:
         raise HTTPException(status_code=422, detail=str(exc))
+
+
+def _json_safe(result: dict) -> dict:
+    """A package written as a ZIP file goes into a JSON answer as base64."""
+    if isinstance(result.get("packaged"), bytes):
+        result = result | {"packaged": {"content_type": "application/zip", "encoding": "base64",
+                                        "content": base64.b64encode(result["packaged"]).decode("ascii")}}
+    return result
 
 
 @app.post("/ode/task-event")
 def ode_task_event(event: TaskEvent) -> dict:
     try:
-        return adapter.handle_task_event(
+        return _json_safe(adapter.handle_task_event(
             event.task, result_resources=event.result_resources,
-            patient=event.patient, interim=event.interim)
+            patient=event.patient, interim=event.interim))
     except (ValueError, NotImplementedError) as exc:
         raise HTTPException(status_code=422, detail=str(exc))
 
@@ -115,9 +133,9 @@ def ode_task_event(event: TaskEvent) -> dict:
 @app.post("/ode/referral")
 def ode_referral(init: ReferralInitiation) -> dict:
     try:
-        return adapter.handle_referral_initiation(
+        return _json_safe(adapter.handle_referral_initiation(
             referral_id=init.referral_id, rich=init.model_dump(),
-            sender=init.sender, recipient=init.recipient)
+            sender=init.sender, recipient=init.recipient))
     except (ValueError, NotImplementedError) as exc:
         raise HTTPException(status_code=422, detail=str(exc))
 
@@ -139,12 +157,12 @@ class AppointmentEvent(BaseModel):
 @app.post("/ode/appointment-event")
 def ode_appointment_event(event: AppointmentEvent) -> dict:
     try:
-        return adapter.handle_appointment_event(
+        return _json_safe(adapter.handle_appointment_event(
             referral_id=event.referral_id, no_show=event.no_show, event=event.event,
             appointment_start=event.appointment_start,
             appointment_end=event.appointment_end, location=event.location,
             provider=event.provider, appt_type=event.appt_type,
-            reason=event.reason, reschedule=event.reschedule)
+            reason=event.reason, reschedule=event.reschedule))
     except (ValueError, NotImplementedError) as exc:
         raise HTTPException(status_code=422, detail=str(exc))
 

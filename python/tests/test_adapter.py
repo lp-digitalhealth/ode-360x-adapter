@@ -17,9 +17,10 @@ ROOT = os.path.dirname(HERE)
 sys.path.insert(0, ROOT)
 
 import ode_adapter.plugins  # noqa: E402,F401
-from ode_adapter import (hl7v2, registry, state_machine, ccda_to_fhir,  # noqa: E402
+from ode_adapter import (hl7v2, registry, state_machine, ccda_to_fhir, request_to_fhir,  # noqa: E402
                          fhir_to_ccda, cow, config, referral_fhir)
 from ode_adapter.engine import Adapter  # noqa: E402
+from ode_adapter.xdm import XdmDocument  # noqa: E402
 from tools.stub_360x_sender import (build_cancellation, example_context,  # noqa: E402
                                     example_request)
 
@@ -123,13 +124,13 @@ def test_provenance_is_stamped_at_runtime():
     assert yr >= 2025
 
 
-def test_inbound_missing_cda_raises():
+def test_inbound_request_without_any_document_raises():
     try:
         _adapter().handle_inbound(_pcc55(with_cda=False))
     except ValueError as e:
-        assert "C-CDA" in str(e) or "cda" in str(e).lower()
+        assert "no document" in str(e)
     else:
-        raise AssertionError("expected ValueError for missing C-CDA")
+        raise AssertionError("expected ValueError for a request without a document")
 
 
 def test_unsupported_inbound_transaction_raises():
@@ -310,7 +311,7 @@ def test_reply_statuses_exist_in_the_guide():
 
 # ============================ TRANSFORMS (unit) ============================ #
 def test_ccda_to_fhir_unit():
-    b = ccda_to_fhir.transform_referral_note(_cda(), referral_id="REF-U")
+    b = request_to_fhir.transform_request([XdmDocument("note", "text/xml", _cda())], referral_id="REF-U")
     assert b["type"] == "transaction"
     assert {"Patient", "Condition", "ServiceRequest", "Task"} <= _types(b)
 

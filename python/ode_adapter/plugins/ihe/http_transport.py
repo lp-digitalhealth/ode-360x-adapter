@@ -22,7 +22,7 @@ class HttpTransport(IheOutboundTransport):
     def send(self, packaged: Any) -> Any:
         import httpx
         with httpx.Client(timeout=settings.request_timeout_seconds) as client:
-            resp = client.post(self.url, json=packaged,
-                               headers={"Content-Type": "application/json"})
+            resp = (client.post(self.url, content=packaged, headers={"Content-Type": "application/zip"})
+                    if isinstance(packaged, bytes) else client.post(self.url, json=packaged))
             resp.raise_for_status()
             return resp.json() if resp.content else {"status": resp.status_code}

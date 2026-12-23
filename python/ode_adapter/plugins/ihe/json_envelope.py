@@ -20,6 +20,8 @@ class JsonEnvelopeCodec(IheCodec):
     def unpack(self, raw: bytes | str | dict) -> InboundEnvelope:
         if isinstance(raw, (bytes, str)):
             raw = json.loads(raw)
+        if not isinstance(raw, dict):
+            raise ValueError("the 360X envelope is not a JSON object")
         return InboundEnvelope.from_dict(raw)
 
     def pack(self, envelope: OutboundEnvelope) -> dict:
