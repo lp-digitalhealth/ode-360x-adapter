@@ -20,7 +20,7 @@ server = ["fastapi>=0.110", "uvicorn[standard]>=0.29", "pydantic>=2.6"]
 fhir   = ["httpx>=0.27"]          # live FHIR backends (generic-r4 non-dry-run, onyx)
 arex   = ["cryptography>=42", "httpx>=0.27"]   # ARex consumer + content server (signing, transport)
 direct = []                        # add your Direct/HISP + S/MIME deps here
-dev    = ["pytest>=8", "ruff", "mypy"]
+dev    = ["pytest>=8", "pyjwt[crypto]>=2.8", "ruff", "mypy"]   # pyjwt: the ARex tests skip without it
 
 [tool.setuptools.packages.find]
 include = ["ode_adapter*"]
