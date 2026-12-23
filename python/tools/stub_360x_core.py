@@ -10,10 +10,10 @@ from typing import Any
 
 # 360X transactions the adapter may send outbound, with friendly names.
 KNOWN_TRANSACTIONS = {
-    "PCC-55": "Referral Request",
-    "PCC-56": "Referral Request Status (accept/decline)",
-    "PCC-57": "Referral Outcome / Consultation Note",
-    "PCC-58": "Referral Cancellation",
+    "PCC-55": "Referral Request (and the first answer to it)",
+    "PCC-56": "Referral Decline (after an accept)",
+    "PCC-57": "Referral Outcome",
+    "PCC-58": "Referral Cancellation (request or confirmation)",
     "PCC-59": "Interim Consultation Note",
     "PCC-60": "Appointment Notification",
     "PCC-61": "No-Show Notification",

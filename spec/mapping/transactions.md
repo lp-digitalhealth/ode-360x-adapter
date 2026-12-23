@@ -1,39 +1,44 @@
-# 360X transaction ⟷ FHIR Task state (+ v2 bindings)
+# 360X transactions and messages
 
-Orientation: the adapter sits on the **dental edge**. Medical EHR = Referral
-Initiator; dental (ODE Native) = Referral Recipient / Fulfiller.
+The table the bridge follows (`python/ode_adapter/hl7v2.py` `EVENTS`, `state_machine.py`). It
+follows IHE PCC 360X Rev. 1.2 (2021-04-14), as set out in "What 360X requires" of the kidney
+referral sprint plan. What each message means in FHIR is in
+[360x-cow-crosswalk.md](360x-cow-crosswalk.md).
 
-| 360X transaction | v2 message | Direction | Task interaction | Task.status | Reply content |
-|---|---|---|---|---|---|
-| Referral Request `PCC-55` | `OMG^O19` | inbound | create Task + ServiceRequest | requested | referral package |
-| Request Status `PCC-56` (accept) | `OSU^O51` | outbound | Fulfiller accepts | accepted/in-progress | `Task.owner` (accepting provider), `Task.note`, `Task.restriction.period.end` |
-| Request Status `PCC-56` (decline) | `OSU^O51` | outbound | Fulfiller rejects | rejected | `Task.statusReason` (coded), `Task.note` |
-| Interim Consultation Note `PCC-59` | `OMG^O19`+doc | outbound | interim result | in-progress | interim `Observation` + note (Task.output) |
-| Referral Outcome `PCC-57` | `OMG^O19`+doc | outbound | final result, close | completed | clearance/disposition `Observation` + outcome resources |
-| Referral Cancellation `PCC-58` | `OSU^O51` | inbound | revoke | cancelled | — |
-| Appointment Notification `PCC-60` | `SIU^S12` | outbound | Appointment event | (unchanged) | `start`/`end`, provider, `appointmentType`, location |
-| No-Show Notification `PCC-61` | `SIU^S26` | outbound | notification | (unchanged) | `Communication.reasonCode` + reschedule |
+The **initiator** places the referral, the **recipient** answers it. Either can be the medical
+side or the dental side.
 
-v2 bindings confirmed against IHE PCC 360X Rev. 1.2 (2021-04-14). Field-level
-bindings must be validated against 360X Volume 2.
+| What happened | Transaction | Message (MSH-9) | ORC-1 | ORC-5 | From | Document |
+|---|---|---|---|---|---|---|
+| Referral request | `PCC-55` | `OMG^O19^OMG_O19` | `NW` | | initiator | Referral Note |
+| First answer: accept | `PCC-55` | `OSU^O51^OSU_O51` | `OK` | `IP` | recipient | |
+| First answer: decline | `PCC-55` | `OSU^O51^OSU_O51` | `UA` | `CA` | recipient | |
+| Decline after an accept | `PCC-56` | `OSU^O51^OSU_O51` | `UA` | `CA` | recipient | |
+| Interim result | `PCC-59` | `OSU^O51^OSU_O51` | `SC` | `A` | recipient | Consultation Note |
+| Outcome | `PCC-57` | `OSU^O51^OSU_O51` | `SC` | `CM` | recipient | Consultation Note |
+| Request to cancel | `PCC-58` | `OSU^O51^OSU_O51` | `CA` | `CA` | initiator | |
+| Cancellation confirmed | `PCC-58` | `OSU^O51^OSU_O51` | `CR` | `CA` | recipient | |
+| Appointment booked | `PCC-60` | `SIU^S12^SIU_S12` | | | recipient | |
+| Appointment moved | `PCC-60` | `SIU^S13^SIU_S12` | | | recipient | |
+| Appointment cancelled | `PCC-60` | `SIU^S15^SIU_S12` | | | recipient | |
+| Patient did not come | `PCC-61` | `SIU^S26^SIU_S12` | | | recipient | |
 
-The full bidirectional mapping (360X ⟷ COW/FHIR, including `Task.businessStatus`,
-`Task.output`, and the `Request.status` lifecycle) is the keystone artifact in
-[360x-cow-crosswalk.md](360x-cow-crosswalk.md). **COW is scoped there to only what
-360X supports for this use case.** This table is the workflow-state summary; the
-crosswalk is normative.
+Rules for every message:
 
-> **Known inconsistency (recorded, not resolved — open decision).** This table and
-> [360x-cow-crosswalk.md](360x-cow-crosswalk.md) §1 do not say the same thing:
->
-> - **PCC-58 Referral Cancellation — `revoked` vs `cancelled`.** This table says: Task
->   interaction "revoke", `Task.status` "cancelled" — it has no `ServiceRequest.status`
->   column and names no ServiceRequest change. The crosswalk says: "revoke the Request +
->   Task", `Request.status` = `revoked`, `Task.status` = `cancelled`. So "revoke" here
->   labels a Task that ends `cancelled`, while the crosswalk applies `revoked` to the
->   ServiceRequest and `cancelled` to the Task. The same gap exists for PCC-56 decline
->   (crosswalk: `Request.status` = `revoked`; this table: no ServiceRequest change stated).
-> - **PCC-60 / PCC-61 `Task.status`.** This table says "(unchanged)"; the crosswalk says
->   `in-progress`.
->
-> Which document is right has not been decided. Neither is edited here.
+- **The message decides.** The bridge reads what happened from the message, not from the
+  transaction label on the envelope.
+- **Referral id:** number and assigning authority, `REF-1^^2.999.1^ISO`, in `ORC-2` and `OBR-2`;
+  in `SCH-26` for an appointment. It is always the initiator's id.
+- **Patient:** the initiator's patient number, with its authority, in `PID-3`.
+- **Ordering provider (`ORC-12`):** only in the request and the request to cancel.
+- **Reason (`ORC-16`):** in words, in a decline and a request to cancel.
+- **Request:** the reason for referral in `OBR-31`, the date to be seen by in `TQ1-8`.
+- **Appointment:** the same id in `SCH-2` in every message about it; the time in `TQ1-7`, in UTC.
+  The bridge refuses a time without a time zone.
+- **Cancelling takes two messages.** Nothing is cancelled until the recipient confirms. The
+  recipient may also carry on; 360X has no message for that.
+
+The tests compare the bridge's messages field by field with the reference messages in
+`ohia-test-data`, `2026-CMS-Connectathon/360x/` (`python/tests/test_360x_messages.py`).
+
+**Python only.** The .NET and Java versions still build the older, incorrect messages.

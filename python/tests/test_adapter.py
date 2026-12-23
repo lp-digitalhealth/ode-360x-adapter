@@ -1,7 +1,7 @@
 """Adapter recheck — focused tests for the adapter core itself.
 
 Independent of the stub. Covers inbound (PCC-55), cancellation (PCC-58), the
-outbound state machine (PCC-56/57/58/59), the loss profile, content transforms,
+outbound state machine (PCC-55 to PCC-59), the loss profile, content transforms,
 correlation, plugin selection, and the closed loop. Stdlib-only:
 
     python3 tests/test_adapter.py
@@ -20,6 +20,8 @@ import ode_adapter.plugins  # noqa: E402,F401
 from ode_adapter import (hl7v2, registry, state_machine, ccda_to_fhir,  # noqa: E402
                          fhir_to_ccda, cow, config, referral_fhir)
 from ode_adapter.engine import Adapter  # noqa: E402
+from tools.stub_360x_sender import (build_cancellation, example_context,  # noqa: E402
+                                    example_request)
 
 SAMPLE = os.path.join(ROOT, "samples", "referral_request.xml")
 
@@ -40,19 +42,9 @@ def _pcc55(referral_id="REF-1001", with_cda=True) -> dict:
         "direct_message_id": "<m@x>", "submission_set_id": "sub-1",
         "sender_direct_address": "med@x", "recipient_direct_address": "dent@y",
         "transaction": "PCC-55",
-        "hl7v2": hl7v2.build("OMG^O19", referral_id=referral_id),
+        "hl7v2": example_request(referral_id),
         "documents": ([{"id": "doc-1", "mime_type": "text/xml", "content": _cda()}]
                       if with_cda else []),
-    }
-
-
-def _pcc58(referral_id) -> dict:
-    return {
-        "direct_message_id": "<m2@x>", "submission_set_id": "sub-1",
-        "sender_direct_address": "med@x", "recipient_direct_address": "dent@y",
-        "transaction": "PCC-58",
-        "hl7v2": hl7v2.build("OSU^O51", referral_id=referral_id, order_status="CA"),
-        "documents": [],
     }
 
 
@@ -69,7 +61,7 @@ def _find(bundle, rtype) -> dict | None:
 
 DENTAL_RESULTS = [
     {"resourceType": "ClinicalImpression",
-     "summary": "Active disease remediated; cleared for radiation."},
+     "summary": "Active disease treated; no active oral infection."},
     {"resourceType": "Procedure",
      "code": {"coding": [{"system": "http://www.ada.org/cdt", "code": "D7140",
                           "display": "Extraction, erupted tooth"}],
@@ -81,7 +73,7 @@ DENTAL_RESULTS = [
     {"resourceType": "CarePlan", "description": "Recall in 3 months."},
 ]
 MEDICAL_ONLY = [
-    {"resourceType": "ClinicalImpression", "summary": "Cleared."},
+    {"resourceType": "ClinicalImpression", "summary": "No active oral infection."},
     {"resourceType": "CarePlan", "description": "Routine follow-up."},
 ]
 PATIENT = {"identifier": [{"system": "2.16.840.1.113883.19.5", "value": "MRN-1"}],
@@ -152,16 +144,46 @@ def test_unsupported_inbound_transaction_raises():
 
 
 # ============================ CANCELLATION (PCC-58) ======================== #
-def test_cancellation_revokes_task():
+def test_cancellation_is_a_request_until_the_receiver_confirms():
     a = _adapter()
     a.handle_inbound(_pcc55("REF-CX"))
-    res = a.handle_inbound(_pcc58("REF-CX"))
-    assert res["action"] == "task_cancelled" and res["task_id"]
-    assert a.store.get("REF-CX").status == "cancelled"
+    res = a.handle_inbound(build_cancellation("REF-CX"))
+    assert res["action"] == "cancellation_requested" and res["cancellation_task_id"]
+    task = res["resources"][0]
+    assert task["meta"]["profile"] == [config.PROFILE_ODE_CANCELLATION_TASK]
+    assert task["status"] == "requested" and task["code"]["coding"][0]["code"] == "abort"
+    assert task["focus"]["reference"] == f"Task/{res['task_id']}"
+    assert a.store.get("REF-CX").status == "requested"      # nothing is cancelled yet
+    again = a.handle_inbound(build_cancellation("REF-CX"))
+    assert again["action"] == "cancellation_already_requested"
+
+    out = a.handle_task_event({**_task("accepted", "REF-CX"), "code": task["code"]})
+    assert (out["transaction"], out["event"]) == ("PCC-58", "cancel-confirmed")
+    ep = a.store.get("REF-CX")
+    assert ep.status == "cancelled" and ep.business_status == "cancelled"
+
+
+def test_receiver_may_carry_on_after_a_cancellation_request():
+    a = _adapter()
+    a.handle_inbound(_pcc55("REF-CX"))
+    task = a.handle_inbound(build_cancellation("REF-CX"))["resources"][0]
+    out = a.handle_task_event({**_task("rejected", "REF-CX"), "code": task["code"]})
+    assert out["action"] == "no_outbound_for_status"        # 360X has no message for "no"
+    done = a.handle_task_event(_task("completed", "REF-CX"), result_resources=MEDICAL_ONLY)
+    assert done["transaction"] == "PCC-57" and a.store.get("REF-CX").status == "completed"
+
+
+def test_dental_side_asks_to_cancel_its_own_referral():
+    a = _initiated()
+    out = a.handle_task_event(_task("cancelled", "REF-D1"))
+    assert out["event"] == "cancel-request"
+    assert a.store.get("REF-D1").status == "requested"
+    r = a.handle_inbound(_reply_env(a, "cancel-confirmed"))
+    assert r["task_status"] == "cancelled" and r["request_status"] == "revoked"
 
 
 def test_cancellation_without_episode_is_safe():
-    res = _adapter().handle_inbound(_pcc58("REF-NONE"))
+    res = _adapter().handle_inbound(build_cancellation("REF-NONE"))
     assert res["action"] == "cancellation_no_episode"
 
 
@@ -176,37 +198,69 @@ def test_episode_is_stored():
 
 # ============================ OUTBOUND ===================================== #
 def _emit(status, **kw):
-    return _adapter().handle_task_event(_task(status), patient=PATIENT, **kw)
+    a = _adapter()
+    a.handle_inbound(_pcc55())
+    return a.handle_task_event(_task(status), patient=PATIENT, **kw)
+
+
+def _orc(out):
+    v2 = hl7v2.parse(out["packaged"]["hl7v2"])
+    return v2.message_type, v2.get("ORC", 1), v2.get("ORC", 5)
 
 
 def test_outbound_completed_is_pcc57_with_document():
     out = _emit("completed", result_resources=MEDICAL_ONLY)
     assert out["transaction"] == "PCC-57"
     assert out["packaged"]["documents"], "PCC-57 should carry a C-CDA"
-    assert hl7v2.parse(out["packaged"]["hl7v2"]).message_type == "OMG^O19"
+    assert _orc(out) == ("OSU^O51^OSU_O51", "SC", "CM")
 
 
-def test_outbound_accept_is_pcc56_ip_no_document():
+def test_outbound_first_answer_is_pcc55():
     out = _emit("accepted")
-    assert out["transaction"] == "PCC-56"
+    assert out["transaction"] == "PCC-55"
     assert not out["packaged"]["documents"]
-    assert hl7v2.parse(out["packaged"]["hl7v2"]).order_status == "IP"
-
-
-def test_outbound_reject_is_pcc56_decline():
+    assert _orc(out) == ("OSU^O51^OSU_O51", "OK", "IP")
     out = _emit("rejected")
+    assert out["transaction"] == "PCC-55"
+    assert _orc(out) == ("OSU^O51^OSU_O51", "UA", "CA")
+
+
+def test_outbound_decline_after_accept_is_pcc56():
+    a = _adapter()
+    a.handle_inbound(_pcc55())
+    a.handle_task_event(_task("accepted"))
+    out = a.handle_task_event({**_task("rejected"),
+                               "statusReason": cow.decline_reason_concept("capacity")})
     assert out["transaction"] == "PCC-56"
-    assert hl7v2.parse(out["packaged"]["hl7v2"]).order_status == "CA"
+    assert _orc(out) == ("OSU^O51^OSU_O51", "UA", "CA")
+    assert hl7v2.parse(out["packaged"]["hl7v2"]).status_reason == config.DECLINE_REASONS["capacity"]
+
+
+def test_accept_is_sent_once():
+    a = _adapter()
+    a.handle_inbound(_pcc55())
+    a.handle_task_event(_task("accepted"))
+    assert a.handle_task_event(_task("in-progress"))["action"] == "no_outbound_for_status"
 
 
 def test_outbound_interim_is_pcc59_with_document():
     out = _emit("in-progress", interim=True, result_resources=MEDICAL_ONLY)
     assert out["transaction"] == "PCC-59"
     assert out["packaged"]["documents"]
+    assert _orc(out) == ("OSU^O51^OSU_O51", "SC", "A")
 
 
-def test_outbound_cancelled_is_pcc58():
-    assert _emit("cancelled")["transaction"] == "PCC-58"
+def test_receiver_cannot_cancel_only_decline_or_confirm():
+    assert _emit("cancelled")["event"] == "decline"
+
+
+def test_nothing_is_sent_about_a_referral_without_a_request_on_record():
+    try:
+        _adapter().handle_task_event(_task("accepted", "REF-NONE"))
+    except ValueError as e:
+        assert "no request on record" in str(e)
+    else:
+        raise AssertionError("expected ValueError")
 
 
 def test_outbound_unknown_status_emits_nothing():
@@ -234,28 +288,24 @@ def test_no_loss_notes_for_medical_only():
 
 # ============================ STATE MACHINE (unit) ========================= #
 def test_state_machine_mapping():
-    cases = {
-        "accepted":   ("PCC-56", "IP", False),
-        "in-progress":("PCC-56", "IP", False),
-        "rejected":   ("PCC-56", "CA", False),
-        "failed":     ("PCC-56", "CA", False),
-        "cancelled":  ("PCC-58", "CA", False),
-        "completed":  ("PCC-57", "CM", True),
-    }
-    for status, (tx, os_, needs) in cases.items():
-        d = state_machine.task_to_360x(status)
-        assert d.transaction == tx and d.order_status == os_ and d.needs_document == needs, status
-    assert state_machine.task_to_360x("draft") is None
+    ev = state_machine.task_event
+    cases = {"accepted": "accept", "in-progress": "accept", "rejected": "decline",
+             "failed": "decline", "completed": "outcome", "draft": None}
+    for status, event in cases.items():
+        assert ev(status, initiated_by="medical") == event, status
+    assert ev("in-progress", interim=True) == "interim"
+    assert ev("in-progress", accepted=True) is None
+    assert ev("cancelled", initiated_by="dental") == "cancel-request"
+    assert ev("cancelled", initiated_by="medical", cancel_requested=True) == "cancel-confirmed"
+    tx = state_machine.transaction
+    assert tx("decline", accepted=False) == "PCC-55" and tx("decline", accepted=True) == "PCC-56"
 
 
-def test_state_machine_interim_overrides_accept():
-    d = state_machine.task_to_360x("in-progress", interim=True)
-    assert d.transaction == "PCC-59" and d.needs_document
-
-
-def test_appointment_event():
-    assert state_machine.appointment_event(no_show=False).transaction == "PCC-60"
-    assert state_machine.appointment_event(no_show=True).transaction == "PCC-61"
+def test_reply_statuses_exist_in_the_guide():
+    codes = {"referral-sent", "received", "scheduled", "accepted", "declined", "pa-approved",
+             "interim-results", "appointment-booked", "appointment-noshow", "outcome-final",
+             "cancelled"}
+    assert {d.business_status for d in state_machine.REPLIES.values()} <= codes
 
 
 # ============================ TRANSFORMS (unit) ============================ #
@@ -310,7 +360,8 @@ def test_inbound_then_outbound_loop():
 def _dental_sr(referral="REF-D1"):
     return {"resourceType": "ServiceRequest", "id": "sr-" + referral,
             "identifier": [{"system": config.SYS_REFERRAL_ID, "value": referral}],
-            "reasonCode": [{"text": "Dental clearance before radiation"}]}
+            "requester": {"display": "Dana Ortiz"},
+            "reasonCode": [{"text": "Oral evaluation before radiation"}]}
 
 
 def test_dental_initiation_emits_pcc55_referral_note():
@@ -342,15 +393,19 @@ def test_dental_referral_note_flags_dental_loss():
 
 
 # ================= REPLY INGESTION: 360X -> COW/FHIR ====================== #
-def _reply_env(tx, referral, *, order_status=None, cda=None, appt=None, **v2kw):
-    mtype = hl7v2.TX_MESSAGE_TYPE[tx]
-    docs = [{"id": "d", "mime_type": "text/xml", "content": cda}] if cda else []
+APPT = {"appointment_id": ("APT-1", "2.999.9.3"), "start": "2026-07-15T09:00:00-05:00"}
+
+
+def _reply_env(a, event, referral="REF-D1", *, cda=None, **kw):
+    """The other side's answer to a referral that `a` placed."""
+    ep = a.store.get(referral)
+    ctx = ep.context if ep else example_context(referral)
+    build = (hl7v2.build_status if hl7v2.EVENTS[event][0].startswith("OSU")
+             else hl7v2.build_appointment)
     return {"direct_message_id": "<r@x>", "submission_set_id": "s",
             "sender_direct_address": "med@x", "recipient_direct_address": "dent@y",
-            "transaction": tx,
-            "hl7v2": hl7v2.build(mtype, referral, order_status=order_status,
-                                 appointment_start=appt, **v2kw),
-            "documents": docs}
+            "hl7v2": build(event, ctx, **kw),
+            "documents": [{"id": "d", "mime_type": "text/xml", "content": cda}] if cda else []}
 
 
 def _consult_cda():
@@ -366,51 +421,28 @@ def _initiated():
     return a
 
 
-def test_reply_pcc56_accept_sets_task_accepted():
+def test_reply_accept_sets_task_accepted():
     a = _initiated()
-    r = a.handle_inbound(_reply_env("PCC-56", "REF-D1", order_status="IP"))
+    r = a.handle_inbound(_reply_env(a, "accept", notes=["Accepted; patient will be seen."]))
+    assert r["transaction"] == "PCC-55"
     assert r["task_status"] == "accepted" and r["business_status"] == "accepted"
     assert a.store.get("REF-D1").status == "accepted"
+    assert r["task"]["note"][0]["text"] == "Accepted; patient will be seen."
+    assert not r["resources"]                 # 360X does not name who accepted: none made up
 
 
-def test_reply_pcc56_decline_revokes_request():
+def test_reply_decline_revokes_request_and_keeps_the_reason():
     a = _initiated()
-    r = a.handle_inbound(_reply_env("PCC-56", "REF-D1", order_status="CA"))
+    r = a.handle_inbound(_reply_env(a, "decline", reason="No capacity this quarter."))
+    assert r["transaction"] == "PCC-55"
     assert r["task_status"] == "rejected" and r["business_status"] == "declined"
     assert r["request_status"] == "revoked"
-
-
-def test_reply_pcc56_accept_carries_owner_note_and_period():
-    """Accept is not a bare status flip: it carries the accepting provider
-    (Task.owner), an acknowledgment (Task.note), and an expected timeframe
-    (Task.restriction.period.end), degraded from ORC-12/NTE/ORC-15."""
-    a = _initiated()
-    r = a.handle_inbound(_reply_env(
-        "PCC-56", "REF-D1", order_status="IP",
-        accepting_provider="1841299305^Dr. Nadia Patel",
-        note="Accepted; patient will be seen.", period_end="20260715"))
-    task = r["task"]
-    assert task["owner"]["reference"]  # PractitionerRole owner recorded
-    assert task["note"][0]["text"] == "Accepted; patient will be seen."
-    assert task["restriction"]["period"]["end"] == "2026-07-15"
-    # The accepting provider identity is written for the inbox.
-    assert "PractitionerRole" in {x["resourceType"] for x in r["resources"]}
-
-
-def test_reply_pcc56_decline_carries_coded_status_reason():
-    a = _initiated()
-    r = a.handle_inbound(_reply_env(
-        "PCC-56", "REF-D1", order_status="CA", status_reason="capacity",
-        note="No capacity this quarter."))
-    sr = r["task"]["statusReason"]
-    assert sr["coding"][0]["system"] == config.DECLINE_REASON_SYSTEM
-    assert sr["coding"][0]["code"] == "capacity"
-    assert r["task"]["note"][0]["text"] == "No capacity this quarter."
+    assert r["task"]["statusReason"]["text"] == "No capacity this quarter."
 
 
 def test_reply_pcc57_outcome_completes_and_writes_resources():
     a = _initiated()
-    r = a.handle_inbound(_reply_env("PCC-57", "REF-D1", cda=_consult_cda()))
+    r = a.handle_inbound(_reply_env(a, "outcome", "REF-D1", cda=_consult_cda()))
     assert r["task_status"] == "completed" and r["business_status"] == "outcome-final"
     assert r["request_status"] == "completed"
     types = {x["resourceType"] for x in r["resources"]}
@@ -420,7 +452,7 @@ def test_reply_pcc57_outcome_completes_and_writes_resources():
 def test_reply_pcc57_missing_cda_raises():
     a = _initiated()
     try:
-        a.handle_inbound(_reply_env("PCC-57", "REF-D1"))
+        a.handle_inbound(_reply_env(a, "outcome", "REF-D1"))
     except ValueError as e:
         assert "Consultation Note" in str(e) or "C-CDA" in str(e)
     else:
@@ -429,52 +461,43 @@ def test_reply_pcc57_missing_cda_raises():
 
 def test_reply_pcc59_interim_in_progress():
     a = _initiated()
-    r = a.handle_inbound(_reply_env("PCC-59", "REF-D1", cda=_consult_cda()))
+    r = a.handle_inbound(_reply_env(a, "interim", "REF-D1", cda=_consult_cda()))
     assert r["task_status"] == "in-progress" and r["business_status"] == "interim-results"
 
 
 def test_reply_pcc60_appointment_writes_booked_appointment():
     a = _initiated()
-    r = a.handle_inbound(_reply_env("PCC-60", "REF-D1", appt="20260715090000"))
+    r = a.handle_inbound(_reply_env(a, "appointment-booked", **APPT))
     assert r["business_status"] == "appointment-booked"
     appt = r["resources"][0]
     assert appt["resourceType"] == "Appointment" and appt["status"] == "booked"
-    assert appt["start"].startswith("2026-07-15")
+    assert appt["start"] == "2026-07-15T14:00:00Z"
+    assert "end" not in appt and r["loss_notes"]           # not given, so not made up
 
 
 def test_reply_pcc61_noshow_writes_communication():
     a = _initiated()
-    r = a.handle_inbound(_reply_env("PCC-61", "REF-D1"))
+    r = a.handle_inbound(_reply_env(a, "no-show", **APPT))
     assert r["business_status"] == "appointment-noshow"
     assert r["resources"][0]["resourceType"] == "Communication"
 
 
 def test_reply_without_prior_initiation_is_safe():
     a = _adapter()
-    r = a.handle_inbound(_reply_env("PCC-56", "REF-ORPHAN", order_status="IP"))
+    r = a.handle_inbound(_reply_env(a, "accept", "REF-ORPHAN"))
     assert r["task_status"] == "accepted"
     assert a.store.get("REF-ORPHAN") is not None
 
 
 def test_reply_ingestion_caches_inbox():
     a = _initiated()
-    a.handle_inbound(_reply_env("PCC-57", "REF-D1", cda=_consult_cda()))
+    a.handle_inbound(_reply_env(a, "outcome", "REF-D1", cda=_consult_cda()))
     ep = a.store.get("REF-D1")
     assert ep.inbox, "reply resources should be cached for the harness inbox"
     assert any(r["resourceType"] == "DocumentReference" for r in ep.inbox)
 
 
 # ================= UNIT: reply mapping + consult parser =================== #
-def test_reply_to_fhir_mapping():
-    assert state_machine.reply_to_fhir("PCC-56", "IP").task_status == "accepted"
-    assert state_machine.reply_to_fhir("PCC-56", "CA").task_status == "rejected"
-    assert state_machine.reply_to_fhir("PCC-57").business_status == "outcome-final"
-    assert state_machine.reply_to_fhir("PCC-59").task_status == "in-progress"
-    assert state_machine.reply_to_fhir("PCC-60").business_status == "appointment-booked"
-    assert state_machine.reply_to_fhir("PCC-61").business_status == "appointment-noshow"
-    assert state_machine.reply_to_fhir("PCC-55") is None
-
-
 def test_transform_consultation_note_unit():
     b = ccda_to_fhir.transform_consultation_note(_consult_cda(), referral_id="REF-U")
     assert b["type"] == "transaction"
@@ -493,17 +516,40 @@ def test_only_profiles_at_the_guide_address_are_configured():
 
 
 # ================= OUTBOUND: appointment (SIU) mirror ==================== #
-def test_outbound_appointment_event_emits_pcc60():
+def test_outbound_appointment_keeps_its_id():
     a = _adapter()
-    out = a.handle_appointment_event(referral_id="REF-A", appointment_start="20260715")
-    assert out["transaction"] == "PCC-60"
-    assert hl7v2.parse(out["packaged"]["hl7v2"]).message_type == "SIU^S12"
+    a.handle_inbound(_pcc55("REF-A"))
+    sent = [a.handle_appointment_event(referral_id="REF-A", event=event, appointment_start=start)
+            for event, start in (("booked", "2026-07-15T09:00:00-05:00"),
+                                 ("moved", "2026-07-16T09:00:00-05:00"),
+                                 ("cancelled", None))]
+    v2 = [hl7v2.parse(o["packaged"]["hl7v2"]) for o in sent]
+    assert [m.get("MSH", 9, 2) for m in v2] == ["S12", "S13", "S15"]
+    assert {o["transaction"] for o in sent} == {"PCC-60"}
+    assert len({m.appointment_id for m in v2}) == 1
+    assert v2[0].get("TQ1", 7) == "20260715140000+0000"
+    assert v2[2].get("TQ1", 7) == v2[1].get("TQ1", 7)
+    assert all(m.referral_id == "REF-A" for m in v2)
 
 
-def test_outbound_appointment_noshow_emits_pcc61():
+def test_outbound_appointment_needs_a_time_zone():
     a = _adapter()
+    a.handle_inbound(_pcc55("REF-A"))
+    try:
+        a.handle_appointment_event(referral_id="REF-A", appointment_start="2026-07-15T09:00")
+    except ValueError as e:
+        assert "time zone" in str(e)
+    else:
+        raise AssertionError("expected ValueError")
+
+
+def test_outbound_noshow_emits_pcc61():
+    a = _adapter()
+    a.handle_inbound(_pcc55("REF-A"))
+    a.handle_appointment_event(referral_id="REF-A", appointment_start=APPT["start"])
     out = a.handle_appointment_event(referral_id="REF-A", no_show=True)
     assert out["transaction"] == "PCC-61"
+    assert hl7v2.parse(out["packaged"]["hl7v2"]).get("MSH", 9, 2) == "S26"
 
 
 # ================= SCENARIOS: full loops both directions ================= #
@@ -512,8 +558,8 @@ def test_scenario_dental_initiated_end_to_end():
     a = _adapter()
     a.handle_referral_initiation(referral_id="REF-SC1", patient=PATIENT,
                                  service_request=_dental_sr("REF-SC1"))
-    a.handle_inbound(_reply_env("PCC-56", "REF-SC1", order_status="IP"))
-    a.handle_inbound(_reply_env("PCC-57", "REF-SC1", cda=_consult_cda()))
+    a.handle_inbound(_reply_env(a, "accept", "REF-SC1"))
+    a.handle_inbound(_reply_env(a, "outcome", "REF-SC1", cda=_consult_cda()))
     ep = a.store.get("REF-SC1")
     assert ep.status == "completed" and ep.business_status == "outcome-final"
     assert a.outbound.sent[0]["transaction"] == "PCC-55"

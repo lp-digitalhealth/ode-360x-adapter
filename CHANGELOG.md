@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased — the messages follow 360X (#13)
+- **Python:** the HL7 v2 messages now follow 360X Rev. 1.2. Every status is an `OSU^O51` told apart
+  by ORC-1 and ORC-5; the first answer is PCC-55; the referral id carries its authority and sits in
+  `SCH-26` for appointments; every message names the patient; appointments can be moved and
+  cancelled and keep their id. Checked field by field against the 16 messages in `ohia-test-data`.
+- **A cancellation is a request** the other side confirms: it becomes an
+  `ODEReferralCancellationTask`, and nothing is cancelled before the confirmation.
+- **No invented facts:** an outcome without a stated result no longer becomes "cleared"; an
+  appointment without an end time, or with no time zone, is reported or refused.
+- **API:** `/ode/appointment-event` takes `event` (`booked`, `moved`, `cancelled`, `no-show`) and
+  needs a time with its zone; `/ode/referral` takes `needed_by`. The bridge refuses to write a
+  message about a referral it has no request for.
+- The demo page sends the same messages. .NET and Java are unchanged and still send the old ones.
+
 ## Unreleased — the build fails when a test fails (#12)
 - **Build:** the three jobs no longer end in `|| true`. Python installs the `arex` extra and
   `pyjwt`, without which 33 tests broke and six test files were skipped. The Java and .NET tests

@@ -27,15 +27,15 @@ const REPLY_INTRO = {
 // Minimal, mostly-prefilled inputs per reply (the responder side). Rendered inside
 // each reply card; ids are `rf_<key>` and read into form.reply.<key>.
 const DECLINE_REASONS = ["out-of-network", "wrong-specialty", "insufficient-info", "capacity", "patient-declined"];
-const DISPOSITIONS = ["cleared", "not-cleared", "partial"];
+const RESULTS = ["treatment complete", "no findings", "treatment pending"];
 const APPT_TYPES = ["in-person", "tele"];
 const NOSHOW_REASONS = ["no-show", "cancelled-late", "transport"];
 const REPLY_FIELDS = {
-  "pcc56-accept": [
+  "accept": [
     { key: "acceptNote", label: "Acknowledgment note", type: "text", value: "Referral received and accepted; patient will be seen." },
     { key: "expectedBy", label: "Expected to be seen by", type: "date" },
   ],
-  "pcc56-decline": [
+  "decline": [
     { key: "declineReason", label: "Reason", type: "select", options: DECLINE_REASONS },
     { key: "declineComment", label: "Comment", type: "text", value: "Unable to accept this referral." },
   ],
@@ -43,8 +43,8 @@ const REPLY_FIELDS = {
     { key: "interimNote", label: "Interim finding / note", type: "text", value: "Evaluation underway; findings pending." },
   ],
   "pcc57-outcome": [
-    { key: "disposition", label: "Disposition", type: "select", options: DISPOSITIONS },
-    { key: "outcomeNote", label: "Outcome note", type: "text", value: "Active disease remediated; cleared for treatment." },
+    { key: "outcomeResult", label: "Result", type: "select", options: RESULTS },
+    { key: "outcomeNote", label: "Outcome note", type: "text", value: "Active disease treated; no active oral infection." },
   ],
   "pcc60-appointment": [
     { key: "apptStart", label: "Appointment date/time", type: "datetime-local" },
@@ -127,6 +127,8 @@ function readForm() {
 function readReply() {
   const out = {};
   REPLY_FIELD_KEYS.forEach((k) => { out[k] = val("rf_" + k); });
+  // The browser's local time, sent with its zone: 360X appointment times are UTC.
+  if (out.apptStart) out.apptStart = new Date(out.apptStart).toISOString();
   return out;
 }
 
@@ -451,16 +453,16 @@ function replySummary(action, form) {
   const r = (form && form.reply) || {};
   const who = (state.persona === "dental" ? val("nd_name") : val("nd_name")) || "the provider";
   switch (action) {
-    case "pcc56-accept":
+    case "accept":
       return `${who} accepted this referral.` + (r.expectedBy ? ` Patient to be seen by ${r.expectedBy}.` : "") + (r.acceptNote ? ` Note: ${r.acceptNote}` : "");
-    case "pcc56-decline":
+    case "decline":
       return `${who} declined this referral — reason: ${r.declineReason || "insufficient-info"}.` + (r.declineComment ? ` ${r.declineComment}` : "");
     case "pcc59-interim":
       return `Interim update: ${r.interimNote || "evaluation underway."}`;
     case "pcc57-outcome":
-      return `Outcome received — disposition: ${r.disposition || "cleared"}.` + (r.outcomeNote ? ` ${r.outcomeNote}` : "");
+      return `Outcome received: ${r.outcomeResult || "treatment complete"}.` + (r.outcomeNote ? ` ${r.outcomeNote}` : "");
     case "pcc60-appointment":
-      return `Appointment booked${r.apptStart ? " for " + r.apptStart.replace("T", " ") : ""}${r.apptType ? " (" + r.apptType + ")" : ""}${r.location ? " at " + r.location : ""}.`;
+      return `Appointment booked${r.apptStart ? " for " + new Date(r.apptStart).toLocaleString() : ""}${r.apptType ? " (" + r.apptType + ")" : ""}${r.location ? " at " + r.location : ""}.`;
     case "pcc61-noshow":
       return `Patient no-show — reason: ${r.noshowReason || "no-show"}.` + (r.reschedule ? ` ${r.reschedule}` : "");
     default:
@@ -622,13 +624,15 @@ function firstDisplay(cc) { const c = (cc.coding || [])[0]; return c ? (c.displa
 
 function renderCrosswalk() {
   const rows = [
-    ["PCC-55", "OMG^O19", "ServiceRequest + Task(requested)", "referral-sent"],
-    ["PCC-56 accept", "OSU^O51 (IP)", "Task → accepted", "accepted"],
-    ["PCC-56 decline", "OSU^O51 (CA)", "Task → rejected, Request revoked", "declined"],
-    ["PCC-59", "OMG^O19 + doc", "Task in-progress + interim output", "interim-results"],
-    ["PCC-57", "OMG^O19 + doc", "Task completed, Request completed", "outcome-final"],
-    ["PCC-58", "OSU^O51 (CA)", "Task + Request revoked", "cancelled"],
-    ["PCC-60", "SIU^S12", "Appointment (booked)", "appointment-booked"],
+    ["PCC-55 request", "OMG^O19 (NW) + doc", "ServiceRequest + Task(requested)", "referral-sent"],
+    ["PCC-55 accept", "OSU^O51 (OK/IP)", "Task → accepted", "accepted"],
+    ["PCC-55 decline; PCC-56 after an accept", "OSU^O51 (UA/CA)", "Task → rejected, Request revoked", "declined"],
+    ["PCC-59", "OSU^O51 (SC/A) + doc", "Task in-progress + interim output", "interim-results"],
+    ["PCC-57", "OSU^O51 (SC/CM) + doc", "Task completed, Request completed", "outcome-final"],
+    ["PCC-58 request", "OSU^O51 (CA/CA)", "Cancellation Task (requested)", "(unchanged)"],
+    ["PCC-58 confirmed", "OSU^O51 (CR/CA)", "Task cancelled, Request revoked", "cancelled"],
+    ["PCC-60 booked, moved", "SIU^S12, S13", "Appointment (booked)", "appointment-booked"],
+    ["PCC-60 cancelled", "SIU^S15", "Appointment (cancelled)", "accepted"],
     ["PCC-61", "SIU^S26", "Communication (no-show)", "appointment-noshow"],
   ];
   $("xtable").innerHTML =

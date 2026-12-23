@@ -42,7 +42,7 @@ def test_referral_v2_carries_referral_id():
     """The v2 message must carry the referral id so the adapter extracts it."""
     env = sender.build_referral_request("REF-2002")
     parsed = hl7v2.parse(env["hl7v2"])
-    assert parsed.message_type == "OMG^O19"
+    assert parsed.message_type == "OMG^O19^OMG_O19"
     assert parsed.referral_id == "REF-2002"
 
 
@@ -50,7 +50,7 @@ def test_cancellation_shape_and_v2():
     env = sender.build_cancellation("REF-2003")
     assert env["transaction"] == "PCC-58"
     parsed = hl7v2.parse(env["hl7v2"])
-    assert parsed.message_type == "OSU^O51"
+    assert parsed.message_type == "OSU^O51^OSU_O51"
     assert parsed.referral_id == "REF-2003"
     assert parsed.order_status == "CA"
 
@@ -76,8 +76,8 @@ def test_custom_referral_id_flows_through():
 def test_adapter_accepts_sent_cancellation():
     a = _adapter()
     a.handle_inbound(sender.build_referral_request("REF-4001"))      # open it
-    res = a.handle_inbound(sender.build_cancellation("REF-4001"))    # cancel it
-    assert res["action"] == "task_cancelled"
+    res = a.handle_inbound(sender.build_cancellation("REF-4001"))    # ask to cancel
+    assert res["action"] == "cancellation_requested"
     assert res["task_id"]
 
 
@@ -101,7 +101,7 @@ def test_full_round_trip_stub_to_adapter_to_stub():
     outcome = adapter.handle_task_event(
         task, patient={"name": [{"given": ["John"], "family": "Smith"}]},
         result_resources=[{"resourceType": "ClinicalImpression",
-                           "summary": "cleared for radiation"}])
+                           "summary": "no active oral infection"}])
     assert outcome["transaction"] == "PCC-57"
 
     # 3) stub RECEIVES the outcome

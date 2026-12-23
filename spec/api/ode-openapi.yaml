@@ -218,7 +218,7 @@ paths:
         Move the referral through the loop:
         `requested -> accepted -> in-progress -> completed` (or `rejected` / `cancelled`).
         Each status change is what the bridge mirrors outbound as a 360X transaction
-        (PCC-56/57/58/59).
+        (PCC-55 to PCC-59).
       parameters: [{ $ref: '#/components/parameters/id' }]
       requestBody:
         required: true
@@ -538,7 +538,7 @@ components:
         Medical system -> dentist. **Must-support:** ICD-10-CM `reasonCode` + CPT/HCPCS
         `code` (so the dentist bills medically without lookup); **CDT is NOT must-support**.
         Tooth is *should* (the medical sender often won't know it). Imaging is a **separate
-        push** after the referral. Radiation dosimetry for clearance is required-when-
+        push** after the referral. Radiation dosimetry is required-when-
         applicable but currently unmodeled.
       x-fhir-profile: http://hl7.org/fhir/us/ode/StructureDefinition/ode-medical-to-dental-referral
       allOf:
@@ -628,7 +628,7 @@ components:
         code:
           coding:
             - { system: 'http://www.ama-assn.org/go/cpt', code: '99242', display: 'Office/outpatient consultation' }
-          text: 'Pre-radiation dental clearance evaluation (codes illustrative)'
+          text: 'Oral evaluation before radiation (codes illustrative)'
         reasonCode:
           - coding:
               - { system: 'http://hl7.org/fhir/sid/icd-10-cm', code: 'C02.1', display: 'Malignant neoplasm of border of tongue' }

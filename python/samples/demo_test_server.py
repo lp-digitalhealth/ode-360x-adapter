@@ -50,7 +50,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, ROOT)
 
-from ode_adapter import hl7v2, registry                        # noqa: E402
+from ode_adapter import registry                               # noqa: E402
+from tools.stub_360x_sender import example_request             # noqa: E402
 import ode_adapter.plugins                                      # noqa: E402,F401
 from ode_adapter.arex_server import (ArexPublisher, ClientEntry,  # noqa: E402
                                      ClientRegistry)
@@ -97,7 +98,7 @@ def envelope(referral_id: str, images) -> dict:
             "sender_direct_address": "referrals@oncology.direct.example.org",
             "recipient_direct_address": "intake@dentalgroup.direct.example.org",
             "transaction": "PCC-55",
-            "hl7v2": hl7v2.build("OMG^O19", referral_id=referral_id),
+            "hl7v2": example_request(referral_id),
             "documents": [{"id": "doc-1", "mime_type": "text/xml",
                            "content": referral_cda(images)}]}
 

@@ -10,6 +10,7 @@ from dataclasses import dataclass, field, asdict
 from datetime import datetime, timezone
 
 from .config import settings
+from .hl7v2 import ReferralContext
 
 
 @dataclass
@@ -39,6 +40,15 @@ class Episode:
     # The ODE Native server's delivery receipt (ohia-test-server): id + last state read.
     receipt_id: str | None = None
     receipt: dict | None = None
+    # What every later 360X message repeats: ids, patient, the two practices.
+    context: ReferralContext | None = None
+    # The receiver has accepted. A decline is part of PCC-55 before this, PCC-56 after.
+    accepted: bool = False
+    # A cancellation is a request until the receiver confirms: None | requested | confirmed.
+    cancellation: str | None = None
+    cancellation_task_id: str | None = None
+    # The appointment last notified: {"id", "authority", "start", "end", "provider"}.
+    appointment: dict | None = None
 
     def add_loss_notes(self, notes) -> None:
         for n in notes or []:
@@ -56,20 +66,31 @@ class Episode:
 
 class CorrelationStore:
     """In-memory episode store. Subclass for SQLite/Postgres in production
-    (episodes must outlive restarts and tolerate late/out-of-order messages)."""
+    (episodes must outlive restarts and tolerate late/out-of-order messages).
+
+    A referral id is only unique together with who assigned it, so that is the key.
+    """
 
     def __init__(self):
-        self._by_referral: dict[str, Episode] = {}
+        self._episodes: dict[tuple[str, str], Episode] = {}
 
     def create(self, ep: Episode) -> Episode:
-        self._by_referral[ep.referral_id] = ep
+        self._episodes[(ep.referral_id, ep.context.authority if ep.context else "")] = ep
         return ep
 
-    def get(self, referral_id: str) -> Episode | None:
-        return self._by_referral.get(referral_id)
+    def get(self, referral_id: str, authority: str | None = None) -> Episode | None:
+        """Without an authority (the FHIR side does not carry one), the id alone must be
+        enough: two practices using the same number is an error, not a guess."""
+        if authority:
+            return (self._episodes.get((referral_id, authority))
+                    or self._episodes.get((referral_id, "")))
+        found = [e for (rid, _), e in self._episodes.items() if rid == referral_id]
+        if len(found) > 1:
+            raise ValueError(f"referral id {referral_id} was used by more than one practice")
+        return found[0] if found else None
 
     def all(self) -> list[dict]:
-        return [asdict(e) for e in self._by_referral.values()]
+        return [asdict(e) for e in self._episodes.values()]
 
 
 class Directory:

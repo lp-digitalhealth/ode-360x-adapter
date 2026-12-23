@@ -89,13 +89,14 @@ cache (what it would have written); flip `ODE_ADAPTER_DRY_RUN=false` + point
 
 | 360X | HL7 v2 | Dental persona (PMS initiates) | Medical persona (EHR initiates) |
 |---|---|---|---|
-| PCC-55 | `OMG^O19` | **Initiate** → bridge emits PCC-55 | **Initiate** → bridge writes FHIR Task |
-| PCC-56 accept | `OSU^O51` (IP) | simulate reply → Task accepted | simulate dental accept → emit OSU (IP) |
-| PCC-56 decline | `OSU^O51` (CA) | simulate reply → Task rejected, Request revoked | simulate dental decline → emit OSU (CA) |
-| PCC-59 interim | `OMG^O19` + doc | simulate reply → interim `Task.output` | simulate dental interim → emit note |
-| PCC-57 outcome | `OMG^O19` + doc | simulate reply → Task+Request completed | simulate dental outcome → emit note (**loss profile**) |
+| PCC-55 request | `OMG^O19` | **Initiate** → bridge emits PCC-55 | **Initiate** → bridge writes FHIR Task |
+| PCC-55 accept | `OSU^O51` (OK/IP) | simulate reply → Task accepted | simulate dental accept → emit OSU |
+| PCC-55 decline (PCC-56 after an accept) | `OSU^O51` (UA/CA) | simulate reply → Task rejected, Request revoked | simulate dental decline → emit OSU |
+| PCC-59 interim | `OSU^O51` (SC/A) + doc | simulate reply → interim `Task.output` | simulate dental interim → emit note |
+| PCC-57 outcome | `OSU^O51` (SC/CM) + doc | simulate reply → Task+Request completed | simulate dental outcome → emit note (**loss profile**) |
+| PCC-58 request to cancel | `OSU^O51` (CA/CA) | ask → bridge emits OSU | ask → bridge writes a cancellation Task |
 | PCC-60 appointment | `SIU^S12` | simulate reply → `Appointment` (booked) | simulate dental booking → emit SIU |
-| PCC-61 no-show | `SIU^S26` | simulate reply → `Communication` | simulate dental no-show → emit SIU |
+| PCC-61 no-show | `SIU^S26` | simulate reply → `Communication` | simulate dental no-show (book first) → emit SIU |
 
 Each reply carries the COW `businessStatus` from the crosswalk
 (`referral-sent` → `accepted`/`declined` → `interim-results` → `outcome-final`,

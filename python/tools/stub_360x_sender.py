@@ -32,8 +32,30 @@ _SAMPLE_CDA = os.path.join(
     "samples", "referral_request.xml")
 
 
+# The practices and patient of samples/referral_request.xml. The OIDs are in 2.999, the
+# range reserved for examples, except the patient's, which is the sample document's own.
+ONCOLOGY = hl7v2.Party("Example Oncology Practice", "2.999.2")
+DENTAL = hl7v2.Party("Example Dental Practice", "2.999.1")
+
+
+def example_context(referral_id: str = "REF-1001") -> hl7v2.ReferralContext:
+    """The ids, patient and practices every message about the sample referral repeats."""
+    return hl7v2.ReferralContext(
+        referral_id=referral_id, authority="2.999.2.2",
+        placer_id=hl7v2.entity(referral_id, "2.999.2.2"),
+        patient=hl7v2.patient_segment([("MRN-558211", "2.16.840.1.113883.19.5")],
+                                      family="Stonewright", given="Wilma"),
+        orderer=hl7v2.Provider("1801234567", "Example Oncologist"),
+        initiator=ONCOLOGY, recipient=DENTAL)
+
+
+def example_request(referral_id: str = "REF-1001") -> str:
+    return hl7v2.build_request(example_context(referral_id), seen_by="2026-08-01",
+                               reason="Oral evaluation before radiation therapy.")
+
+
 def load_sample_cda() -> str:
-    """The canonical sample C-CDA Referral Note (head & neck dental clearance)."""
+    """The canonical sample C-CDA Referral Note (head and neck: oral evaluation)."""
     with open(_SAMPLE_CDA, encoding="utf-8") as fh:
         return fh.read()
 
@@ -56,7 +78,7 @@ def build_referral_request(referral_id: str = "REF-1001", *,
         "sender_direct_address": sender_direct_address,
         "recipient_direct_address": recipient_direct_address,
         "transaction": "PCC-55",
-        "hl7v2": hl7v2.build("OMG^O19", referral_id=referral_id),
+        "hl7v2": example_request(referral_id),
         "documents": [{"id": "doc-1", "mime_type": "text/xml", "content": cda}],
     }
 
@@ -66,14 +88,15 @@ def build_cancellation(referral_id: str, *,
                        recipient_direct_address: str = DEFAULT_RECIPIENT,
                        direct_message_id: str | None = None,
                        submission_set_id: str | None = None) -> dict:
-    """Build a PCC-58 Referral Cancellation envelope for an existing referral."""
+    """Build a PCC-58 envelope: the initiator *asks* to cancel an existing referral."""
     return {
         "direct_message_id": direct_message_id or _msg_id(),
         "submission_set_id": submission_set_id or f"urn:ohia:submissionset:{referral_id}",
         "sender_direct_address": sender_direct_address,
         "recipient_direct_address": recipient_direct_address,
         "transaction": "PCC-58",
-        "hl7v2": hl7v2.build("OSU^O51", referral_id=referral_id, order_status="CA"),
+        "hl7v2": hl7v2.build_status("cancel-request", example_context(referral_id),
+                                    reason="Referral no longer needed"),
         "documents": [],
     }
 

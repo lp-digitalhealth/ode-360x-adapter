@@ -9,6 +9,7 @@ auditable against the crosswalk.
 """
 from __future__ import annotations
 
+import re
 import uuid
 
 from . import config
@@ -41,52 +42,18 @@ def decline_reason_concept(code: str | None) -> dict | None:
     return _concept(config.DECLINE_REASON_SYSTEM, config.DECLINE_REASONS, code)
 
 
-def appointment_type_concept(code: str | None) -> dict | None:
-    return _concept(config.APPOINTMENT_TYPE_SYSTEM, config.APPOINTMENT_TYPES, code)
-
-
 def noshow_reason_concept(code: str | None) -> dict | None:
     return _concept(config.NOSHOW_REASON_SYSTEM, config.NOSHOW_REASONS, code)
 
 
-def clearance_concept(code: str | None) -> dict | None:
-    return _concept(config.CLEARANCE_SYSTEM, config.CLEARANCE_DISPOSITIONS, code)
-
-
-def build_owner_role(provider: dict | None) -> tuple[list[dict], str | None]:
-    """Build the accepting provider's identity for Task.owner (PCC-56 accept).
-
-    Returns (resources, owner_ref): the PractitionerRole (+ Practitioner + optional
-    Organization) to write, and the PractitionerRole fullUrl to set as Task.owner.
-    An empty provider yields ([], None) so accept still works without an identity.
-    """
-    provider = provider or {}
-    if not any(provider.get(k) for k in ("name", "npi", "specialty", "organization")):
-        return [], None
-    pract = {"resourceType": "Practitioner", "_fullUrl": _urn(),
-             "meta": {"profile": [
-                 "http://hl7.org/fhir/us/core/StructureDefinition/us-core-practitioner"]},
-             "name": [{"text": provider.get("name") or "Accepting Provider"}]}
-    if provider.get("npi"):
-        pract["identifier"] = [{"system": config.SYS_NPI, "value": provider["npi"]}]
-    resources = [pract]
-    org = None
-    if provider.get("organization"):
-        org = {"resourceType": "Organization", "_fullUrl": _urn(),
-               "name": provider["organization"],
-               "meta": {"profile": [
-                   "http://hl7.org/fhir/us/core/StructureDefinition/us-core-organization"]}}
-        resources.append(org)
-    role = {"resourceType": "PractitionerRole", "_fullUrl": _urn(),
-            "practitioner": {"reference": pract["_fullUrl"]}}
-    if org:
-        role["organization"] = {"reference": org["_fullUrl"]}
-    if provider.get("specialty"):
-        role["specialty"] = [{"coding": [{"system": config.SYS_NUCC,
-                                          "display": provider["specialty"]}],
-                              "text": provider["specialty"]}]
-    resources.append(role)
-    return resources, role["_fullUrl"]
+def practice_reference(name: str, oid: str) -> dict | None:
+    """The practice that accepted, for Task.owner. 360X does not name the clinician."""
+    ref: dict = {}
+    if name:
+        ref["display"] = name
+    if oid:
+        ref["identifier"] = {"system": "urn:ietf:rfc:3986", "value": f"urn:oid:{oid}"}
+    return ref or None
 
 
 def interim_observation(referral_id: str, patient_ref: str | None,
@@ -103,21 +70,36 @@ def interim_observation(referral_id: str, patient_ref: str | None,
     return obs
 
 
-def clearance_observation(referral_id: str, patient_ref: str | None,
-                          disposition: str) -> dict:
-    """A coded clearance/disposition Observation for PCC-57 outcome."""
-    concept = clearance_concept(disposition) or {"text": disposition}
+def outcome_observation(referral_id: str, patient_ref: str | None, words: str) -> dict:
+    """The sender's own words about the outcome (PCC-57), as text. Never coded here."""
     obs = {"resourceType": "Observation", "_fullUrl": _urn(),
            "identifier": [{"system": config.SYS_REFERRAL_ID, "value": referral_id}],
-           "status": "final",
-           "code": {"coding": [{"system": config.SYS_LOINC,
-                                "code": config.CLEARANCE_LOINC,
-                                "display": "Referral clearance / disposition"}],
-                    "text": "Referral clearance / disposition"},
-           "valueCodeableConcept": concept}
+           "status": "final", "code": {"text": "Referral outcome"}, "valueString": words}
     if patient_ref:
         obs["subject"] = {"reference": patient_ref}
     return obs
+
+
+def build_cancellation_task(referral_id: str, *, task_ref: str | None,
+                            patient_name: str = "", requester: str = "",
+                            reason: str | None = None) -> dict:
+    """The guide's cancellation Task: the sender *asks* to stop the referral. The
+    receiver accepts or rejects it on this Task; the referral's own Task is unchanged."""
+    task = {"resourceType": "Task", "_fullUrl": _urn(),
+            "meta": {"profile": [config.PROFILE_ODE_CANCELLATION_TASK]},
+            "identifier": [{"system": config.SYS_REFERRAL_ID, "value": referral_id}],
+            "status": "requested", "intent": "order",
+            "code": {"coding": [{"system": "http://hl7.org/fhir/CodeSystem/task-code",
+                                 "code": "abort"}]}}
+    if task_ref:
+        task["focus"] = {"reference": task_ref}
+    if patient_name:
+        task["for"] = {"display": patient_name}
+    if requester:
+        task["requester"] = {"display": requester}
+    if reason:
+        task["statusReason"] = {"text": reason}
+    return task
 
 
 def build_medication_list(referral_id: str, patient_ref: str | None,
@@ -158,37 +140,46 @@ def task_output(resources: list[dict]) -> list[dict]:
     return out
 
 
-def build_appointment(referral_id: str, patient_ref: str | None,
-                      task_ref: str | None, start: str | None,
-                      *, status: str = "booked", end: str | None = None,
-                      location: str | None = None, provider: str | None = None,
-                      appt_type: str | None = None) -> dict:
-    """COW reply resource for PCC-60 Appointment Notification.
-
-    Carries the scheduling detail a fulfiller sends: start/end, the booking
-    provider (participant), a description (location) and appointmentType.
-    """
+def build_appointment(referral_id: str, *, status: str,
+                      appointment_id: tuple[str, str] | None = None,
+                      service_request_ref: str | None = None,
+                      start: str | None = None, end: str | None = None,
+                      patient_name: str = "", provider: dict | None = None,
+                      comment: str | None = None) -> dict:
+    """The appointment a PCC-60 message is about. The same appointment id in a later
+    message is the same appointment. 360X often gives no end time: none is made up,
+    although FHIR asks for one on a booked appointment."""
     appt = {"resourceType": "Appointment", "_fullUrl": _urn(),
             "identifier": [{"system": config.SYS_REFERRAL_ID, "value": referral_id}],
             "status": status}
-    if start:
-        appt["start"] = _iso(start)
-    if end:
-        appt["end"] = _iso(end)
-    type_cc = appointment_type_concept(appt_type)
-    if type_cc:
-        appt["appointmentType"] = type_cc
-    if location:
-        appt["description"] = location
-    parts = []
-    if patient_ref:
-        parts.append({"actor": {"reference": patient_ref}, "status": "accepted"})
+    if appointment_id:
+        value, authority = appointment_id
+        oid = authority.replace(".", "").isdigit()
+        appt["identifier"].append(
+            {"system": f"urn:oid:{authority}" if oid else authority, "value": value}
+            if authority else {"value": value})
+    comments = [comment] if comment else []
+    for name, value in (("start", start), ("end", end)):
+        if not value:
+            continue
+        if re.search(r"T.*(Z|[+-]\d\d:\d\d)$", value):
+            appt[name] = value
+        else:                           # an instant needs a zone; keep what was said
+            comments.append(f"Appointment {name} as sent, without a time zone: {value}")
+    if comments:
+        appt["comment"] = "\n".join(comments)
+    if service_request_ref:
+        appt["basedOn"] = [{"reference": service_request_ref}]
+    actors = []
+    if patient_name:
+        actors.append({"display": patient_name})
     if provider:
-        parts.append({"actor": {"display": provider}, "status": "accepted"})
-    if parts:
-        appt["participant"] = parts
-    if task_ref:
-        appt["basedOn"] = [{"reference": task_ref}]
+        actor = {"display": provider.get("name") or provider.get("npi")}
+        if provider.get("npi"):
+            actor["identifier"] = {"system": config.SYS_NPI, "value": provider["npi"]}
+        actors.append(actor)
+    if actors:
+        appt["participant"] = [{"actor": a, "status": "accepted"} for a in actors]
     return appt
 
 
@@ -252,15 +243,3 @@ def task_snapshot(referral_id: str, task_id: str | None, status: str,
     if outputs:
         task["output"] = outputs
     return task
-
-
-# --------------------------------------------------------------------------- #
-def _iso(value: str) -> str:
-    """Accept an HL7 v2 timestamp (YYYYMMDDHHMMSS) or pass through ISO-8601."""
-    v = (value or "").strip()
-    if v.isdigit() and len(v) >= 8:
-        out = f"{v[0:4]}-{v[4:6]}-{v[6:8]}"
-        if len(v) >= 12:
-            out += f"T{v[8:10]}:{v[10:12]}:{v[12:14] or '00'}Z"
-        return out
-    return v

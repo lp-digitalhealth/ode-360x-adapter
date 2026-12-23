@@ -8,7 +8,8 @@ import xml.etree.ElementTree as ET
 import pytest
 
 import arex_support as S
-from ode_adapter import arex_common as ac, ccda_to_fhir, hl7v2, registry
+from ode_adapter import arex_common as ac, ccda_to_fhir, registry
+from tools.stub_360x_sender import example_request  # noqa: E402
 import ode_adapter.plugins  # noqa: F401
 from ode_adapter.arex_server import ArexPublisher, ClientRegistry
 from ode_adapter.config import Settings
@@ -21,7 +22,7 @@ ORG_UC04A = "Organization/org-barton-springs-dental"
 def envelope(cda, ref="REF-IMG-1"):
     return {"direct_message_id": "<m@x>", "submission_set_id": "sub-1",
             "sender_direct_address": "med@x", "recipient_direct_address": "dent@y",
-            "transaction": "PCC-55", "hl7v2": hl7v2.build("OMG^O19", referral_id=ref),
+            "transaction": "PCC-55", "hl7v2": example_request(ref),
             "documents": [{"id": "d", "mime_type": "text/xml", "content": cda}]}
 
 

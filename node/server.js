@@ -41,7 +41,7 @@ function loadSampleCda() {
       '<?xml version="1.0" encoding="UTF-8"?>\n' +
       '<ClinicalDocument xmlns="urn:hl7-org:v3">' +
       '<code code="57133-1" codeSystem="2.16.840.1.113883.6.1" displayName="Referral note"/>' +
-      "<title>Referral for Dental Clearance</title></ClinicalDocument>"
+      "<title>Referral for Oral Evaluation</title></ClinicalDocument>"
     );
   }
 }

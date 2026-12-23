@@ -25,41 +25,31 @@ depends on who initiated:
 
 ## 1. Transaction crosswalk
 
-| 360X transaction | v2 message | COW / FHIR representation | Request.status | Task.status | Task.businessStatus | Task.output |
+| 360X message | v2 message | COW / FHIR representation | Request.status | Task.status | Task.businessStatus | Task.output |
 |---|---|---|---|---|---|---|
-| **PCC-55** Referral Request | `OMG^O19` | create directional `ServiceRequest` (ODE profile per direction — see §4) + `ODEReferralTask` (`code=fulfill`), `Task.input` = referral package (DocumentReference + supporting clinical resources: `Condition`, `MedicationRequest`, `ODEMedicationList`, `AllergyIntolerance`), `ServiceRequest.supportingInfo` → the `ODEMedicationList` (+ allergy) | `active` | `requested` | `received` | — |
-| **PCC-56** Status — accept | `OSU^O51` (IP) | update `Task` (+ `Task.owner`, `Task.note`, `Task.restriction.period.end`) | `active` | `accepted` / `in-progress` | `accepted` | — |
-| **PCC-56** Status — decline | `OSU^O51` (CA) | update `Task` (+ `Task.statusReason`, `Task.note`) | `revoked` | `rejected` | `declined` | — |
-| **PCC-59** Interim Consultation Note | `OMG^O19` + doc | update `Task` + interim Observation/Procedure as `Task.output` | `active` | `in-progress` | `interim-results` | interim resources incl. an interim `Observation` |
-| **PCC-57** Referral Outcome | `OMG^O19` + doc | update `Task`, attach outcome resources, close the Request | `completed` | `completed` | `outcome-final` | ClinicalImpression, Procedure, CarePlan, Observation (incl. a coded clearance/disposition `Observation`), DocumentReference |
-| **PCC-58** Referral Cancellation | `OSU^O51` (CA) | revoke the Request + Task | `revoked` | `cancelled` | `cancelled` | — |
-| **PCC-60** Appointment Notification | `SIU^S12` | `Appointment` (booked) linked to the Task — `start`/`end`, participant practitioner, `appointmentType`, `description`=location | `active` | `in-progress` | `appointment-booked` | Appointment |
-| **PCC-61** No-Show Notification | `SIU^S26` | `Communication` (no-show) linked to the Task — `reasonCode` + reschedule `payload` | `active` | `in-progress` | `appointment-noshow` | Communication |
+| **PCC-55** Referral Request | `OMG^O19` (NW) + doc | create directional `ServiceRequest` (ODE profile per direction: see §4) + `ODEReferralTask` (`code=fulfill`), `Task.input` = referral package (DocumentReference + supporting clinical resources: `Condition`, `MedicationRequest`, `ODEMedicationList`, `AllergyIntolerance`), `ServiceRequest.supportingInfo` → the `ODEMedicationList` (+ allergy) | `active` | `requested` | `received` | (none) |
+| **PCC-55** accept | `OSU^O51` (OK/IP) | update `Task` (+ `Task.owner` = the practice, `Task.note`) | `active` | `accepted` | `accepted` | (none) |
+| **PCC-55** decline, or **PCC-56** decline after an accept | `OSU^O51` (UA/CA) | update `Task` (+ `Task.statusReason`, `Task.note`) | `revoked` | `rejected` | `declined` | (none) |
+| **PCC-59** Interim Consultation Note | `OSU^O51` (SC/A) + doc | update `Task`, attach interim resources | `active` | `in-progress` | `interim-results` | interim resources |
+| **PCC-57** Referral Outcome | `OSU^O51` (SC/CM) + doc | update `Task`, attach outcome resources, close the Request | `completed` | `completed` | `outcome-final` | ClinicalImpression, Procedure, CarePlan, Observation, DocumentReference |
+| **PCC-58** request to cancel | `OSU^O51` (CA/CA) | create an `ODEReferralCancellationTask` (`code=abort`, `focus` = the coordination Task, `statusReason`) | (unchanged) | (unchanged) | (unchanged) | (none) |
+| **PCC-58** cancellation confirmed | `OSU^O51` (CR/CA) | close both | `revoked` | `cancelled` | `cancelled` | (none) |
+| **PCC-60** appointment booked or moved | `SIU^S12`, `SIU^S13` | `Appointment` (`booked`); a move updates the same one | `active` | `in-progress` | `appointment-booked` | Appointment |
+| **PCC-60** appointment cancelled | `SIU^S15` | the same `Appointment` (`cancelled`) | `active` | `in-progress` | `accepted` (the guide has no code for it) | Appointment |
+| **PCC-61** no-show | `SIU^S26` | `Communication` (no-show) linked to the Task | `active` | `in-progress` | `appointment-noshow` | Communication |
 
 Notes:
 - The **referral id** is the loop key. On the v2 side it travels in `ORC-2` (placer
-  order number); on the FHIR side it is `ServiceRequest.identifier` and
+  order number) with its assigning authority, and in `SCH-26` for an appointment; on the FHIR side it is `ServiceRequest.identifier` and
   `Task.identifier` with system `urn:ohia:referral-id`.
 - `businessStatus` codes above are the **ODE referral sub-status** value set
   (`http://hl7.org/fhir/us/ode/CodeSystem/ode-referral-sub-status`) — the CodeSystem the ODE
   Native contract ([../api/ode-openapi.yaml](../api/ode-openapi.yaml)) uses. `received`
   and `scheduled` are the contract's example codes; the remaining codes are the
   additional 360X-driven states this bridge tracks. (PCC-55 intake stamps `received`.)
-
-> **Known inconsistency (recorded, not resolved — open decision).** Table 1 above and
-> the workflow-state summary in [transactions.md](transactions.md) do not say the same
-> thing:
->
-> - **PCC-58 Referral Cancellation — `revoked` vs `cancelled`.** This crosswalk says:
->   "revoke the Request + Task", `Request.status` = `revoked`, `Task.status` =
->   `cancelled`. `transactions.md` says: Task interaction "revoke", `Task.status`
->   "cancelled" — it has no `ServiceRequest.status` column and names no ServiceRequest
->   change. The same gap exists for PCC-56 decline (here: `Request.status` = `revoked`;
->   `transactions.md`: no ServiceRequest change stated).
-> - **PCC-60 / PCC-61 `Task.status`.** This crosswalk says `in-progress`;
->   `transactions.md` says "(unchanged)".
->
-> Which document is right has not been decided. Neither is edited here.
+- **Who changes the Request.** Under COW only the party that placed the referral closes its
+  `ServiceRequest`. The bridge does it when it stands in for a 360X initiator, who has no FHIR,
+  and on the initiator's own copy when an answer arrives.
 
 ### 1a. Reply content payloads (not just a status flip)
 
@@ -67,29 +57,29 @@ Each reply carries a real content payload. It is **lossless on the FHIR (COW) si
 (what the initiator reads from its inbox) and **degraded on the 360X v2 side** (free
 text / a single provider field where v2 has no structured home):
 
-| Reply | Content (FHIR — lossless) | 360X v2 degrade |
+| Reply | Content (FHIR) | What 360X carries |
 |---|---|---|
-| **PCC-56 accept** | `Task.owner` = accepting provider (`PractitionerRole`+`Practitioner`+`Organization`), `Task.note` = acknowledgment, `Task.restriction.period.end` = expected timeframe | `ORC-12` accepting provider, `NTE` note, `ORC-15` expected-by date |
-| **PCC-56 decline** | `Task.statusReason` = coded reason (`urn:ohia:cow:decline-reason`), `Task.note` = comment, `ServiceRequest` → `revoked` | `ORC-16` reason code, `NTE` comment |
-| **PCC-59 interim** | interim `Observation` (finding/value) + `ClinicalImpression`/`CarePlan`/`DocumentReference` as `Task.output` | `OMG^O19` + C-CDA Consultation Note (`NTE` optional) |
-| **PCC-57 outcome** | coded clearance/disposition `Observation` + outcome resources; close Task + Request | `OMG^O19` + C-CDA Consultation Note (disposition in narrative) |
-| **PCC-60 appointment** | `Appointment.start`/`end`, participant practitioner, `appointmentType`, `description`=location | `SCH-11`/`SCH-12` start/end, `ORC-12` provider, `NTE` location/type |
-| **PCC-61 no-show** | `Communication.reasonCode` + reschedule `payload` | `SIU^S26`, `NTE` reason/reschedule |
+| **Accept** | `Task.owner`, `Task.note`, `Task.restriction.period.end` | no field for who accepted or the expected date. Sent as comments (`NTE`), with a loss note |
+| **Decline** | `Task.statusReason` (coded, `urn:ohia:cow:decline-reason`), `Task.note` | the reason in words (`ORC-16`); comment in `NTE` |
+| **Interim result** | `ClinicalImpression`, `CarePlan`, `Observation`, `DocumentReference` | C-CDA Consultation Note |
+| **Outcome** | outcome resources | C-CDA Consultation Note. The bridge never adds a result the sender did not state |
+| **Appointment** | `Appointment.start`, `end`, practitioner, type, location | `TQ1-7`, `TQ1-8`, `AIP-3`; type and location in `NTE`. A missing end time is reported, never made up |
+| **No-show** | `Communication` with reason and reschedule note | `NTE` |
 
 ## 2. Segment / element crosswalk
 
 | 360X element | FHIR element |
 |---|---|
 | `MSH-9` message type | (selects the transaction; not persisted) |
-| `ORC-1` order control (`NW`/`SC`) | implied by transaction |
-| `ORC-2` placer order number | `ServiceRequest.identifier` / `Task.identifier` (`urn:ohia:referral-id`) |
-| `ORC-5` order status (`IP`/`CA`/`CM`) | drives `Task.status` (see table 1) |
-| `ORC-12` ordering/accepting provider | `Task.owner` (accepting provider on PCC-56 accept) |
-| `ORC-15` order effective date | `Task.restriction.period.end` (expected timeframe on accept) |
-| `ORC-16` order control reason | `Task.statusReason` (coded decline reason on PCC-56 decline) |
-| `NTE` notes/comment | `Task.note` (accept/decline) / `Communication` payload (no-show) |
-| `SCH-11` / `SCH-12` (SIU) | `Appointment.start` / `Appointment.end` |
-| `SCH` / `AIL` (SIU) | `Appointment.status` |
+| `MSH-4` / `MSH-6` | the sending and receiving practice (`Task.owner` on an accept) |
+| `ORC-1` with `ORC-5` | what happened (table 1) |
+| `ORC-2` / `SCH-26` referral id | `ServiceRequest.identifier` / `Task.identifier` (`urn:ohia:referral-id`) |
+| `ORC-12` ordering provider (request, request to cancel) | `requester` |
+| `ORC-16` reason, in words | `Task.statusReason.text` |
+| `NTE` comment | `Task.note` / `Communication` payload (no-show) |
+| `SCH-2` appointment id | `Appointment.identifier` |
+| `TQ1-7` / `TQ1-8` in an appointment | `Appointment.start` / `Appointment.end` |
+| `AIP-3` | `Appointment.participant` (practitioner) |
 | C-CDA Medications section (`10160-0`) | `MedicationRequest` (RxNorm) aggregated into an `ODEMedicationList` (`List`, LOINC `10160-0`), referenced by `ServiceRequest.supportingInfo` |
 | C-CDA document (per `content.md`) | decomposed resources (see `content.md`) |
 
@@ -115,8 +105,9 @@ summarized in [transactions.md](transactions.md).
   `ServiceRequest.supportingInfo`). These decompose from / recompose to the C-CDA
   Problems (`11450-4`), Medications (`10160-0`) and Allergies (`48765-2`) sections (see
   [content.md](content.md)).
-- `Task.owner` — **scoped to the accepting-provider identity only** (who accepted the
-  referral on PCC-56 accept), not full COW baton-passing / reassignment.
+- `Task.owner`: who accepted the referral. 360X names the practice (`MSH-4`), not the person.
+  No full COW baton-passing or reassignment.
+- `ODEReferralCancellationTask` for a request to cancel, which the recipient confirms or refuses.
 - `Task.statusReason` — coded reason on decline (`urn:ohia:cow:decline-reason`).
 - `Task.note` — acknowledgment / decline comment / free-text reply notes.
 - `Task.restriction.period.end` — the expected timeframe an accept commits to.
@@ -150,8 +141,6 @@ These are valid COW features the crosswalk deliberately omits because the 360X 1
 closed-loop referral does not carry them; the server may add them later without
 breaking this crosswalk:
 
-- **Cancellation Request Task** — 360X cancellation is a single `OSU^O51 (CA)`
-  message, mapped directly to revoke; no separate request-to-cancel Task.
 - **`Task.performer` baton / reassignment** — `Task.owner` is used only to record the
   accepting provider's identity (see in-scope); 360X has two fixed actors, so there is
   no fulfiller hand-off or ownership transfer.

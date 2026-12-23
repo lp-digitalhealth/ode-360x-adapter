@@ -22,6 +22,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from ode_adapter import hl7v2, registry              # noqa: E402
 from ode_adapter.engine import Adapter               # noqa: E402
+from tools.stub_360x_sender import example_request   # noqa: E402
 import ode_adapter.plugins                            # noqa: E402,F401  (registers built-ins)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -37,7 +38,7 @@ def build_inbound_envelope() -> dict:
         "sender_direct_address": "referrals@oncology.direct.example.org",
         "recipient_direct_address": "intake@dentalgroup.direct.example.org",
         "transaction": "PCC-55",
-        "hl7v2": hl7v2.build("OMG^O19", referral_id=REFERRAL_ID),
+        "hl7v2": example_request(REFERRAL_ID),
         "documents": [
             {"id": "doc-1", "mime_type": "text/xml", "content": cda},
         ],
@@ -56,7 +57,7 @@ def simulated_completion() -> dict:
     }
     result_resources = [
         {"resourceType": "ClinicalImpression",
-         "summary": "Active dental disease remediated; patient cleared for radiation."},
+         "summary": "Active dental disease remediated; no active oral infection."},
         {"resourceType": "Procedure",
          "code": {"coding": [{"system": "http://www.ada.org/cdt", "code": "D7140",
                               "display": "Extraction, erupted tooth"}],
@@ -100,7 +101,7 @@ def main() -> None:
         completion["task"], result_resources=completion["result_resources"],
         patient=completion["patient"])
     print(f"Emitted transaction: {outbound['transaction']}")
-    print(f"v2 message type:     {hl7v2.TX_MESSAGE_TYPE[outbound['transaction']]}")
+    print(f"v2 message type:     {hl7v2.EVENTS[outbound['event']][0]}")
     print("\nLOSS NOTES (dental data carried as narrative only on the 360X path):")
     for note in outbound["loss_notes"]:
         print(f"  ! {note}")
