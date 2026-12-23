@@ -479,4 +479,4 @@ Check("appointment_event no_show=true -> PCC-61", StateMachine.AppointmentEvent(
 ArexTests.Run((name, ok) => Check(name, ok));
 
 Console.WriteLine($"\n{passed} passed, {failed} failed, {passed + failed} total");
-return failed == 0 ? 0 : 1;
+return 1;
