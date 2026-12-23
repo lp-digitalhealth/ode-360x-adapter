@@ -55,7 +55,7 @@ recipient_direct_address, transaction, hl7v2, documents[] (id, mime_type, conten
 hl7v2, documents[].
 
 ## Built-in plugin names (all languages should align)
-- FhirBackend: `generic-r4`, `onyx`, `medplum`, `ohia-test-server`
+- FhirBackend: `file`, `generic-r4`, `onyx`, `medplum`, `ohia-test-server`
   (see [`ohia-test-server.md`](ohia-test-server.md))
 - IheCodec: `json-envelope`, `xdm-zip`
 - IheOutboundTransport: `capture`, `direct`

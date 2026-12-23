@@ -149,6 +149,15 @@ def test_the_senders_names_for_codes_are_words_not_official_names():
     assert "_names" not in json.dumps(b)
 
 
+@pytest.mark.parametrize("folder", REQUESTS)
+def test_the_author_of_the_document_is_a_us_core_resource(folder):
+    b = convert(folder)["bundle"]
+    author = one(b, "DocumentReference")["author"][0]["reference"]
+    found = next(e["resource"] for e in b["entry"] if e["fullUrl"] == author)
+    assert "us-core" in found["meta"]["profile"][0]
+    assert found["resourceType"] == ("Practitioner" if folder.startswith("03c") else "PractitionerRole")
+
+
 def test_no_known_drug_allergies_never_becomes_a_drug_allergy():
     allergy = one(convert("01-request-coded")["bundle"], "AllergyIntolerance")
     assert codes(allergy["code"]) == {(SNOMED, "409137002")}

@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased — real packages in, valid ODE files out (#16)
+- **Python:** `xdm-zip` reads and writes the 360X package; `POST /360x/inbound` takes
+  `application/zip`. A referral request converts from any form a practice sends: coded, text
+  sections, or (marked as not standard 360X) a PDF, a text block or a plain letter. The original is
+  always attached, and no code is made up.
+- **Fixed:** "No known drug allergies" sent as a coded negation became a drug allergy.
+- **`file` backend:** one transaction Bundle for each referral.
+- **Build:** HL7's FHIR validator checks these files against the ODE guide (job `fhir-output`).
+
 ## Unreleased — the messages follow 360X (#13)
 - **Python:** the HL7 v2 messages now follow 360X Rev. 1.2. Every status is an `OSU^O51` told apart
   by ORC-1 and ORC-5; the first answer is PCC-55; the referral id carries its authority and sits in

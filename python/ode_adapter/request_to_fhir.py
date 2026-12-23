@@ -160,6 +160,16 @@ class _Request:
             role["meta"] = {"profile": [US_CORE + "practitionerrole"]}
         return self.add(role), org_url
 
+    def _writer(self, url: str) -> str:
+        """US Core wants a US Core resource as a document's author, and a US Core role needs a
+        phone or an address. Without one, name the person, or else the practice."""
+        by_url = {e["fullUrl"]: e["resource"] for e in self.entries}
+        role = by_url[url]
+        for u in (url, role.get("practitioner", {}).get("reference"), role.get("organization", {}).get("reference")):
+            if u and by_url[u].get("meta"):
+                return u
+        return url
+
     # --------------------------------------------------------------- insurance
     def _coverage(self) -> None:
         """From the order (IN1), where it is structured. The note's own text is a fallback."""
@@ -394,7 +404,7 @@ class _Request:
         if self.written:
             res["date"] = self.written
         if self.author:
-            res["author"] = [_ref(self.author)]
+            res["author"] = [_ref(self._writer(self.author))]
         visit = tree.find("v3:componentOf/v3:encompassingEncounter/v3:effectiveTime/v3:low", NS) if tree is not None else None
         if _time(visit):
             res["context"]["period"] = {"start": _time(visit)}

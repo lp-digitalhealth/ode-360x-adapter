@@ -16,7 +16,7 @@ bridge described in the ODE architecture and the PSS-2779 scope statement.
 > **Plug and play.** The FHIR server and the IHE transport are swappable plugins
 > behind three ports (plus two ARex content ports for attachments) — change a config
 > value, not code, to move between HAPI and OnyxOS, or between a JSON test envelope and
-> real Direct/XDM (the `xdm-zip` and `direct` plugins are scaffolds). See
+> real Direct/XDM (the `direct` plugin is a scaffold; `xdm-zip` reads and writes the package itself). See
 > [**ARCHITECTURE.md**](../ARCHITECTURE.md) at the repo root.
 
 ---
@@ -44,6 +44,15 @@ curl -s -X POST localhost:8000/360x/inbound \
 curl -s localhost:8000/plugins | python -m json.tool   # see swappable plugins
 ```
 
+To send a real package and get a FHIR file:
+
+```bash
+ODE_ADAPTER_FHIR_BACKEND=file ODE_ADAPTER_OUTPUT_DIR=./ode-out uvicorn ode_adapter.app:app
+curl -s -X POST localhost:8000/360x/inbound -H 'Content-Type: application/zip' --data-binary @package.zip
+```
+
+The build runs HL7's FHIR validator on such files against the ODE guide: `tools/validate_output.py`.
+
 By default `ODE_ADAPTER_DRY_RUN=true` (the ODE client echoes bundles instead of
 POSTing). Point at a real FHIR server and disable dry-run:
 
@@ -58,6 +67,7 @@ Select the backend with `ODE_ADAPTER_FHIR_BACKEND` (default `generic-r4`).
 
 | Backend | `ODE_ADAPTER_FHIR_BACKEND` | Notes | Extra env vars |
 |---|---|---|---|
+| File | `file` | writes one transaction Bundle for each referral, named by referral id; no server needed | `ODE_ADAPTER_OUTPUT_DIR` (default `./ode-out`) |
 | Generic R4 | `generic-r4` | any conformant R4 server (e.g. HAPI); default | — |
 | OnyxOS | `onyx` | server-specific PUT/upsert loading | — |
 | Medplum | `medplum` | Medplum 5.1.x; OAuth2 SMART Backend Services auth + Medplum-safe search | `ODE_ADAPTER_MEDPLUM_CLIENT_ID`, `ODE_ADAPTER_MEDPLUM_CLIENT_SECRET`, `ODE_ADAPTER_MEDPLUM_TOKEN_URL` (optional; defaults to `<origin>/oauth2/token`) |
@@ -227,7 +237,7 @@ the dental system (ODE Native) is the Referral Recipient / COW Fulfiller.
 
 | Endpoint | Stands in for | Purpose |
 |---|---|---|
-| `POST /360x/inbound` | a Direct/XDM receiver | accept an unpacked XDM envelope, drive ODE Native |
+| `POST /360x/inbound` | a Direct/XDM receiver | accept an XDM package (`application/zip`) or its content as a JSON envelope, drive ODE Native |
 | `POST /ode/task-event` | a FHIR Subscription callback | accept an ODE Task change, emit outbound 360X |
 | `POST /ode/referral` | a dental PMS placing a referral | structured intake → FHIR Bundle → outbound `PCC-55` |
 | `POST /ode/appointment-event` | a scheduling event | emit outbound `PCC-60` / `PCC-61` |
@@ -374,7 +384,8 @@ ode_adapter/
   state_machine.py  Layer 2: 360X transaction <-> Task state
   cow.py            COW helpers (businessStatus, medication list, reply resources)
   referral_fhir.py  structured referral intake -> FHIR referral Bundle
-  ccda_to_fhir.py   Layer 3 inbound:  C-CDA Referral Note -> FHIR Bundle
+  request_to_fhir.py  Layer 3 inbound: referral request, any form -> FHIR Bundle
+  ccda_to_fhir.py   Layer 3 inbound:  consultation note -> FHIR; shared C-CDA readers
   fhir_to_ccda.py   Layer 3 outbound: FHIR result -> C-CDA + loss profile
   stores.py         correlation store + directory
   engine.py         orchestration (depends only on ports)
@@ -385,7 +396,7 @@ ode_adapter/
     fhir/medplum.py      Medplum 5.1.x (OAuth2 backend services + strict search)
     fhir/ohia_test_server.py  OHIA test server (bearer token, receive/hie/store, receipts)
     ihe/json_envelope.py default codec + capture transport
-    ihe/xdm_zip.py       real XDM ZIP codec (scaffold)
+    ihe/xdm_zip.py       XDM package (ZIP), read and written
     ihe/direct_smtp.py   Direct/SMTP send (scaffold)
     ihe/http_transport.py  POST outbound 360X to an HTTP receiver ("http")
 samples/
