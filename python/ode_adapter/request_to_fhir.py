@@ -464,6 +464,8 @@ class _Request:
             kept = [c for c in service["coding"] if c["system"] != config.SYS_CDT]
             if len(kept) < len(service["coding"]):
                 self.loss.append("The sender's CDT code for the service is in the original document only.")
+            if service.get("_names"):
+                self.loss.append("The sender's names for the service codes: " + "; ".join(service["_names"]) + ".")
             service = ({"coding": kept} if kept else {}) | {"text": service["text"]}
         text = order or (self.reasons[0]["text"] if self.reasons else "") or "Referral"
         return service or {"text": text}
@@ -560,29 +562,38 @@ def _outer(section, tag: str) -> list:
 
 
 def _concept(el, words: _Narrative | None, entry=None) -> dict | None:
-    """The codes the sender gave, in every system it gave them, with the sender's words."""
+    """The codes the sender gave, in every system it gave them, with the sender's words.
+
+    The sender's name for a code goes in `text`, never in `coding.display`: that element holds the
+    code system's own name, and the bridge has no terminology to check it against. A name that
+    the text does not already say is kept under `_names`, for a note (see `_mark`).
+    """
     if el is None:
         return None
-    codings = []
+    codings, names = [], []
     for c in (el, *el.findall("v3:translation", NS)):
         if c.get("code") and c.get("codeSystem"):
-            coding = {"system": oid_system(c.get("codeSystem")), "code": c.get("code")}
+            codings.append({"system": oid_system(c.get("codeSystem")), "code": c.get("code")})
             if c.get("displayName"):
-                coding["display"] = c.get("displayName")
-            codings.append(coding)
+                names.append((c.get("code"), c.get("displayName")))
     text = ""
     if words is not None:
         text = words.of(el) or (words.of(entry) if entry is not None else "")
         if entry is not None:
             words.of(entry)
-    text = text or el.get("displayName") or next((c["display"] for c in codings if "display" in c), "")
+    text = text or el.get("displayName") or (names[0][1] if names else "")
     if not text and not codings:
         return None
-    return ({"coding": codings} if codings else {}) | {"text": text or codings[0]["code"]}
+    names = [f"{code}: {name}" for code, name in names if name.lower() not in text.lower()]
+    return ({"coding": codings} if codings else {}) | {"text": text or codings[0]["code"]} \
+        | ({"_names": names} if names else {})
 
 
 def _mark(resource: dict, code: dict) -> dict:
-    return resource if code.get("coding") else resource | {"note": [{"text": NOT_CODED}]}
+    if not code.get("coding"):
+        return resource | {"note": [{"text": NOT_CODED}]}
+    names = code.pop("_names", None)
+    return resource | {"note": [{"text": "The sender's names for these codes: " + "; ".join(names) + "."}]} if names else resource
 
 
 def _read_person(el, person: str, organization: str) -> dict:

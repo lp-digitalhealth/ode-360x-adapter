@@ -60,6 +60,12 @@ def main() -> int:
     for folder in folders:
         convert(folder, out)
     files = [out / f"{f.name}.json" for f in folders]
+    # Open question to the owner: Dr. Voss's NPI in the messages fails its check digit. The same files
+    # with a valid number show whether anything else is wrong. They do not decide the result.
+    for f in list(files):
+        copy = f.with_name(f"{f.stem}--valid-npi.json")
+        copy.write_text(f.read_text("utf-8").replace("1000000048", "1000000046"), "utf-8")
+        files.append(copy)
     broken = json.loads(files[0].read_text("utf-8"))
     for e in broken["entry"]:
         if e["resource"]["resourceType"] in ("ServiceRequest", "Task"):
@@ -86,7 +92,7 @@ def main() -> int:
         errors = [i for i in issues if i["severity"] in ("error", "fatal")]
         warnings = [i for i in issues if i["severity"] == "warning"]
         wrong = not any("referralId" in json.dumps(i) for i in errors) if name == BROKEN else bool(errors)
-        failed |= wrong
+        failed |= wrong and "--valid-npi" not in name
         print(f"{'FAILED' if wrong else 'ok    '} {name}: {len(errors)} errors, {len(warnings)} warnings"
               + (" (errors expected)" if name == BROKEN else ""))
         for i in (errors + warnings if name != BROKEN else errors if wrong else []):

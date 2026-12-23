@@ -61,15 +61,21 @@ def _coding(code_el) -> dict | None:
     if not code or not code_el.get("codeSystem"):
         return None
     coding = {"system": oid_system(code_el.get("codeSystem")), "code": code}
-    if code_el.get("displayName"):
-        coding["display"] = code_el.get("displayName")
-    return {"coding": [coding], "text": code_el.get("displayName")}
+    # The sender's name is text. `display` is for the code system's own name, not checked here.
+    return {"coding": [coding]} | ({"text": code_el.get("displayName")} if code_el.get("displayName") else {})
+
+
+def _public(value):
+    """Without the keys that start with "_": working data of the bridge, not FHIR."""
+    if isinstance(value, dict):
+        return {k: _public(v) for k, v in value.items() if not k.startswith("_")}
+    return [_public(v) for v in value] if isinstance(value, list) else value
 
 
 def _entry(method: str, url: str, resource: dict) -> dict:
     return {
         "fullUrl": resource["_fullUrl"],
-        "resource": {k: v for k, v in resource.items() if not k.startswith("_")},
+        "resource": _public(resource),
         "request": {"method": method, "url": url},
     }
 

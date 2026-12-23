@@ -138,6 +138,17 @@ def test_coded_request_keeps_every_code_with_the_words():
     assert all(m["intent"] == "plan" and m["reportedBoolean"] for m in every(b, "MedicationRequest"))
 
 
+def test_the_senders_names_for_codes_are_words_not_official_names():
+    b = convert("01-request-coded")["bundle"]
+    for kind, element in (("Condition", "code"), ("MedicationRequest", "medicationCodeableConcept"), ("PractitionerRole", "specialty")):
+        for r in (x for x in every(b, kind) if element in x):
+            code = r[element][0] if element == "specialty" else r[element]
+            assert code["text"] and not any("display" in c for c in code["coding"])
+    diabetes = next(c for c in every(b, "Condition") if "E11.22" in json.dumps(c))
+    assert "771000119108: Chronic kidney disease due to type 2 diabetes mellitus" in diabetes["note"][0]["text"]
+    assert "_names" not in json.dumps(b)
+
+
 def test_no_known_drug_allergies_never_becomes_a_drug_allergy():
     allergy = one(convert("01-request-coded")["bundle"], "AllergyIntolerance")
     assert codes(allergy["code"]) == {(SNOMED, "409137002")}
