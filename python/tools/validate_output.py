@@ -36,7 +36,7 @@ def convert(folder: Path, out: Path) -> None:
     package = folder / "package.zip"
     adapter.handle_inbound(package.read_bytes() if package.exists() else {
         "direct_message_id": "", "submission_set_id": "", "sender_direct_address": "", "recipient_direct_address": "",
-        "hl7v2": (folder / "message.hl7").read_text("utf-8", newline=""),
+        "hl7v2": (folder / "message.hl7").read_bytes().decode("utf-8"),
         "documents": [{"id": "letter.txt", "mime_type": "text/plain", "content": (folder / "letter.txt").read_text("utf-8")}]})
     (written,) = (out / folder.name).iterdir()
     written.replace(out / f"{folder.name}.json")
