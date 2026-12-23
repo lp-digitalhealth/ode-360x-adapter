@@ -105,8 +105,9 @@ class ArexFetcher(ContentFetcher):
         origin = ac.origin_of(base)
 
         run.finding("SIGNATURE_NOT_VERIFIED",
-                    "The manifest signature is not verified: the ARex draft defines "
-                    "no canonical form, key source or trust anchor.")
+                    "The manifest signature is not verified: this bridge does not "
+                    "check signatures yet. The ARex draft defines the signing form "
+                    "(FHIR Canonical JSON); no key source was found in it.")
         if embedded is not None:
             exp = ac.parse_instant(ac.ManifestFacts.of(embedded).expires)
             if exp is not None and exp.timestamp() <= self._clock():

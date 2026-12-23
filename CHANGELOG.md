@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased — profile names and ARex wording
+- **Python and .NET:** the bridge no longer names `ode-dental-procedure` or
+  `ode-perio-observation`. The ODE guide does not define them. The resources are unchanged.
+- **ARex:** the name is *Attachment Reference Exchange*. The draft does define a signing form
+  (FHIR Canonical JSON); the bridge still does not check signatures and still says so.
+
 ## Unreleased — ARex attachments and the `ohia-test-server` backend (#2)
 - **Spec:** `spec/mapping/attachments.md` now moves attachments by ARex (draft v0.2.0)
   instead of a CDex `$submit-attachment` push; the bridge is both an ARex content

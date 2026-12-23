@@ -6,7 +6,7 @@ bridge convention**: neither 360X nor CDex defines the cross-paradigm linking be
 so the adapter owns it.
 
 **Revision (ARex).** The ODE side now moves attachments with **ARex** (the draft
-*Attachments and Records Exchange* specification, v0.2.0): the referral carries a
+*Attachment Reference Exchange* specification, v0.2.0): the referral carries a
 **manifest** (a FHIR `List`) that points at each object by URL with a SHA-256
 digest, and the receiver **pulls** each object with a short-lived, single-manifest
 token. This replaces the earlier plan of a Da Vinci CDex `$submit-attachment` push
@@ -16,7 +16,7 @@ bridge talks to; its behavior is recorded in
 [`../contract/ohia-test-server.md`](../contract/ohia-test-server.md).
 
 ARex is a **draft**. Where the draft is silent (the `authorization_details` type
-value, the manifest signature's canonical form), the choices below follow the test
+value, the key source for the manifest signature), the choices below follow the test
 server and are **provisional**; see *Open items*.
 
 ## Background: the 360X constraint
@@ -212,8 +212,8 @@ as the test server reads it:
 - **Report first:** a gap the draft leaves open is a named **finding**, not a refusal.
   Positive stop signals (retracted/expired manifest, refused token, `MANIFEST_NOT_CURRENT`)
   end the pull. The manifest **signature is not verified** by this reference
-  (`SIGNATURE_NOT_VERIFIED`; the draft defines no canonical form, key source or trust
-  anchor): an implementation MUST name it as a finding and MUST NOT claim verification.
+  (`SIGNATURE_NOT_VERIFIED`; the draft defines the signing form, FHIR Canonical
+  JSON, but the key source is not settled): an implementation MUST name it as a finding and MUST NOT claim verification.
 
 Finding codes (shared with the test server so reports line up): `TOKEN_ENDPOINT_NOT_DISCOVERED`,
 `AUTHORIZATION_DETAILS_TYPE_ADJUSTED`, `TOKEN_REFUSED`, `TOKEN_REQUEST_RETRIED`,
@@ -326,8 +326,9 @@ recipient is never left guessing:
 
 - The `authorization_details` `type` value `arex-manifest` is **the test server's own
   choice**; the ARex draft read so far does not name one.
-- Manifest signature verification (canonical form, key source, trust anchor) is
-  undefined in the draft; not implemented.
+- Manifest signature verification is not implemented. The draft defines the signing
+  form (FHIR Canonical JSON); the signature algorithm and the key source were not
+  found in the pages read.
 - Whether to offer single-use capability tokens alongside the multi-use default.
 - TEFCA/QHIN as a future inbound pull path (out of scope per the inbound asymmetry).
 - Re-read ARex statements 8, 22, 39, 43, 48 and 59 against the specification itself

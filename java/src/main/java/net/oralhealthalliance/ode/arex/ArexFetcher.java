@@ -98,7 +98,7 @@ public final class ArexFetcher implements ContentFetcher {
 
         PullResult stop(String code, String msg) {
             find(code, msg);
-            find("SIGNATURE_NOT_VERIFIED", "The manifest signature is not verified (draft defines no canonical form, key source or trust anchor).");
+            find("SIGNATURE_NOT_VERIFIED", "The manifest signature is not verified: this bridge does not check signatures yet. The ARex draft defines the signing form (FHIR Canonical JSON); no key source was found in it.");
             for (ContentEntry e : entries) {
                 if (objects.stream().noneMatch(o -> o.entryId().equals(e.id()))) {
                     objects.add(new PulledObject(e.id(), "not-pulled", null, 0, null, null));
@@ -222,7 +222,7 @@ public final class ArexFetcher implements ContentFetcher {
                 if (po.bytes() != null) total += po.bytes().length;
                 objects.add(po);
             }
-            find("SIGNATURE_NOT_VERIFIED", "The manifest signature is not verified (draft defines no canonical form, key source or trust anchor).");
+            find("SIGNATURE_NOT_VERIFIED", "The manifest signature is not verified: this bridge does not check signatures yet. The ARex draft defines the signing form (FHIR Canonical JSON); no key source was found in it.");
             return new PullResult("complete", null, findings, objects);
         }
 

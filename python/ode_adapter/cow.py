@@ -158,17 +158,6 @@ def task_output(resources: list[dict]) -> list[dict]:
     return out
 
 
-def apply_dental_profiles(resources: list[dict]) -> None:
-    """Stamp provisional ODE dental profiles on dental-flavored resources in place."""
-    for res in resources or []:
-        rtype = res.get("resourceType")
-        if rtype == "Procedure" and _is_cdt(res):
-            _add_profile(res, config.PROFILE_DENTAL_PROCEDURE)
-        elif rtype == "Observation" and (res.get("_dental_perio")
-                                         or _profile_has(res, "perio")):
-            _add_profile(res, config.PROFILE_PERIO_OBSERVATION)
-
-
 def build_appointment(referral_id: str, patient_ref: str | None,
                       task_ref: str | None, start: str | None,
                       *, status: str = "booked", end: str | None = None,
@@ -275,22 +264,3 @@ def _iso(value: str) -> str:
             out += f"T{v[8:10]}:{v[10:12]}:{v[12:14] or '00'}Z"
         return out
     return v
-
-
-def _is_cdt(res: dict) -> bool:
-    for c in (res.get("code", {}) or {}).get("coding", []):
-        if c.get("system") == config.SYS_CDT:
-            return True
-    return False
-
-
-def _profile_has(res: dict, needle: str) -> bool:
-    return any(needle in p.lower()
-               for p in (res.get("meta") or {}).get("profile", []))
-
-
-def _add_profile(res: dict, profile: str) -> None:
-    meta = res.setdefault("meta", {})
-    profs = meta.setdefault("profile", [])
-    if profile not in profs:
-        profs.append(profile)

@@ -178,7 +178,6 @@ class Adapter:
             response = self.fhir.submit_referral_bundle(bundle)
             produced = [e["resource"] for e in bundle.get("entry", [])
                         if e["resource"]["resourceType"] != "Provenance"]
-            cow.apply_dental_profiles(produced)
             # A coded reply resource beyond the parsed note: an interim finding, or
             # the final clearance/disposition (carried degraded in NTE-3).
             pref = _patient_ref(produced)
