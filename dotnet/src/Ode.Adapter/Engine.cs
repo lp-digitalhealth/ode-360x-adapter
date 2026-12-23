@@ -141,7 +141,6 @@ public sealed class Adapter
             StampProvenance(bundle);
             Fhir.SubmitReferralBundle(bundle);
             produced = Produced(bundle);
-            Cow.ApplyDentalProfiles(produced);
             var pref = PatientRef(produced);
             produced.Add(decision.Kind == "interim"
                 ? Cow.InterimObservation(referralId, pref, noteText ?? "Interim finding")

@@ -195,19 +195,6 @@ public static class Cow
         return outArr;
     }
 
-    /// <summary>Stamp provisional ODE dental profiles on dental-flavored resources in place.</summary>
-    public static void ApplyDentalProfiles(IEnumerable<JsonObject>? resources)
-    {
-        foreach (var res in resources ?? Enumerable.Empty<JsonObject>())
-        {
-            var rtype = JsonX.Str(res["resourceType"]);
-            if (rtype == "Procedure" && IsCdt(res))
-                AddProfile(res, Config.ProfileDentalProcedure);
-            else if (rtype == "Observation" && (JsonX.Bool(res["_dental_perio"]) || ProfileHas(res, "perio")))
-                AddProfile(res, Config.ProfilePerioObservation);
-        }
-    }
-
     /// <summary>COW reply resource for PCC-60 Appointment Notification.</summary>
     public static JsonObject BuildAppointment(string referralId, string? patientRef, string? taskRef,
         string? start, string status = "booked", string? end = null, string? location = null,
@@ -308,35 +295,5 @@ public static class Cow
             return outp;
         }
         return v;
-    }
-
-    private static bool IsCdt(JsonObject res)
-    {
-        var coding = JsonX.Arr(JsonX.Obj(res["code"])?["coding"]);
-        if (coding == null) return false;
-        foreach (var c in coding)
-            if (JsonX.Str((c as JsonObject)?["system"]) == Config.SysCdt) return true;
-        return false;
-    }
-
-    private static bool ProfileHas(JsonObject res, string needle)
-    {
-        var profs = JsonX.Arr(JsonX.Obj(res["meta"])?["profile"]);
-        if (profs == null) return false;
-        foreach (var p in profs)
-        {
-            var s = JsonX.Str(p);
-            if (s != null && s.ToLowerInvariant().Contains(needle)) return true;
-        }
-        return false;
-    }
-
-    private static void AddProfile(JsonObject res, string profile)
-    {
-        var meta = JsonX.Obj(res["meta"]);
-        if (meta == null) { meta = new JsonObject(); res["meta"] = meta; }
-        var profs = JsonX.Arr(meta["profile"]);
-        if (profs == null) { profs = new JsonArray(); meta["profile"] = profs; }
-        if (!profs.Any(p => JsonX.Str(p) == profile)) profs.Add(profile);
     }
 }

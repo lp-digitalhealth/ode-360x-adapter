@@ -98,8 +98,6 @@ CLEARANCE_DISPOSITIONS = {
 # ODE profile canonical URLs (match the ODE Native contract in openapi.yaml and the ODE
 # guide). Unpublished ballot artifacts; flagged provisional.
 _ODE_SD = "http://hl7.org/fhir/us/ode/StructureDefinition"
-# Profiles the ODE guide does not define stay off the HL7 address.
-_OHIA_SD = "https://oralhealthalliance.net/fhir/StructureDefinition"
 
 # The referral order (ServiceRequest) — three directional profiles, one per direction
 # that involves dental. Each carries its own must-support (see the crosswalk).
@@ -121,10 +119,7 @@ PROFILE_ODE_REFERRAL_TASK = f"{_ODE_SD}/ode-referral-task"
 PROFILE_ODE_MEDICATION_LIST = f"{_ODE_SD}/ode-medication-list"
 MED_LIST_LOINC = "10160-0"   # History of Medication use Narrative (List.code)
 
-# Provisional ODE dental profile canonicals (dental-flavored resources).
 PROFILE_COW_TASK = PROFILE_ODE_REFERRAL_TASK
-PROFILE_DENTAL_PROCEDURE = f"{_OHIA_SD}/ode-dental-procedure"
-PROFILE_PERIO_OBSERVATION = f"{_OHIA_SD}/ode-perio-observation"
 
 # --- LOINC section codes used for section-level mapping (C-CDA <-> US Core) ---
 SECTION_LOINC = {

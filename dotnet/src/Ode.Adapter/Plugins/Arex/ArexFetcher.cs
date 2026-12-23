@@ -81,9 +81,9 @@ public sealed class ArexFetcher : IContentFetcher
         foreach (var e in entries)
             if (!run.Objects.Any(o => o.EntryId == e.Id))
                 run.Objects.Add(new PulledObject(e.Id, "not-pulled", null, 0, null, null));
-        // Never claim verification: the draft defines no canonical form, key source or trust anchor.
+        // Never claim verification: this bridge does not check signatures yet.
         run.Note(ArexConst.SignatureNotVerified,
-            "The manifest signature was not verified (the draft defines no canonical form, key source or trust anchor).");
+            "The manifest signature was not verified: this bridge does not check signatures yet. The ARex draft defines the signing form (FHIR Canonical JSON); no key source was found in it.");
         return new PullResult(run.Stopped == null ? "complete" : "stopped", run.Stopped, run.Findings, run.Objects);
     }
 

@@ -486,11 +486,10 @@ def test_business_status_concept_uses_dental_value_set():
     assert c["coding"][0]["system"] == config.COW_BUSINESS_STATUS_SYSTEM
 
 
-def test_dental_profiles_applied_to_results():
-    res = [dict(r) for r in DENTAL_RESULTS]
-    cow.apply_dental_profiles(res)
-    proc = next(r for r in res if r["resourceType"] == "Procedure")
-    assert config.PROFILE_DENTAL_PROCEDURE in proc["meta"]["profile"]
+def test_only_profiles_at_the_guide_address_are_configured():
+    profiles = [v for k, v in vars(config).items() if k.startswith("PROFILE_")]
+    assert profiles
+    assert all(p.startswith("http://hl7.org/fhir/us/ode/") for p in profiles)
 
 
 # ================= OUTBOUND: appointment (SIU) mirror ==================== #

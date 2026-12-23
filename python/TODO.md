@@ -131,7 +131,7 @@ to a **complete, fully-documented reference implementation (v1.0)**.
 - [x] `P0` **Tests** — unit per piece + end-to-end with in-process stand-ins (`tests/arex_support.py`), negative cases (bad assertion, replay, wrong audience, other-manifest token, retraction, digest mismatch, private address, redirect, token never logged).
 - [x] `P1` **Docs/demo** — README (config table, quick start), `samples/demo_test_server.py`.
 - [ ] `P0` **Run against the live OHIA test server** (nothing here was verified live): `--live` demo, UC04a and UC07, real DNS/TLS, the server's own callback to the bridge.
-- [ ] `P1` Manifest signature verification once the ARex draft defines a canonical form, key source and trust anchor (today always `SIGNATURE_NOT_VERIFIED`).
+- [ ] `P1` Manifest signature verification. The ARex draft defines the signing form (FHIR Canonical JSON); the signature algorithm and key source are still to be settled (today always `SIGNATURE_NOT_VERIFIED`).
 - [ ] `P1` Close DNS rebinding between the address check and the connection (pin the resolved address).
 - [ ] `P1` Persistent audit store for capability-link retrievals and ARex serving (today: log + in-memory).
 - [ ] `P1` Persist the episode receipt/loss-note state (the correlation store is in-memory).

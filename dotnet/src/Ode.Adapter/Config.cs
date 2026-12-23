@@ -100,8 +100,6 @@ public static class Config
 
     // ODE profile canonical URLs (match the ODE Native contract and the ODE guide).
     private const string OdeSd = "http://hl7.org/fhir/us/ode/StructureDefinition";
-    // Profiles the ODE guide does not define stay off the HL7 address.
-    private const string OhiaSd = "https://oralhealthalliance.net/fhir/StructureDefinition";
     public const string ProfileOdeMedToDental = OdeSd + "/ode-medical-to-dental-referral";
     public const string ProfileOdeDentalToDental = OdeSd + "/ode-dental-to-dental-referral";
     public const string ProfileOdeDentalToMedical = OdeSd + "/ode-dental-to-medical-referral";
@@ -120,8 +118,6 @@ public static class Config
     public const string ProfileOdeMedicationList = OdeSd + "/ode-medication-list";
     public const string MedListLoinc = "10160-0";   // History of Medication use Narrative
     public const string ProfileCowTask = ProfileOdeReferralTask;
-    public const string ProfileDentalProcedure = OhiaSd + "/ode-dental-procedure";
-    public const string ProfilePerioObservation = OhiaSd + "/ode-perio-observation";
 
     // LOINC section codes -> kind (C-CDA <-> US Core).
     public static readonly IReadOnlyDictionary<string, string> SectionLoinc =

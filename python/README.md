@@ -191,7 +191,7 @@ All settings are environment variables with the prefix `ODE_ADAPTER_`.
   untested against the real thing.
 - No real DNS/TLS/network: the public-address rule is tested with a stub resolver;
   DNS rebinding between the check and the connection is **not** closed.
-- The manifest signature is not verified (the draft defines no canonical form).
+- The manifest signature is not verified (the draft defines the signing form, FHIR Canonical JSON; the check is not built).
 - The `arex-manifest` `authorization_details` type is the test server's own choice.
 - PDFs and other non-image types are embedded as `observationMedia` as the spec says;
   C-CDA's observationMedia value set is images, so a strict receiver may not render them.
