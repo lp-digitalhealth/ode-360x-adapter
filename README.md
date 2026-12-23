@@ -30,6 +30,7 @@ container. *(Add the published IG URL here once available.)*
 python python/samples/demo.py
 
 # Everything in containers (FHIR server + adapter + demo UI):
+export ODE_ADAPTER_INBOUND_TOKEN=$(openssl rand -hex 32)
 docker compose -f docker/docker-compose.yml up --build
 ```
 

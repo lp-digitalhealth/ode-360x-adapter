@@ -117,6 +117,7 @@ class Adapter:
 
         result = self.fhir.submit_referral_bundle(bundle)
         receipt = result.pop("_receipt", None) if isinstance(result, dict) else None
+        written = result.pop("_file", None) if isinstance(result, dict) else None
         task_id, sr_id = _ids_from_response(result)
 
         ep = self.store.create(Episode(
@@ -141,7 +142,7 @@ class Adapter:
                 "task_id": task_id,
                 "service_request_id": sr_id, "bundle": bundle, "ode_response": result,
                 "loss_notes": loss_notes, "manifest_ids": list(handler.manifest_ids),
-                "receipt": receipt}
+                "receipt": receipt} | ({"file": written} if written else {})
 
     def _inbound_cancel_request(self, v2: hl7v2.V2Message) -> dict:
         """The sender asks to stop the referral. It is a request: the receiver confirms, or

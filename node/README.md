@@ -44,6 +44,7 @@ Python bridge HTTP API         <- the real implementation
 **Option A — everything in Docker (live FHIR loop):**
 
 ```bash
+export ODE_ADAPTER_INBOUND_TOKEN=$(openssl rand -hex 32)
 docker compose -f docker/docker-compose.yml up --build
 # UI:   http://localhost:4000     bridge: :8000     HAPI FHIR: :8080/fhir
 ```

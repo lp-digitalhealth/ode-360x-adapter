@@ -106,7 +106,8 @@ def send_envelope(envelope: dict, url: str = DEFAULT_ADAPTER_INBOUND_URL) -> Any
     import httpx
     with httpx.Client(timeout=30.0) as client:
         resp = client.post(url, json=envelope,
-                           headers={"Content-Type": "application/json"})
+                           headers={"Content-Type": "application/json",
+                                    "Authorization": f"Bearer {os.getenv('ODE_ADAPTER_INBOUND_TOKEN', '')}"})
         resp.raise_for_status()
         return resp.json() if resp.content else {"status": resp.status_code}
 

@@ -113,6 +113,7 @@ def main() -> None:
     print("  uvicorn ode_adapter.app:app --reload")
     print("  curl -s -X POST localhost:8000/360x/inbound \\")
     print("       -H 'Content-Type: application/json' \\")
+    print("       -H \"Authorization: Bearer $ODE_ADAPTER_INBOUND_TOKEN\" \\")
     print("       -d @samples/inbound_pcc55.json | python -m json.tool")
     print("=" * 70)
 

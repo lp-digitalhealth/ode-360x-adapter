@@ -1,6 +1,7 @@
 """FastAPI app — the two faces of the 360/ODE Adapter.
 
-  POST /360x/inbound     accept an inbound 360X message: an XDM package (ZIP) or a JSON envelope
+  POST /360x/inbound     accept an inbound 360X message: an XDM package (ZIP) or a JSON envelope.
+                         Needs the shared token (ODE_ADAPTER_INBOUND_TOKEN)
   POST /ode/task-event   accept an ODE Native Task change, emit outbound 360X
   GET  /episodes         inspect the correlation store
   GET  /attachments/{token}   capability link: pull an image via ARex and proxy it
@@ -15,6 +16,7 @@ _IHE_TRANSPORT).
 from __future__ import annotations
 
 import base64
+import hmac
 import html
 from typing import Any
 
@@ -101,6 +103,7 @@ def plugins() -> dict:
 async def inbound_360x(request: Request) -> dict:
     """One 360X message: the XDM package itself (application/zip), or its content as a JSON
     envelope (application/json)."""
+    _signed_in(request)           # before the body is read
     body = b""
     async for chunk in request.stream():
         body += chunk
@@ -110,6 +113,15 @@ async def inbound_360x(request: Request) -> dict:
         return _json_safe(await run_in_threadpool(adapter.handle_inbound, body))
     except (KeyError, TypeError, ValueError, NotImplementedError) as exc:
         raise HTTPException(status_code=422, detail=str(exc))
+
+
+def _signed_in(request: Request) -> None:
+    scheme, _, token = request.headers.get("authorization", "").partition(" ")
+    expected = settings.inbound_token
+    if not expected or scheme.lower() != "bearer" or not hmac.compare_digest(
+            token.strip().encode(), expected.encode()):
+        raise HTTPException(status_code=401, headers={"WWW-Authenticate": "Bearer"},
+                            detail="send Authorization: Bearer <the token set in ODE_ADAPTER_INBOUND_TOKEN>")
 
 
 def _json_safe(result: dict) -> dict:

@@ -1,6 +1,7 @@
 # Connectathon-in-a-box: a live FHIR server + the Python bridge + the harness UI.
 #
 # Usage:
+#   export ODE_ADAPTER_INBOUND_TOKEN=$(openssl rand -hex 32)
 #   docker compose -f docker/docker-compose.yml up --build
 #   open http://localhost:4000        # dual-persona harness (dental + medical)
 #   HAPI FHIR:  http://localhost:8080/fhir
@@ -27,6 +28,7 @@ services:
       ODE_ADAPTER_IHE_CODEC: json-envelope
       ODE_ADAPTER_IHE_TRANSPORT: capture
       ODE_ADAPTER_DRY_RUN: "false"
+      ODE_ADAPTER_INBOUND_TOKEN: ${ODE_ADAPTER_INBOUND_TOKEN:?set a token, for example with openssl rand -hex 32}
 
   # Zero-dependency Node harness UI (both personas). Mounts the repo so it can reuse
   # the canonical sample C-CDA under python/samples without a build step.
@@ -41,5 +43,6 @@ services:
     environment:
       ADAPTER_URL: http://adapter-python:8000
       PORT: "4000"
+      ODE_ADAPTER_INBOUND_TOKEN: ${ODE_ADAPTER_INBOUND_TOKEN}
 
   # java and dotnet services to be added as they reach a runnable state (Phase 3).
