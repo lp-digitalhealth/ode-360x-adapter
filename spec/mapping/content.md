@@ -61,11 +61,32 @@ Python: `python/ode_adapter/request_to_fhir.py`. Tested with the reference messa
 |---|---|
 | A problem with an end date, an end date "unknown" (`nullFlavor="UNK"`), or a Problem Status entry | `resolved`, `inactive`, `remission` or `recurrence`; the date if it is known |
 | A drug with an end date in the past, or a status of completed, aborted or suspended | `completed`, `stopped` or `on-hold`; one that is over is not on the medication list |
-| An allergy with an end date | `resolved` |
+| An allergy with an end date, or an Allergy Status entry | `resolved` or `inactive` |
+| A record that is `nullified` | not carried, and reported |
+| A drug whose record is `completed` | with an end date still to come: `active`. Without one: `completed`, not on the medication list. Both ask to check: HL7's guide says that it can mean "the prescription is written" |
+| A drug with another status that the bridge does not know, such as `obsolete` | `unknown`, still on the medication list, and a loss note that asks to check |
+| No status entry, and the concern around the entry is completed, aborted or suspended | `inactive`, and a loss note that asks to check |
 | `negationInd` (`true` or `1`) | a problem: `refuted`, and not a reason for the referral; a drug: not listed; an allergy: "No allergy to ..." |
 | An entry that points to one cell of a table | the whole row goes in the `note` of that resource |
 | The entry says active and its text says "stopped" or "resolved" | active, as coded, and a loss note that asks to check |
 | A line of plain text with "resolved", "denies", "ruled out", "history of" and the like | no resource: only the note, and a loss note |
+
+**Details beside the main fact**, from HL7's *C-CDA on FHIR* guide, 2.0.0:
+
+| In the entry | In FHIR |
+|---|---|
+| Number of the entry | `identifier` |
+| Severity (`SEV`) | `reaction.severity`, one `reaction` for each. The allergy's own severity goes to a reaction that has none. If the two differ, or FHIR has no code, or there is no reaction: `note` |
+| Criticality (82606-5); allergy to a drug or a food | `criticality`; `type` and `category` |
+| Directions for a drug (76662-6); instructions; "as needed"; what it is for (`RSON`) | `dosageInstruction.text`, `.patientInstruction`, `.asNeeded[x]`; `reasonCode` |
+| Dose or period as a range; bedtime, before meals and the like; one single time | `doseRange`, `periodMax`, `timing.repeat.when`, `timing.event` |
+| Part of the body; left or right | `bodySite` for a problem; a side is a `note` |
+| Comment (48767-8), anywhere in the entry | `note` |
+| A priority, health status or age at onset | no resource of its own; reported |
+| A detail that is negated | not carried, and reported as denied |
+| Who recorded it, and when | `recorder` (the last author) and `recordedDate` (the first time) |
+| The same, on a drug | On a prescription (`moodCode="INT"`): `requester` and `authoredOn`. On a list of what the patient takes: `recorder` and a `note`. **Here we differ from the guide on purpose:** who wrote a list need not have prescribed the drug |
+| Anything else inside an entry | in the original only, and named in the loss notes |
 
 **When the bridge refuses (422)**
 

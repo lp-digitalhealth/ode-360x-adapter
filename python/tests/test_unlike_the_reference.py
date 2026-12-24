@@ -47,6 +47,350 @@ def allergy(when: str = "", *, attributes: str = "", text: str = '<list><item ID
                 '</observation></entryRelationship></act></entry>')
 
 
+# --------------------------------------- what HL7's C-CDA on FHIR guide has a place for
+def inner(kind: str, code: str, value: str = "", *, link: str = "SUBJ", text: str = "", more: str = "", attributes: str = "") -> str:
+    return (f'<entryRelationship typeCode="{link}"><{kind} {attributes}><code code="{code}"/>' + (f"<text>{text}</text>" if text else "")
+            + (f'<value xsi:type="CD" {value}/>' if value else "") + more + f"</{kind}></entryRelationship>")
+
+
+def snomed(code: str, name: str = "") -> str:
+    return f'code="{code}" codeSystem="{SNOMED}" displayName="{name}"'
+
+
+def author(npi: str = "", name: str = "", time: str = "20240105", number: str = "") -> str:
+    who = (f'<id root="2.16.840.1.113883.4.6" extension="{npi}"/>' if npi else "") + (f'<id root="2.999.7" extension="{number}"/>' if number else "") + (
+        f"<assignedPerson><name><given>A</given><family>{name}</family></name></assignedPerson>" if name else "")
+    return f'<author><time value="{time}"/><assignedAuthor>{who}</assignedAuthor></author>'
+
+
+def hives(severity: str = "", attributes: str = "") -> str:
+    return inner("observation", "ASSERTION", snomed("247472004", "Hives"), link="MFST", attributes=attributes, more=severity)
+
+
+def person(bundle: dict, reference: dict) -> dict:
+    found = next(e["resource"] for e in bundle["entry"] if e["fullUrl"] == reference["reference"])
+    return found if found["resourceType"] == "Practitioner" else person(bundle, found["practitioner"])
+
+
+@pytest.mark.parametrize("code, expected", [("73425007", "inactive"), ("413322009", "resolved"), ("55561003", "active")])
+def test_the_status_of_an_allergy_is_read(code, expected):
+    b, loss = allergy(more=inner("observation", "33999-4", snomed(code)))
+    assert status(one(b, "AllergyIntolerance")) == expected
+    assert "does not read" not in " ".join(loss)
+
+
+def test_an_allergy_status_that_is_not_known_is_reported():
+    b, loss = allergy(more=inner("observation", "33999-4", snomed("1234", "Dormant")))
+    assert status(one(b, "AllergyIntolerance")) == "active" and "Dormant" in " ".join(loss)
+
+
+@pytest.mark.parametrize("make, kind", [(allergy, "AllergyIntolerance"), (problem, "Condition")])
+def test_a_concern_that_is_closed_is_not_shown_as_active(make, kind, monkeypatch):
+    import test_request_to_fhir as t
+    real = t.transform_request
+    monkeypatch.setattr(t, "transform_request", lambda docs, **k: real(
+        [XdmDocument(d.id, d.mime_type, d.content.replace("<act>", '<act><statusCode code="completed"/>')) for d in docs], **k))
+    b, loss = make()
+    assert status(one(b, kind)) == "inactive" and "Check with the sender" in " ".join(loss)
+
+
+@pytest.mark.parametrize("on_reaction, on_allergy, expected", [("24484000", "", "severe"), ("", "6736007", "moderate"), ("255604002", "24484000", "mild")])
+def test_severity(on_reaction, on_allergy, expected):
+    sev = lambda c: inner("observation", "SEV", snomed(c)) if c else ""
+    b, loss = allergy(more=hives(sev(on_reaction)) + sev(on_allergy))
+    assert one(b, "AllergyIntolerance")["reaction"][0]["severity"] == expected
+    assert "does not read" not in " ".join(loss)
+
+
+def test_a_severity_without_a_fhir_code_or_without_a_reaction_is_kept_in_words():
+    fatal = inner("observation", "SEV", snomed("399166001", "Fatal"))
+    a = one(allergy(more=hives(fatal))[0], "AllergyIntolerance")
+    assert "severity" not in a["reaction"][0] and "Fatal" in json.dumps(a["note"])
+    assert "Severe" in json.dumps(one(allergy(more=inner("observation", "SEV", snomed("24484000", "Severe")))[0], "AllergyIntolerance")["note"])
+
+
+def test_each_reaction_keeps_its_own_severity_and_one_that_did_not_happen_is_left_out():
+    rash = inner("observation", "ASSERTION", snomed("271807003", "Rash"), link="MFST", more=inner("observation", "SEV", snomed("255604002")))
+    b, loss = allergy(more=hives(inner("observation", "SEV", snomed("24484000"))) + rash)
+    assert [(r["manifestation"][0]["text"], r["severity"]) for r in one(b, "AllergyIntolerance")["reaction"]] == [("Hives", "severe"), ("Rash", "mild")]
+    b, loss = allergy(more=hives(attributes='negationInd="true"'))
+    assert "reaction" not in one(b, "AllergyIntolerance") and "Hives" in " ".join(loss)
+
+
+@pytest.mark.parametrize("code, expected", [("CRITH", "high"), ("CRITL", "low"), ("CRITU", "unable-to-assess")])
+def test_criticality_type_and_category(code, expected):
+    a = one(allergy(more=inner("observation", "82606-5", f'code="{code}"'))[0], "AllergyIntolerance")
+    assert (a["criticality"], a["type"], a["category"]) == (expected, "allergy", ["medication"])
+
+
+def test_what_a_drug_is_for_and_how_to_take_it():
+    b, loss = drug(inner("observation", "ASSERTION", snomed("49436004", "Atrial fibrillation"), link="RSON")
+                   + inner("substanceAdministration", "76662-6", text="One tablet with food")
+                   + inner("act", "171044003", text="Stop before surgery", attributes='classCode="ACT"')
+                   + '<precondition><criterion><value xsi:type="CD" ' + snomed("25064002", "Headache") + "/></criterion></precondition>"
+                   + '<doseQuantity value="5" unit="mg"/>')
+    m = one(b, "MedicationRequest")
+    how = m["dosageInstruction"][0]
+    assert m["reasonCode"][0]["text"] == "Atrial fibrillation"
+    assert (how["text"], how["patientInstruction"]) == ("One tablet with food", "Stop before surgery")
+    assert how["asNeededCodeableConcept"]["text"] == "Headache" and how["doseAndRate"][0]["doseQuantity"]["value"] == 5
+    assert "does not read" not in " ".join(loss)
+
+
+def test_who_recorded_an_entry_and_its_number():
+    more = '<id root="2.999.5" extension="77"/>' + author("2199999907", "First", "20230101") + author("2199999915", "Last", "20240105")
+    for b, kind in ((problem(inner=more)[0], "Condition"), (allergy(more=more)[0], "AllergyIntolerance")):
+        r = one(b, kind)
+        assert r["identifier"] == [{"system": "urn:oid:2.999.5", "value": "77"}]
+        assert r["recordedDate"] == "2023-01-01"                       # HL7: the first time, the last author
+        assert person(b, r["recorder"])["name"][0]["family"] == "Last"
+
+
+def test_who_wrote_a_list_is_not_called_the_prescriber():
+    m = one(drug(author("2199999915", "Lister"))[0], "MedicationRequest")
+    assert "requester" not in m and "authoredOn" not in m and "2024-01-05" in json.dumps(m["note"]) and m["recorder"]
+    m = one(drug(author("2199999915", "Prescriber"), attributes='moodCode="INT"')[0], "MedicationRequest")
+    assert m["requester"] and m["authoredOn"] == "2024-01-05" and "recorder" not in m
+
+
+def test_an_author_given_only_by_number_is_found_by_it():
+    b, loss = problem(inner=author(number="9", time="20230101") + inner("act", "1", more=author(name="Elsewhere", number="9")))
+    assert person(b, one(b, "Condition")["recorder"])["name"][0]["family"] == "Elsewhere"
+    b, loss = problem(inner=author(number="9"))
+    assert "recorder" not in one(b, "Condition") and "who recorded this" in " ".join(loss)
+
+
+def test_a_comment_is_kept_and_anything_else_is_named():
+    said = inner("act", "48767-8", text="Ask about the inhaler") + inner("observation", "445518008", snomed("1", "Age at onset"))
+    b, loss = problem(inner=said)
+    assert "Ask about the inhaler" in json.dumps(one(b, "Condition")["note"])
+    assert "Asthma: the entry says more that the bridge does not read" in " ".join(loss)
+    _, loss = drug('<maxDoseQuantity><numerator value="4"/></maxDoseQuantity>')
+    assert "highest dose" in " ".join(loss)
+
+
+# ------------------------------------------------- what an independent review found in that
+def dated(make, day: str, monkeypatch, **k):
+    """The same note, written at this time."""
+    import test_request_to_fhir as t
+    monkeypatch.setattr(t, "CDA", t.CDA.replace("<recordTarget>", f'<effectiveTime value="{day}"/><recordTarget>'))
+    return make(**k)
+
+
+@pytest.mark.parametrize("day", ["20240105", "202401051200", "20240105120000-0500"])
+def test_an_end_date_that_has_not_come_is_not_over_whatever_the_form_of_the_time(day, monkeypatch):
+    for make, kind in ((allergy, "AllergyIntolerance"), (problem, "Condition")):
+        for high, expected in (("20991231", "active"), ("20231231", "resolved")):
+            assert status(one(dated(make, day, monkeypatch, when=f'<high value="{high}"/>')[0], kind)) == expected
+        monkeypatch.undo()
+    b, _ = dated(drug, day, monkeypatch, more='<effectiveTime><high value="20991231"/></effectiveTime>')
+    assert one(b, "MedicationRequest")["status"] == "active"
+
+
+def test_a_completed_prescription_is_not_always_a_finished_drug():
+    def completed(more=""):
+        return note("10160-0", '<list><item ID="m1">Warfarin</item></list>', '<entry><substanceAdministration><text><reference value="#m1"/></text>'
+                    f'<statusCode code="completed"/>{more}<consumable><manufacturedProduct><manufacturedMaterial><code code="11289" '
+                    'codeSystem="2.16.840.1.113883.6.88"/></manufacturedMaterial></manufacturedProduct></consumable></substanceAdministration></entry>')
+    b, loss = completed('<effectiveTime><high value="20991231"/></effectiveTime>')
+    assert one(b, "MedicationRequest")["status"] == "active" and "Check with the sender" in " ".join(loss)
+    b, loss = completed()
+    assert one(b, "MedicationRequest")["status"] == "completed" and "Check with the sender" in " ".join(loss)
+    b, loss = completed('<effectiveTime><high value="20200101"/></effectiveTime>')
+    assert one(b, "MedicationRequest")["status"] == "completed" and "Check with" not in " ".join(loss)
+
+
+@pytest.mark.parametrize("loinc, tag", [("11450-4", "observation"), ("48765-2", "observation"), ("10160-0", "substanceAdministration")])
+def test_a_record_that_was_a_mistake_is_not_carried(loinc, tag):
+    inside = (f'<value xsi:type="CD" {ASTHMA}/>' if tag == "observation" else
+              f"<consumable><manufacturedProduct><manufacturedMaterial><code {ASTHMA}/></manufacturedMaterial></manufacturedProduct></consumable>")
+    b, loss = note(loinc, '<list><item ID="x">Wrong one</item></list>', f'<entry><act><statusCode code="nullified"/><entryRelationship><{tag}>'
+                   f'<text><reference value="#x"/></text>{inside}</{tag}></entryRelationship></act></entry>')
+    assert not every(b, "Condition") + every(b, "AllergyIntolerance") + every(b, "MedicationRequest")
+    assert "Wrong one: the sender marked this record as a mistake" in " ".join(loss)
+
+
+def test_a_severe_allergy_stays_severe_when_the_reaction_says_nothing_or_less():
+    severe = inner("observation", "SEV", snomed("24484000", "Severe"))
+    a = one(allergy(more=hives(inner("observation", "SEV", 'nullFlavor="UNK"')) + severe)[0], "AllergyIntolerance")
+    assert a["reaction"][0]["severity"] == "severe" and "SEV" not in json.dumps(a.get("note", []))
+    a = one(allergy(more=hives(inner("observation", "SEV", snomed("255604002"))) + severe)[0], "AllergyIntolerance")
+    assert a["reaction"][0]["severity"] == "mild" and "Severe" in json.dumps(a["note"])
+
+
+@pytest.mark.parametrize("number", ["9999999999", "2199999907"])
+def test_two_people_with_one_number_stay_two(number, monkeypatch):
+    import test_request_to_fhir as t
+    monkeypatch.setattr(t, "CDA", t.CDA.replace("<component><structuredBody>", author(number, "Writer") + "<component><structuredBody>", 1))
+    b, _ = problem(inner=author(number, "Other"))
+    assert person(b, one(b, "Condition")["recorder"])["name"][0]["family"] == "Other"
+    b, _ = problem(inner=author(number, "Writer"))
+    assert len(every(b, "Practitioner")) == 1
+
+
+@pytest.mark.parametrize("loinc, kind", [("11450-4", "Condition"), ("48765-2", "AllergyIntolerance")])
+def test_a_priority_is_not_a_diagnosis(loinc, kind):
+    b, loss = note(loinc, '<list><item ID="p1">Asthma</item></list>', f'<entry><act><entryRelationship typeCode="SUBJ"><observation>'
+                   f'<text><reference value="#p1"/></text><value xsi:type="CD" {ASTHMA}/></observation></entryRelationship>'
+                   + inner("observation", "225773000", snomed("394849002", "High priority"), link="REFR") + "</act></entry>")
+    assert one(b, kind)["code"]["text"] == "Asthma" and "High priority" in " ".join(loss)
+
+
+def test_dose_and_timing():
+    how = lambda more: one(drug(more)[0], "MedicationRequest")["dosageInstruction"][0]
+    assert how('<doseQuantity><low value="1"/><high value="2"/></doseQuantity>')["doseAndRate"] == [{"doseRange": {"low": {"value": 1}, "high": {"value": 2}}}]
+    r = how('<effectiveTime><period><low value="4" unit="h"/><high value="6" unit="h"/></period></effectiveTime>')["timing"]["repeat"]
+    assert (r["period"], r["periodMax"], r["periodUnit"]) == (4, 6, "h")
+    assert how('<effectiveTime><event code="HS"/></effectiveTime>')["timing"]["repeat"]["when"] == ["HS"]
+    assert how('<effectiveTime value="20240105"/>')["timing"]["event"] == ["2024-01-05"]
+
+
+def test_directions_reasons_and_denied_statements():
+    sig = lambda t, a="": inner("substanceAdministration", "76662-6", text=t, attributes=a)
+    m = one(drug(sig("5 mg Monday") + sig("2.5 mg other days"))[0], "MedicationRequest")
+    assert m["dosageInstruction"][0]["text"] == "5 mg Monday\n2.5 mg other days"
+    need = lambda name: f'<precondition><criterion><code code="ASSERTION" displayName="Assertion"/><value xsi:type="CD" {name}/></criterion></precondition>'
+    how = one(drug(need(snomed("1", "Headache")) + need(snomed("2", "Fever")))[0], "MedicationRequest")["dosageInstruction"][0]
+    assert how["asNeededCodeableConcept"] == {"text": "Headache; Fever"}
+    assert one(drug(need('nullFlavor="UNK"'))[0], "MedicationRequest")["dosageInstruction"][0] == {"asNeededBoolean": True}
+    b, loss = drug(sig("Take with food", 'negationInd="true"'))
+    assert "dosageInstruction" not in one(b, "MedicationRequest") and "denied: " in " ".join(loss)
+    b, loss = allergy(more=inner("observation", "33999-4", snomed("73425007", "Inactive"), attributes='negationInd="true"')
+                      + hives(attributes='negationInd="true"'))
+    assert status(one(b, "AllergyIntolerance")) == "active" and "denied: Hives" in " ".join(loss)
+
+
+# ------------------------------------------------- the second look
+@pytest.mark.parametrize("loinc, kind", [("11450-4", "Condition"), ("48765-2", "AllergyIntolerance")])
+@pytest.mark.parametrize("attributes, when", [('negationInd="true"', ""), ("", '<high value="20100101"/>')])
+def test_an_unusual_link_does_not_bring_a_fact_back(loinc, kind, attributes, when):
+    b, _ = note(loinc, '<list><item ID="p1">Penicillin</item></list>', f'<entry><act><entryRelationship typeCode="REFR"><observation {attributes}>'
+                f'<text><reference value="#p1"/></text><effectiveTime>{when}</effectiveTime><value xsi:type="CD" {ASTHMA}/></observation></entryRelationship></act></entry>')
+    r = one(b, kind)
+    if when:
+        assert status(r) == "resolved"
+    else:
+        assert "refuted" in json.dumps(r) or r["code"] == {"text": "No allergy to Penicillin"}
+
+
+def test_a_section_with_only_remarks_makes_no_diagnosis_of_its_text():
+    b, loss = note("11450-4", '<list><item ID="p1">High priority</item></list>',
+                   "<entry><act>" + inner("observation", "225773000", snomed("394849002", "High priority")) + "</act></entry>")
+    assert not every(b, "Condition") and "High priority" in words(b)
+
+
+@pytest.mark.parametrize("main, other, people", [
+    ("<given>Ann</given><family>Smith</family>", "<given>Ann</given><given>Q</given><family>Smith</family>", 1),
+    ("Dr. Ann Smith", "<given>Ann</given><family>Smith</family>", 1), ("Dr. Jane Roe", "Dr. Bob Wrong", 2),
+    ("<given>Ann</given><family>Smith</family>", "<given>Bob</given><family>Smith</family>", 2)])
+@pytest.mark.parametrize("number", ["2199999907", ""])
+def test_who_is_who(main, other, people, number, monkeypatch):
+    import test_request_to_fhir as t
+    who = lambda name, own: (f'<author><time value="20240105"/><assignedAuthor><id root="2.999.7" extension="{own}"/>'
+                             + (f'<id root="2.16.840.1.113883.4.6" extension="{number}"/>' if number else "") + f"<assignedPerson><name>{name}</name></assignedPerson></assignedAuthor></author>")
+    monkeypatch.setattr(t, "CDA", t.CDA.replace("<component><structuredBody>", who(main, 1) + "<component><structuredBody>", 1))
+    b, loss = problem(inner=who(other, 2))
+    found = json.dumps(person(b, one(b, "Condition")["recorder"])["name"])
+    if people == 2:
+        assert ("Bob" in found) and "Jane" not in found
+    elif number:
+        assert len(every(b, "Practitioner")) == 1 and "two people" not in " ".join(loss)
+
+
+@pytest.mark.parametrize("state, expected, asks", [("held", "on-hold", False), ("obsolete", "unknown", True), ("active", "active", False), ("aborted", "stopped", False)])
+def test_every_status_of_a_drug(state, expected, asks):
+    b, loss = note("10160-0", '<list><item ID="m1">Warfarin</item></list>', '<entry><substanceAdministration><text><reference value="#m1"/></text>'
+                   f'<statusCode code="{state}"/><consumable><manufacturedProduct><manufacturedMaterial><code code="11289" codeSystem="2.16.840.1.113883.6.88"/>'
+                   '</manufacturedMaterial></manufacturedProduct></consumable></substanceAdministration></entry>')
+    assert one(b, "MedicationRequest")["status"] == expected and ("Check with the sender" in " ".join(loss)) == asks
+
+
+@pytest.mark.parametrize("code", ['nullFlavor="UNK"', 'code="11289" codeSystem="2.16.840.1.113883.6.88"'])
+def test_a_product_name_comes_before_the_directions(code):
+    b, _ = drug(text='<list><item ID="m1">Take 1 tablet daily</item></list>', product=f"<code {code}/><name>Warfarin 5 mg</name>")
+    assert one(b, "MedicationRequest")["medicationCodeableConcept"]["text"] == "Warfarin 5 mg" and "Take 1 tablet daily" in words(b)
+    b, _ = drug(text='<list><item ID="m1">Take 1 tablet daily</item></list>', product='<code code="11289" codeSystem="2.16.840.1.113883.6.88" displayName="Warfarin">'
+                '<translation code="855332" codeSystem="2.16.840.1.113883.6.88" displayName="warfarin sodium 5 MG Oral Tablet"/></code>')
+    assert "5 MG Oral Tablet" in words(b)
+
+
+def test_small_doses_timing_in_parts_and_reasons_in_words():
+    how = lambda more: one(drug(more)[0], "MedicationRequest")["dosageInstruction"][0]
+    assert how('<doseQuantity><low value=".5" unit="mg"/><high value="1" unit="mg"/></doseQuantity>')["doseAndRate"][0]["doseRange"]["low"]["value"] == 0.5
+    _, loss = drug('<doseQuantity><low value="half"/><high value="1"/></doseQuantity>')
+    assert '"half" is not a number' in " ".join(loss)
+    r = how('<effectiveTime><comp><low value="20240101"/></comp><comp><period value="8" unit="h"/></comp></effectiveTime>')["timing"]["repeat"]
+    assert r["period"] == 8 and r["boundsPeriod"] == {"start": "2024-01-01"}
+    assert how('<precondition><criterion><value xsi:type="ST">chest pain</value></criterion></precondition>')["asNeededCodeableConcept"] == {"text": "chest pain"}
+
+
+@pytest.mark.parametrize("second, expected, period", [
+    ('<low value="20240111"/><high value="20240220"/>', "active", {"start": "2024-01-01", "end": "2024-02-20"}),
+    ('<low value="20240111"/>', "active", {"start": "2024-01-01"}),
+    ('<low value="20240111"/><high value="20240112"/>', "completed", {"start": "2024-01-01", "end": "2024-01-12"})])
+@pytest.mark.parametrize("wrap", ["<effectiveTime><comp>{}</comp><comp>{}</comp></effectiveTime>", "<effectiveTime>{}</effectiveTime><effectiveTime>{}</effectiveTime>"])
+def test_a_drug_given_in_steps_ends_with_its_last_step(second, expected, period, wrap, monkeypatch):
+    b, loss = dated(drug, "20240115", monkeypatch, more=wrap.format('<low value="20240101"/><high value="20240110"/>', second))
+    m = one(b, "MedicationRequest")
+    assert (m["status"], m["dosageInstruction"][0]["timing"]["repeat"]["boundsPeriod"]) == (expected, period)
+    assert "several stretches of time" in " ".join(loss)
+    assert len(one(b, "List")["entry"]) == 1 if expected == "active" else not every(b, "List")
+
+
+def test_what_is_said_about_a_denied_reaction_is_not_said_about_the_allergy():
+    denied = ('<entryRelationship typeCode="MFST"><observation negationInd="true"><value xsi:type="CD" ' + snomed("271807003", "Rash") + ">"
+              f'<qualifier><name {snomed("1", "Severity")}/><value {snomed("2", "Wsevere")}/></qualifier></value>'
+              + inner("act", "48767-8", text="Wanaphylaxis") + "</observation></entryRelationship>")
+    b, loss = allergy(more=denied)
+    assert "Wsevere" not in words({"entry": every(b, "AllergyIntolerance")}) and "Wanaphylaxis" not in words({"entry": every(b, "AllergyIntolerance")})
+    said = " ".join(loss)
+    assert "denied: Rash" in said and "Wsevere" in said and "Wanaphylaxis" in said
+
+
+def test_two_severities_without_a_code_are_both_kept():
+    sev = lambda c, n: inner("observation", "SEV", snomed(c, n))
+    a = one(allergy(more=hives(sev("399166001", "Fatal")) + sev("24484000", "Severe"))[0], "AllergyIntolerance")
+    assert "Fatal" in json.dumps(a["note"]) and "Severe" in json.dumps(a["note"])
+
+
+def test_the_side_of_the_body():
+    b, _ = problem(inner=f'<targetSiteCode {snomed("368208006", "Left arm")}><qualifier><name {snomed("272741003", "Laterality")}/>'
+                         f'<value {snomed("7771000", "Left")}/></qualifier></targetSiteCode>')
+    c = one(b, "Condition")
+    assert c["bodySite"][0]["text"] == "Left arm" and "Laterality: Left" in json.dumps(c["note"])
+
+
+def test_the_name_of_a_drug_is_not_its_directions():
+    b, _ = drug(text='<list><item ID="m1">Take 1 tablet daily</item></list>', product='<code code="11289" codeSystem="2.16.840.1.113883.6.88" '
+                'displayName="Warfarin"/><name>Jantoven 5 mg</name>')
+    m = one(b, "MedicationRequest")
+    assert m["medicationCodeableConcept"]["text"] == "Warfarin"
+    assert "Take 1 tablet daily" in json.dumps(m["note"]) and "Jantoven 5 mg" in json.dumps(m["note"])
+
+
+def test_nothing_in_an_entry_disappears_without_a_word():
+    """Everything a person could read in a crowded entry is in the resources or in the loss notes."""
+    odd = lambda w, link="COMP", more="", a="": inner("observation", "x", snomed("1", w), link=link, more=more, attributes=a)
+    comment = lambda w: inner("act", "48767-8", text=w)
+    b1, l1 = allergy(more=hives(comment("Wneeded epinephrine") + odd("Wtreatment")) + odd("Wother", more=odd("Wdeeper")) + odd("Wdenied", a='negationInd="true"')
+                     + inner("observation", "ASSERTION", 'nullFlavor="UNK"', link="MFST", more=inner("observation", "SEV", snomed("24484000", "Wsevere"))))
+    b2, l2 = problem(inner=comment("Wcomment") + odd("Wassessment", "SPRT") + inner("observation", "445518008", more='<value xsi:type="PQ" value="6" unit="Wmo"/>'))
+    b3, l3 = drug('<repeatNumber value="7"/><administrationUnitCode ' + snomed("1", "Wtablet") + '/><maxDoseQuantity><numerator value="4"/></maxDoseQuantity>'
+                  '<approachSiteCode ' + snomed("1", "Wthigh") + '/><participant typeCode="CSM"><participantRole classCode="MANU"><playingEntity><code '
+                  + snomed("1", "Wsaline") + '/></playingEntity></participantRole></participant><effectiveTime><event code="ICM"/></effectiveTime>'
+                  '<effectiveTime><period value="8" unit="h"/></effectiveTime><effectiveTime><period value="3" unit="d"/></effectiveTime>'
+                  + odd("Wreason", "RSON", more=comment("Wwhy")) + inner("supply", "x", more='<repeatNumber value="2"/><quantity value="30"/>', link="REFR")
+                  + inner("substanceAdministration", "x", text="Wtaper", link="COMP"))
+    b4, l4 = drug(odd("Wfor", "RSON") + comment("Wbled badly"), attributes='negationInd="true"')
+    for bundle, loss, said in (
+            (b1, l1, ["Wneeded epinephrine", "Wtreatment", "Wother", "Wdeeper", "denied: x: Wdenied", "Wsevere"]),
+            (b2, l2, ["Wcomment", "Wassessment", "6 Wmo"]),
+            (b3, l3, ["number of times: 7", "Wtablet", "highest dose", "Wthigh", "Wsaline", "ICM", "3 d", "Wreason", "Wwhy", "quantity 30", "times 2", "Wtaper"]),
+            (b4, l4, ["Wfor", "Wbled badly"])):
+        everything = words(bundle) + " ".join(loss)
+        assert [w for w in said if w not in everything] == []
+
+
 # ------------------------------------------------------------- over, or never there
 @pytest.mark.parametrize("high, expected, end", [
     ('<high value="20200110"/>', "resolved", "2020-01-10"),
