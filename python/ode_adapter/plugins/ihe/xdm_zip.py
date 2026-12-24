@@ -19,6 +19,7 @@ import re
 import uuid
 import xml.etree.ElementTree as ET
 import zipfile
+import zlib
 from datetime import datetime, timezone
 from xml.sax.saxutils import escape
 
@@ -54,7 +55,7 @@ class XdmZipCodec(IheCodec):
                 if len(infos) > MAX_FILES or sum(i.file_size for i in infos) > limit:
                     raise ValueError("the package is too large")
                 files = {i.filename: z.read(i) for i in infos}
-        except (zipfile.BadZipFile, NotImplementedError, RuntimeError, EOFError) as exc:
+        except (zipfile.BadZipFile, NotImplementedError, RuntimeError, EOFError, zlib.error) as exc:
             raise ValueError(f"the package cannot be opened: {exc}") from exc
         indexes = [n for n in files if re.fullmatch(r"IHE_XDM/[^/]+/METADATA\.XML", n, re.I)]
         if len(indexes) != 1:

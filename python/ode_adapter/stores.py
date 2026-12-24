@@ -40,6 +40,9 @@ class Episode:
     # The ODE Native server's delivery receipt (ohia-test-server): id + last state read.
     receipt_id: str | None = None
     receipt: dict | None = None
+    # The request as received, to know it when it comes again, and the file written for it.
+    received: str | None = field(default=None, repr=False)
+    file: str | None = None
     # What every later 360X message repeats: ids, patient, the two practices.
     context: ReferralContext | None = None
     # The receiver has accepted. A decline is part of PCC-55 before this, PCC-56 after.
@@ -90,7 +93,7 @@ class CorrelationStore:
         return found[0] if found else None
 
     def all(self) -> list[dict]:
-        return [asdict(e) for e in self._episodes.values()]
+        return [{k: v for k, v in asdict(e).items() if k != "received"} for e in self._episodes.values()]
 
 
 class Directory:

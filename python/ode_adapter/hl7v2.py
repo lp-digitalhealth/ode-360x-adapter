@@ -71,6 +71,14 @@ def _component(value: str, n: int) -> str:
     return unescape(parts[n - 1]) if n <= len(parts) else ""
 
 
+def is_npi(value: str) -> bool:
+    """Ten digits, the last one a check digit (Luhn, with 80840 in front)."""
+    if not re.fullmatch(r"\d{10}", value or ""):
+        return False
+    digits = [int(d) for d in reversed("80840" + value)]
+    return sum(d if n % 2 == 0 else sum(divmod(2 * d, 10)) for n, d in enumerate(digits)) % 10 == 0
+
+
 def to_utc(value: str) -> str:
     """An ISO-8601 or HL7 v2 time as the UTC time 360X sends (`20270204150000+0000`).
     A time without a zone is refused: guessing one would move the appointment."""
@@ -121,16 +129,24 @@ class Provider:
     family: str = ""
     given: str = ""
     prefix: str = ""
+    other_id: str = ""                   # a number that the sender does not call an NPI
+    raw: str = ""                        # as sent, for the messages that repeat it
 
     @classmethod
     def read(cls, xcn: str) -> "Provider | None":
-        p = cls(*(_component(xcn, n) for n in (1, 2, 3, 6)))
-        return p if p.npi or p.family else None
+        p = cls(*(_component(xcn, n) for n in (1, 2, 3, 6)), raw=xcn)
+        authority, kind = _component(xcn, 9), _component(xcn, 13)
+        named = NPI_OID in authority or kind == "NPI"
+        if p.npi and not (named or not authority and not kind and is_npi(p.npi)):
+            p.npi, p.other_id = "", p.npi
+        return p if p.npi or p.other_id or p.family else None
 
     def display(self) -> str:
         return f"{self.given} {self.family}".strip()
 
     def xcn(self) -> str:
+        if self.other_id and self.raw:
+            return self.raw
         who = f"{escape(self.npi)}^{escape(self.family)}^{escape(self.given)}^^^{escape(self.prefix)}"
         return f"{who}^^^&{NPI_OID}&ISO^L^^^NPI" if self.npi else who.rstrip("^")
 

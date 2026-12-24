@@ -82,6 +82,18 @@ class ReferralInitiation(BaseModel):
     recipient: str | None = None
 
 
+@app.middleware("http")
+async def _patient_data_needs_the_token(request: Request, call_next):
+    """When a token is set, everything that shows or changes a referral needs it, not only the
+    inbound address (which needs one always). Open: /healthz, and the links with their own signature."""
+    if settings.inbound_token and request.url.path.startswith(("/ode/", "/episodes")):
+        try:
+            _signed_in(request)
+        except HTTPException as exc:
+            return JSONResponse({"detail": exc.detail}, exc.status_code, headers=exc.headers)
+    return await call_next(request)
+
+
 @app.get("/healthz")
 def healthz() -> dict:
     return {"status": "ok"}
@@ -111,6 +123,8 @@ async def inbound_360x(request: Request) -> dict:
             raise HTTPException(status_code=413, detail="the message is too large")
     try:
         return _json_safe(await run_in_threadpool(adapter.handle_inbound, body))
+    except RecursionError:
+        raise HTTPException(status_code=422, detail="the message is nested too deeply")
     except (KeyError, TypeError, ValueError, NotImplementedError) as exc:
         raise HTTPException(status_code=422, detail=str(exc))
 

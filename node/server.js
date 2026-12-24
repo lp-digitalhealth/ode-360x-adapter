@@ -95,7 +95,7 @@ function adapterRequest(method, pathname, bodyObj) {
       hostname: url.hostname,
       port: url.port || (url.protocol === "https:" ? 443 : 80),
       path: url.pathname + url.search,
-      headers: url.pathname === "/360x/inbound" ? { Authorization: `Bearer ${INBOUND_TOKEN}` } : {},
+      headers: INBOUND_TOKEN ? { Authorization: `Bearer ${INBOUND_TOKEN}` } : {},
     };
     if (data) {
       opts.headers["Content-Type"] = "application/json";

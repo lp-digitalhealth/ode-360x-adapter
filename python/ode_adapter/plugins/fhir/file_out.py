@@ -35,7 +35,7 @@ class FileBackend(GenericR4Backend):
         if request:
             # A referral id is unique only within the practice that gave it.
             if path.exists() and _authority(_first(json.loads(path.read_text("utf-8")), "ServiceRequest")) != _authority(request):
-                path = self.folder / f"{name}.{_safe(_authority(request) or 'other')}.json"
+                path = self.folder / f"{name}@{_safe(_authority(request) or 'other')}.json"     # "@": in no id's name
         else:
             n = 1
             while (path := self.folder / f"{name}.update-{n}.json").exists():
