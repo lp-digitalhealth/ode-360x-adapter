@@ -324,6 +324,19 @@ def test_small_doses_timing_in_parts_and_reasons_in_words():
     assert how('<precondition><criterion><value xsi:type="ST">chest pain</value></criterion></precondition>')["asNeededCodeableConcept"] == {"text": "chest pain"}
 
 
+@pytest.mark.parametrize("second, expected, period", [
+    ('<low value="20240111"/><high value="20240220"/>', "active", {"start": "2024-01-01", "end": "2024-02-20"}),
+    ('<low value="20240111"/>', "active", {"start": "2024-01-01"}),
+    ('<low value="20240111"/><high value="20240112"/>', "completed", {"start": "2024-01-01", "end": "2024-01-12"})])
+@pytest.mark.parametrize("wrap", ["<effectiveTime><comp>{}</comp><comp>{}</comp></effectiveTime>", "<effectiveTime>{}</effectiveTime><effectiveTime>{}</effectiveTime>"])
+def test_a_drug_given_in_steps_ends_with_its_last_step(second, expected, period, wrap, monkeypatch):
+    b, loss = dated(drug, "20240115", monkeypatch, more=wrap.format('<low value="20240101"/><high value="20240110"/>', second))
+    m = one(b, "MedicationRequest")
+    assert (m["status"], m["dosageInstruction"][0]["timing"]["repeat"]["boundsPeriod"]) == (expected, period)
+    assert "several stretches of time" in " ".join(loss)
+    assert len(one(b, "List")["entry"]) == 1 if expected == "active" else not every(b, "List")
+
+
 def test_what_is_said_about_a_denied_reaction_is_not_said_about_the_allergy():
     denied = ('<entryRelationship typeCode="MFST"><observation negationInd="true"><value xsi:type="CD" ' + snomed("271807003", "Rash") + ">"
               f'<qualifier><name {snomed("1", "Severity")}/><value {snomed("2", "Wsevere")}/></qualifier></value>'

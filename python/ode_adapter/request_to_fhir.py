@@ -347,6 +347,7 @@ class _Request:
             if any(key not in words.used and key not in words.headers for key, _ in words.lines):
                 self._note(title, words.text)
         elif what != "medications" and self.only_about:
+            self.loss.append(f"Section '{title}' has no entry that is a problem or an allergy itself: its text is carried as a note only. Read it.")
             self._note(title, words.text)
         else:
             # "None" or "denies ..." is not a problem or a medication. An allergy record can say it.
@@ -608,7 +609,7 @@ class _Request:
         if res["status"] == "unknown":
             self.loss.append(f"{code['text']}: the sender's record is marked \"{state.get('code')}\". Check with the sender whether the patient takes it.")
         if sa is not None:
-            over, until = self._over(next((h for h in (x.find("v3:high[@value]", NS) for x in _times(sa)) if h is not None), None))
+            over, until = self._over(_last_end(_times(sa)))
             if over and res["status"] in ("active", "unknown"):
                 res["status"] = "completed"
             elif res["status"] == "completed" and not over:
@@ -677,7 +678,11 @@ class _Request:
         how: dict = {}
         repeat: dict = {}
         times = _times(sa)
-        period = {k: next((d for d in (_date(x.find(f"v3:{t}", NS)) for x in times) if d), None) for k, t in (("start", "low"), ("end", "high"))}
+        starts = sorted(d for d in (_date(x.find("v3:low", NS)) for x in times) if d)
+        period = {"start": starts[0] if starts else None, "end": _date(_last_end(times))}
+        steps = [f"{_date(x.find('v3:low', NS)) or '?'} to {_date(x.find('v3:high', NS)) or '?'}" for x in _stretches(times)]
+        if len(steps) > 1:
+            self.loss.append(f"{name}: the sender gives several stretches of time ({'; '.join(steps)}). Carried as one, from the first to the last.")
         if any(period.values()):
             repeat["boundsPeriod"] = {k: v for k, v in period.items() if v}
         for when in times:
@@ -1139,6 +1144,16 @@ def _comments(entry, concern, words: _Narrative) -> list[str]:
 def _times(sa) -> list:
     """Every time of a drug: also those that one <effectiveTime> puts together from parts."""
     return [x for t in sa.findall("v3:effectiveTime", NS) for x in (t, *t.iter(_q("comp")))]
+
+
+def _stretches(times: list) -> list:
+    return [x for x in times if x.find("v3:low", NS) is not None or x.find("v3:high", NS) is not None]
+
+
+def _last_end(times: list):
+    """The end of a drug given in steps is the end of the last one. A step without an end has none."""
+    ends = [x.find("v3:high", NS) for x in _stretches(times)]
+    return max(ends, key=_date) if ends and all(_date(e) for e in ends) else None
 
 
 def _amount(el) -> dict:
