@@ -33,7 +33,7 @@ to a **complete, fully-documented reference implementation (v1.0)**.
 ## 2. Transport (Layer 1) — make it real
 *(modules: `xdm.py`, `hl7v2.py`, new `transport/`)*
 
-- [ ] `P0` **XDM ZIP pack/unpack** — parse a real IHE XDM package (`METADATA.XML`, `INDEX.HTM`, `IHE_XDM/`, submission set + `DocumentEntry`s) into `InboundEnvelope`; build the ZIP for outbound. (Today the envelope is pre-unpacked JSON.)
+- [x] `P0` **XDM ZIP pack/unpack** — done (#16), `plugins/ihe/xdm_zip.py`. Was: parse a real IHE XDM package (`METADATA.XML`, `INDEX.HTM`, `IHE_XDM/`, submission set + `DocumentEntry`s) into `InboundEnvelope`; build the ZIP for outbound. (Today the envelope is pre-unpacked JSON.)
 - [x] `P0` **Pluggable transport interface** — `IheCodec` + `IheOutboundTransport` ports + registry exist; `json-envelope`/`capture` implemented. XDM/Direct providers remain (below).
 - [ ] `P1` **Direct/SMTP/MIME** receiver + sender (HISP integration), with **MDN** (Message Disposition Notification) processed/dispatched.
 - [x] `P1` **Full HL7 v2 messages** — done (#13); see `spec/mapping/transactions.md`.
@@ -45,7 +45,7 @@ to a **complete, fully-documented reference implementation (v1.0)**.
 
 - [ ] `P0` **Full C-CDA on FHIR inbound mapping** — all relevant sections with multiple entries (Problems, Medications, Allergies, Results, Procedures, Encounters, Vitals, Immunizations, Plan), templateId-aware, beyond one-resource-per-section.
 - [ ] `P0` **Structured outbound** — build a proper C-CDA Consultation Note with **structured entries** where the data exists, not just narrative; keep the narrative+loss path only for dental-origin data.
-- [ ] `P0` **FHIR profile validation** — validate every generated resource against **US Core 6.1 + ODE profiles** (HL7 validator / HAPI) in tests and optionally at runtime.
+- [ ] `P0` **FHIR profile validation** — done for referral requests (#16, build job `fhir-output`); not yet for results. Validate every generated resource against **US Core 6.1 + ODE profiles** (HL7 validator / HAPI) in tests and optionally at runtime.
 - [ ] `P0` **C-CDA validation** — schema + Schematron validation of generated documents.
 - [ ] `P0` **Loss-profile catalog** — implement the full dental element list (CDT, tooth Universal/FDI, perio, SNODENT, imaging) with explicit handling + emitted loss notes; make it a documented, testable contract.
 - [ ] `P1` **Da Vinci CDex framing** — model the structured provider-to-provider return via CDex where applicable (CDex is a core component per the IG).

@@ -23,12 +23,13 @@ SYS_NPI = "http://hl7.org/fhir/sid/us-npi"
 SYS_ICD10 = "http://hl7.org/fhir/sid/icd-10-cm"     # diagnoses (diagnose + bill)
 SYS_RXNORM = "http://www.nlm.nih.gov/research/umls/rxnorm"  # medications
 SYS_CPT = "http://www.ama-assn.org/go/cpt"          # medical procedures/services
-SYS_HCPCS = "urn:oid:2.16.840.1.113883.6.285"       # HCPCS Level II services
+SYS_HCPCS = "http://www.cms.gov/Medicare/Coding/HCPCSReleaseCodeSets"   # as the guide has it
 SYS_NUCC = "http://nucc.org/provider-taxonomy"      # provider specialty/taxonomy
 SYS_HL7_ACT_CODE = "http://terminology.hl7.org/CodeSystem/v3-ActCode"
 
 # OID -> FHIR system for inbound C-CDA coded elements.
 OID_TO_SYSTEM = {
+    "2.16.840.1.113883.4.6": SYS_NPI,
     "2.16.840.1.113883.6.96": SYS_SNOMED,
     "2.16.840.1.113883.6.1": SYS_LOINC,
     "2.16.840.1.113883.6.88": SYS_RXNORM,           # RxNorm (medications)
@@ -57,6 +58,7 @@ COW_BUSINESS_STATUS = {
     "referral-sent":      "Referral sent",
     "accepted":           "Accepted by fulfiller",
     "declined":           "Declined by fulfiller",
+    "pa-approved":        "Prior authorization approved",
     "appointment-booked": "Appointment booked",
     "appointment-noshow": "Appointment no-show",
     "interim-results":    "Interim results available",
@@ -108,6 +110,7 @@ DEFAULT_DIRECTION = "medical-to-dental"
 PROFILE_ODE_REFERRAL_TASK = f"{_ODE_SD}/ode-referral-task"
 PROFILE_ODE_CANCELLATION_TASK = f"{_ODE_SD}/ode-referral-cancellation-task"
 PROFILE_ODE_MEDICATION_LIST = f"{_ODE_SD}/ode-medication-list"
+PROFILE_ODE_DOCUMENT = f"{_ODE_SD}/ode-referral-documentreference"
 MED_LIST_LOINC = "10160-0"   # History of Medication use Narrative (List.code)
 
 PROFILE_COW_TASK = PROFILE_ODE_REFERRAL_TASK
@@ -163,6 +166,12 @@ class Settings:
         "ODE_ADAPTER_ORGANIZATION_NAME", "Example Dental Practice"))
     organization_oid: str = field(default_factory=lambda: os.getenv(
         "ODE_ADAPTER_ORGANIZATION_OID", "2.999.1"))
+
+    # --- `file` backend: where it writes one Bundle for each referral ---
+    output_dir: str = field(default_factory=lambda: os.getenv("ODE_ADAPTER_OUTPUT_DIR", "./ode-out"))
+    # The largest inbound message or package taken, zipped and unzipped.
+    inbound_max_bytes: int = field(default_factory=lambda: int(
+        os.getenv("ODE_ADAPTER_INBOUND_MAX_BYTES", str(25 * 1024 * 1024))))
 
     # --- `ohia-test-server` backend (spec/contract/ohia-test-server.md) ---
     # Shared access token, sent as `Authorization: Bearer <token>`. NEVER logged or

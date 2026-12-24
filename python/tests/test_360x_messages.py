@@ -1,24 +1,11 @@
-"""The bridge against the reference 360X messages of ohia-test-data (kidney referral).
-
-The messages are read as they are, and never changed to make a test pass. They are found in
-$ODE_TEST_DATA_DIR, or in a checkout of ohia-test-data beside this repository. CI pins the
-commit it reads (.github/workflows/ci.yml).
-"""
+"""The bridge against the reference 360X messages of ohia-test-data (see kidney.py)."""
 from __future__ import annotations
-
-import os
-from pathlib import Path
 
 import pytest
 
-import ode_adapter.plugins  # noqa: F401
-from ode_adapter import config, cow, hl7v2, registry
-from ode_adapter.engine import Adapter
+from kidney import MESSAGES, REFERRAL, adapter, envelope, need_messages, raw
+from ode_adapter import config, cow, hl7v2
 
-DATA = Path(os.environ.get("ODE_TEST_DATA_DIR")
-            or Path(__file__).resolve().parents[3] / "ohia-test-data")
-MESSAGES = DATA / "2026-CMS-Connectathon" / "360x" / "uc08-kidney"
-REFERRAL = "REF-2027-008"
 APPOINTMENT = ("NS-APT-20270204-01", "2.999.360.8.2.2")
 
 # folder -> what the message says, and its transaction when the referral was not (or was)
@@ -45,31 +32,7 @@ EVENTS = {
 
 @pytest.fixture(scope="module", autouse=True)
 def _messages_are_there():
-    if not MESSAGES.is_dir():
-        where = f"no reference messages at {MESSAGES}; set ODE_TEST_DATA_DIR"
-        pytest.fail(where) if os.environ.get("CI") else pytest.skip(where)
-
-
-def raw(folder: str) -> str:
-    return (MESSAGES / folder / "message.hl7").read_bytes().decode("utf-8")
-
-
-def envelope(folder: str) -> dict:
-    """The message with its document, and no transaction label: the message must do."""
-    doc = MESSAGES / folder / "document.xml"
-    return {"direct_message_id": "<m@x>", "submission_set_id": "s", "hl7v2": raw(folder),
-            "sender_direct_address": "kidney@x", "recipient_direct_address": "dental@y",
-            "documents": [{"id": "d", "mime_type": "text/xml",
-                           "content": doc.read_text(encoding="utf-8")}] if doc.exists() else []}
-
-
-def adapter(*folders: str) -> Adapter:
-    a = Adapter(fhir=registry.create("fhir", "generic-r4", dry_run=True),
-                codec=registry.create("codec", "json-envelope"),
-                outbound=registry.create("transport", "capture"))
-    for folder in folders:
-        a.handle_inbound(envelope(folder))
-    return a
+    need_messages()
 
 
 def task(status: str, **more) -> dict:

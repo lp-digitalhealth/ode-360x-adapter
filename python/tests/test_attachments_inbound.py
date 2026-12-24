@@ -8,12 +8,14 @@ import xml.etree.ElementTree as ET
 import pytest
 
 import arex_support as S
-from ode_adapter import arex_common as ac, ccda_to_fhir, registry
+from ode_adapter import arex_common as ac, ccda_to_fhir, config, registry
 from tools.stub_360x_sender import example_request  # noqa: E402
 import ode_adapter.plugins  # noqa: F401
 from ode_adapter.arex_server import ArexPublisher, ClientRegistry
 from ode_adapter.config import Settings
 from ode_adapter.engine import Adapter
+from ode_adapter.request_to_fhir import transform_request
+from ode_adapter.xdm import XdmDocument
 
 BASE = "https://bridge.example.org"
 ORG_UC04A = "Organization/org-barton-springs-dental"
@@ -46,7 +48,13 @@ def arex_adapter(tmp_path, **cfg_kw):
 
 
 def by_type(bundle, t):
-    return [e["resource"] for e in bundle["entry"] if e["resource"]["resourceType"] == t]
+    """Without the original note, which is attached to every referral (test_request_to_fhir.py)."""
+    return [e["resource"] for e in bundle["entry"] if e["resource"]["resourceType"] == t
+            and config.PROFILE_ODE_DOCUMENT not in e["resource"].get("meta", {}).get("profile", [])]
+
+
+def _convert(cda, **kw):
+    return transform_request([XdmDocument("note", "text/xml", cda)], **kw)
 
 
 def manifests(bundle):
@@ -69,8 +77,9 @@ def test_extraction_type_size_sha_caption():
 def test_no_media_leaves_bundle_unchanged():
     cda = S.cda_with_media([])
     notes: list[str] = []
-    b = ccda_to_fhir.transform_referral_note(cda, referral_id="R", loss_notes=notes)
-    assert not by_type(b, "DocumentReference") and not manifests(b) and notes == []
+    b = _convert(cda, referral_id="R", loss_notes=notes)
+    assert not by_type(b, "DocumentReference") and not manifests(b)
+    assert not any("mage" in n for n in notes)
 
 
 def test_inline_mode_documentreference_with_data_linked_to_referral():
@@ -97,7 +106,7 @@ def test_inline_mode_documentreference_with_data_linked_to_referral():
 
 
 def test_default_transform_without_engine_is_inline():
-    b = ccda_to_fhir.transform_referral_note(S.cda_with_media(MEDIA[:1]), referral_id="R")
+    b = _convert(S.cda_with_media(MEDIA[:1]), referral_id="R")
     assert by_type(b, "DocumentReference")[0]["content"][0]["attachment"]["data"]
 
 
@@ -119,12 +128,12 @@ def test_declared_type_mismatch_and_undecodable_and_linked_media_notes():
     cda = S.cda_with_media([("M2", "image/jpeg", b"x", "bad")]).replace(
         base64.b64encode(b"x").decode(), "@@@not-base64@@@")
     notes: list[str] = []
-    ccda_to_fhir.transform_referral_note(cda, referral_id="R", loss_notes=notes)
+    _convert(cda, referral_id="R", loss_notes=notes)
     assert any("invalid base64" in n for n in notes)
     linked = S.cda_with_media([("M3", "image/jpeg", b"x", "ref")]).replace(
         'representation="B64"', 'representation="TXT"')
     notes = []
-    ccda_to_fhir.transform_referral_note(linked, referral_id="R", loss_notes=notes)
+    _convert(linked, referral_id="R", loss_notes=notes)
     assert any("could not be extracted" in n for n in notes)
 
 
@@ -157,7 +166,7 @@ def test_arex_mode_manifest_and_content_entries_in_bundle(tmp_path):
     sr = by_type(b, "ServiceRequest")[0]
     task = by_type(b, "Task")[0]
     assert {"reference": f"List/{mans[0]['id']}"} in sr["supportingInfo"]
-    assert task["input"][0]["valueReference"] == {"reference": f"List/{mans[0]['id']}"}
+    assert {"reference": f"List/{mans[0]['id']}"} in [i["valueReference"] for i in task["input"]]
     pat = [e["fullUrl"] for e in b["entry"] if e["resource"]["resourceType"] == "Patient"][0]
     sr_url = [e["fullUrl"] for e in b["entry"] if e["resource"]["resourceType"] == "ServiceRequest"][0]
     assert mans[0]["subject"]["reference"] == pat

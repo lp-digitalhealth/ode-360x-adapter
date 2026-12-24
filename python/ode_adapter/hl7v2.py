@@ -245,6 +245,16 @@ class V2Message:
         return f"{self.get('PID', 5, 2)} {self.get('PID', 5, 1)}".strip()
 
     @property
+    def order_text(self) -> str:
+        """OBR-31: what a request asks for, in words."""
+        return self.get("OBR", 31, 2) or self.get("OBR", 31, 1)
+
+    @property
+    def seen_by(self) -> str | None:
+        """TQ1-8 of a request: the day the patient should be seen by."""
+        return to_iso(self.get("TQ1", 8)[:8])
+
+    @property
     def appointment_id(self) -> tuple[str, str] | None:
         value = self.get("SCH", 2)
         return (_component(value, 1), _component(value, 3)) if value else None

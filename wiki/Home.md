@@ -19,7 +19,7 @@ The front door for implementers and contributors.
 | PCC-55 inbound | ✅ | ☐ | code + checks present (`dotnet/STATUS.md`) |
 | PCC-57 outbound | ✅ | ☐ | code + checks present (`dotnet/STATUS.md`) |
 | PCC-56/58/59/60/61 | ✅ via the HTTP faces (not Subscription-driven; PCC-58 inbound sets only the Task) | ☐ | code + checks present (`dotnet/STATUS.md`) |
-| Real XDM / Direct | ⏳ (scaffolds) | ☐ | ☐ (scaffolds) |
+| Real XDM / Direct | ✅ XDM, ⏳ Direct (scaffold) | ☐ | ☐ (scaffolds) |
 | `ohia-test-server` backend, ARex fetcher/publisher | ✅ (not run against the live server) | ✅ (not run against the live server) | code + checks present, engine attachment handling not built (`dotnet/STATUS.md`) |
 | `medplum` backend | ✅ | ☐ | ☐ |
 | Container | ✅ | ☐ | ☐ |

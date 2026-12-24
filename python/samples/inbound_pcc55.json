@@ -4,7 +4,7 @@
   "sender_direct_address": "referrals@oncology.direct.example.org",
   "recipient_direct_address": "intake@dentalgroup.direct.example.org",
   "transaction": "PCC-55",
-  "hl7v2": "MSH|^~\\&||Example Oncology Practice^2.999.2^ISO||Example Dental Practice^2.999.1^ISO|20261223232409+0000||OMG^O19^OMG_O19|ADPaabc8330f31e4d44b|P|2.5.1|||NE|NE|||||360X\rPID|1||MRN-558211^^^&2.16.840.1.113883.19.5&ISO^MR||Stonewright^Wilma^^^^^L\rORC|NW|REF-1001^^2.999.2.2^ISO||||||||||1801234567^Example Oncologist^^^^^^^&2.16.840.1.113883.4.6&ISO^L^^^NPI\rTQ1||||||||20260801\rOBR||REF-1001^^2.999.2.2^ISO||57133-1^Referral note^LN^^^^^^^^^^^2.16.840.1.113883.6.1||||||||||||1801234567^Example Oncologist^^^^^^^&2.16.840.1.113883.4.6&ISO^L^^^NPI|||||||||||||||^Oral evaluation before radiation therapy.\r",
+  "hl7v2": "MSH|^~\\&||Example Oncology Practice^2.999.2^ISO||Example Dental Practice^2.999.1^ISO|20261223233612+0000||OMG^O19^OMG_O19|ADPda9ede42914d417fb|P|2.5.1|||NE|NE|||||360X\rPID|1||MRN-558211^^^&2.16.840.1.113883.19.5&ISO^MR||Stonewright^Wilma^^^^^L\rORC|NW|REF-1001^^2.999.2.2^ISO||||||||||1801234567^Example Oncologist^^^^^^^&2.16.840.1.113883.4.6&ISO^L^^^NPI\rTQ1||||||||20260801\rOBR||REF-1001^^2.999.2.2^ISO||57133-1^Referral note^LN^^^^^^^^^^^2.16.840.1.113883.6.1||||||||||||1801234567^Example Oncologist^^^^^^^&2.16.840.1.113883.4.6&ISO^L^^^NPI|||||||||||||||^Oral evaluation before radiation therapy.\r",
   "documents": [
     {
       "id": "doc-1",

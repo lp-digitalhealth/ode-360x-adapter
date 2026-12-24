@@ -51,7 +51,7 @@ flowchart LR
     end
     subgraph IHEP["IHE plugins"]
         J["json-envelope (default)"]
-        X["xdm-zip (scaffold)"]
+        X["xdm-zip"]
         D["direct (scaffold)"]
         C["capture (default outbound)"]
         H["http"]
@@ -76,7 +76,7 @@ name from config.
 | Port | Responsibility | Built-in plugins |
 |---|---|---|
 | `FhirBackend` | drive an ODE Native FHIR R4 server: `submit_referral_bundle`, `update_task_status` (status + businessStatus + owner/statusReason/note/period + output), `update_request_status`, `get_task`, `find_by_referral` | `generic-r4`, `onyx`, `medplum`, `ohia-test-server` |
-| `IheCodec` | package ↔ envelope (XDM/XDR/JSON) | `json-envelope`, `xdm-zip` |
+| `IheCodec` | package ↔ envelope (XDM/XDR/JSON) | `json-envelope`, `xdm-zip` (Python: working; .NET: scaffold) |
 | `IheOutboundTransport` | send an outbound 360X message | `capture`, `direct`, `http` |
 | `ContentFetcher` | pull attachment content (ARex consumer): `pull` | `arex` |
 | `ContentPublisher` | publish attachment content (ARex content server): `publish`, `retract` | `arex-server`, `none` |
@@ -238,7 +238,7 @@ ode-360x-adapter/
 │   │   │                        + /attachments/{token} + /arex/*
 │   │   └── plugins/           ★ swappable implementations
 │   │       ├── fhir/          generic_r4 (default), onyx, medplum, ohia_test_server
-│   │       └── ihe/           json_envelope + capture, xdm_zip*, direct_smtp*, http*
+│   │       └── ihe/           json_envelope + capture, xdm_zip, direct_smtp*, http*
 │   ├── samples/               referral_request.xml, demo.py, demo_test_server.py,
 │   │                          inbound_pcc55.json
 │   ├── tools/                 the stub 360X peer (core, sender, FastAPI server)

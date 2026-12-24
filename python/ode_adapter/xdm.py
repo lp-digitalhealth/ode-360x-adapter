@@ -1,24 +1,38 @@
-"""Transport Layer 1 — XDM package envelope.
+"""The 360X package, unpacked: one HL7 v2 message and the documents sent with it.
 
-360X transmits over Direct (SMTP) with an XDM/XDR package (ITI-32) that bundles
-the HL7 v2 workflow message and one or more C-CDA documents. Building a full
-Direct/MIME/XDM stack is out of scope for this reference; instead the adapter
-accepts a JSON envelope that a Direct front end (e.g., a Direct HISP, an MDN-aware
-SMTP receiver, or a test harness) produces after unpacking the XDM ZIP.
-
-Replace `InboundEnvelope` ingestion with a real Direct/XDM receiver in production.
-The mapping logic downstream is unchanged.
+A codec (plugins/ihe) produces and consumes these. `xdm-zip` reads and writes the real IHE XDM
+ZIP file; `json-envelope` takes the same content as JSON, from a front end that has already
+unpacked it. Secure email (Direct) is outside this bridge.
 """
 from __future__ import annotations
 
+import base64
 from dataclasses import dataclass, field
 
 
 @dataclass
 class XdmDocument:
     id: str
-    mime_type: str            # e.g. "text/xml" for C-CDA
-    content: str              # inline document content (C-CDA XML) for the reference
+    mime_type: str            # "text/xml" for a C-CDA
+    content: str | bytes      # bytes when it came from a file
+
+    @property
+    def data(self) -> bytes:
+        return self.content.encode("utf-8") if isinstance(self.content, str) else self.content
+
+    @classmethod
+    def from_dict(cls, d: dict) -> "XdmDocument":
+        """`encoding: base64` marks a document that is not text, such as a PDF."""
+        content = d["content"]
+        if d.get("encoding") == "base64":
+            content = base64.b64decode(content, validate=True)
+        return cls(d["id"], d["mime_type"], content)
+
+    def to_dict(self) -> dict:
+        out = {"id": self.id, "mime_type": self.mime_type, "content": self.content}
+        if isinstance(self.content, bytes):
+            out |= {"content": base64.b64encode(self.content).decode("ascii"), "encoding": "base64"}
+        return out
 
 
 @dataclass
@@ -34,7 +48,7 @@ class InboundEnvelope:
 
     @classmethod
     def from_dict(cls, d: dict) -> "InboundEnvelope":
-        docs = [XdmDocument(**doc) for doc in d.get("documents", [])]
+        docs = [XdmDocument.from_dict(doc) for doc in d.get("documents", [])]
         return cls(
             direct_message_id=d["direct_message_id"],
             submission_set_id=d["submission_set_id"],
@@ -45,7 +59,7 @@ class InboundEnvelope:
             documents=docs,
         )
 
-    def primary_cda(self) -> str | None:
+    def primary_cda(self) -> str | bytes | None:
         for doc in self.documents:
             if "xml" in doc.mime_type:
                 return doc.content
@@ -67,5 +81,5 @@ class OutboundEnvelope:
             "sender_direct_address": self.sender_direct_address,
             "recipient_direct_address": self.recipient_direct_address,
             "hl7v2": self.hl7v2,
-            "documents": [doc.__dict__ for doc in self.documents],
+            "documents": [doc.to_dict() for doc in self.documents],
         }
