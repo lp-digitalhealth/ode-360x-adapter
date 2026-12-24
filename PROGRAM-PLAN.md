@@ -1,5 +1,8 @@
 # ODE Reference Implementations — Program Plan
 
+> **Amended by the owner, December 2026: Python only.** Java and .NET are out of scope. Phase 3, workstreams D and E, and
+> "three codebases" below are history, not plans.
+
 **Goal:** a complete reference ecosystem for the Oral Health Data Exchange (ODE) IG —
 a FHIR Implementation Guide that points to a code repository; a repository that
 points back to the IG; a wiki that guides people; and **three fully-functional

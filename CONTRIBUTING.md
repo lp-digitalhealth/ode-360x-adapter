@@ -7,7 +7,7 @@ language's code.**
 ## How to pick up work
 1. Find an unchecked box in `spec/contract/conformance-checklist.md` or a
    `good-first-issue`.
-2. Implement it in one language (`python/`, `java/`, or `dotnet/`).
+2. Implement it in `python/`. Java and .NET are out of scope (owner decision, December 2026).
 3. Validate against the shared `spec/` fixtures and the conformance checklist.
    (`spec/fixtures/` does not exist yet; the sample data is under `python/samples/`.)
 4. Open a PR. CI (`.github/workflows/ci.yml`) currently runs the Python, Java and
@@ -20,5 +20,5 @@ asked to update the contract.
 
 ## Per-language state
 See `java/STATUS.md` and `dotnet/STATUS.md`; `python/` has no `STATUS.md` — its state
-is in `python/README.md` and `python/TODO.md`. Python is the reference; Java and .NET
-are being built to parity.
+is in `python/README.md` and `python/TODO.md`. The bridge is
+Python only; Java and .NET are out of scope and are not kept in step.

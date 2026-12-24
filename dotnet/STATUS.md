@@ -1,5 +1,9 @@
 # .NET implementation — status
 
+> **Out of scope (owner decision, December 2026).** The bridge is Python only. This code stays as it was and is not
+> maintained to parity. It still builds and reads the older messages, which are not correct 360X: do not use it with a
+> 360X partner. Where the text below says "parity", it means parity with the Python code before December 2026.
+
 **Reference-complete core, full parity with the Python reference** (core referral loop;
 not at parity for attachments in the engine or the `medplum` backend — see *Not built*
 below). Faithful port of

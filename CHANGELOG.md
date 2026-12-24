@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased — Python only (documents)
+- Owner decision: the bridge is Python. .NET and Java are out of scope. They stay in the repository as they were and still
+  build the older messages, which are not correct 360X.
+
 ## Unreleased — a sender signs in (#18)
 - **Python:** `POST /360x/inbound` needs `Authorization: Bearer <token>`, the value of
   `ODE_ADAPTER_INBOUND_TOKEN`. Without that setting every push is refused.
