@@ -152,7 +152,8 @@ def test_inbox_survives_a_receipt_read_failure(world, monkeypatch):
 def test_backend_failure_maps_to_502_without_the_token(world, monkeypatch):
     import ode_adapter.app as appmod
     monkeypatch.setattr(appmod, "adapter", world.adapter)
-    http = TestClient(appmod.app, raise_server_exceptions=False)
+    monkeypatch.setattr(appmod.settings, "inbound_token", "a-test-token")
+    http = TestClient(appmod.app, raise_server_exceptions=False, headers={"Authorization": "Bearer a-test-token"})
     world.server.fail_with["receive"] = (502, {"error": "HAPI refused it"})
     r = http.post("/360x/inbound", json={
         "direct_message_id": "<m@x>", "submission_set_id": "s",

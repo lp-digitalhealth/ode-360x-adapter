@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased — a sender signs in (#18)
+- **Python:** `POST /360x/inbound` needs `Authorization: Bearer <token>`, the value of
+  `ODE_ADAPTER_INBOUND_TOKEN`. Without that setting every push is refused.
+- The demo page, the stub sender and `docker/docker-compose.yml` send it.
+
 ## Unreleased — real packages in, valid ODE files out (#16)
 - **Python:** `xdm-zip` reads and writes the 360X package; `POST /360x/inbound` takes
   `application/zip`. A referral request converts from any form a practice sends: coded, text

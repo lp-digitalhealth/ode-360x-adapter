@@ -37,8 +37,10 @@ To run the HTTP service:
 
 ```bash
 pip install -e ".[server,fhir]"
+export ODE_ADAPTER_INBOUND_TOKEN=$(openssl rand -hex 32)   # without it every push is refused
 uvicorn ode_adapter.app:app --reload
 curl -s -X POST localhost:8000/360x/inbound \
+     -H "Authorization: Bearer $ODE_ADAPTER_INBOUND_TOKEN" \
      -H 'Content-Type: application/json' \
      -d @samples/inbound_pcc55.json | python -m json.tool
 curl -s localhost:8000/plugins | python -m json.tool   # see swappable plugins
@@ -48,7 +50,8 @@ To send a real package and get a FHIR file:
 
 ```bash
 ODE_ADAPTER_FHIR_BACKEND=file ODE_ADAPTER_OUTPUT_DIR=./ode-out uvicorn ode_adapter.app:app
-curl -s -X POST localhost:8000/360x/inbound -H 'Content-Type: application/zip' --data-binary @package.zip
+curl -s -X POST localhost:8000/360x/inbound -H "Authorization: Bearer $ODE_ADAPTER_INBOUND_TOKEN" \
+     -H 'Content-Type: application/zip' --data-binary @package.zip
 ```
 
 The build runs HL7's FHIR validator on such files against the ODE guide: `tools/validate_output.py`.
@@ -237,7 +240,7 @@ the dental system (ODE Native) is the Referral Recipient / COW Fulfiller.
 
 | Endpoint | Stands in for | Purpose |
 |---|---|---|
-| `POST /360x/inbound` | a Direct/XDM receiver | accept an XDM package (`application/zip`) or its content as a JSON envelope, drive ODE Native |
+| `POST /360x/inbound` | a Direct/XDM receiver | accept an XDM package (`application/zip`) or its content as a JSON envelope, drive ODE Native. **Needs the shared token.** The other addresses have no sign-in: do not publish them |
 | `POST /ode/task-event` | a FHIR Subscription callback | accept an ODE Task change, emit outbound 360X |
 | `POST /ode/referral` | a dental PMS placing a referral | structured intake → FHIR Bundle → outbound `PCC-55` |
 | `POST /ode/appointment-event` | a scheduling event | emit outbound `PCC-60` / `PCC-61` |

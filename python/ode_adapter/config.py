@@ -169,6 +169,9 @@ class Settings:
 
     # --- `file` backend: where it writes one Bundle for each referral ---
     output_dir: str = field(default_factory=lambda: os.getenv("ODE_ADAPTER_OUTPUT_DIR", "./ode-out"))
+    # The shared token a sender signs in with at POST /360x/inbound. Empty = every push is
+    # refused, so a bridge can not be left open by mistake. Never logged.
+    inbound_token: str = field(default_factory=lambda: os.getenv("ODE_ADAPTER_INBOUND_TOKEN", ""), repr=False)
     # The largest inbound message or package taken, zipped and unzipped.
     inbound_max_bytes: int = field(default_factory=lambda: int(
         os.getenv("ODE_ADAPTER_INBOUND_MAX_BYTES", str(25 * 1024 * 1024))))

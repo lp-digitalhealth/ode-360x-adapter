@@ -41,7 +41,7 @@ class FileBackend(GenericR4Backend):
             while (path := self.folder / f"{name}.update-{n}.json").exists():
                 n += 1
         self._write(path, bundle)
-        return self._echo(bundle)
+        return self._echo(bundle) | {"_file": path.name}
 
     def _write(self, path: Path, bundle: dict) -> None:
         """All or nothing: a reader never sees half a file."""

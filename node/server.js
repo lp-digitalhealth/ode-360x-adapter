@@ -28,6 +28,8 @@ const P = require("./lib/payloads");
 
 const PORT = parseInt(process.env.PORT || "4000", 10);
 const ADAPTER_URL = process.env.ADAPTER_URL || "http://127.0.0.1:8000";
+// The shared token of POST /360x/inbound on the bridge. Same variable as the bridge reads.
+const INBOUND_TOKEN = process.env.ODE_ADAPTER_INBOUND_TOKEN || "";
 const PUBLIC_DIR = path.join(__dirname, "public");
 
 // Canonical sample Referral Note C-CDA (shared with the Python reference).
@@ -93,7 +95,7 @@ function adapterRequest(method, pathname, bodyObj) {
       hostname: url.hostname,
       port: url.port || (url.protocol === "https:" ? 443 : 80),
       path: url.pathname + url.search,
-      headers: {},
+      headers: url.pathname === "/360x/inbound" ? { Authorization: `Bearer ${INBOUND_TOKEN}` } : {},
     };
     if (data) {
       opts.headers["Content-Type"] = "application/json";

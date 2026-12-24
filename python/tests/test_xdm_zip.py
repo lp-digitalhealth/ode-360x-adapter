@@ -151,11 +151,25 @@ def test_two_numbers_never_share_a_file(tmp_path):
 def test_pushed_over_http(monkeypatch, tmp_path):
     from starlette.testclient import TestClient
     monkeypatch.setattr(app_module, "adapter", adapter(fhir=FileBackend(output_dir=str(tmp_path))))
-    client = TestClient(app_module.app)
+    monkeypatch.setattr(app_module.settings, "inbound_token", "a-test-token")
+    client = TestClient(app_module.app, headers={"Authorization": "Bearer a-test-token"})
     zipped = client.post("/360x/inbound", content=package("01-request-coded"), headers={"Content-Type": "application/zip"})
     assert zipped.status_code == 200 and zipped.json()["referral_id"] == REFERRAL
+    assert zipped.json()["file"] == f"{REFERRAL}.json"
     assert client.post("/360x/inbound", json=envelope("03c-request-plain-letter")).status_code == 200
     for bad in (b"PK nonsense", b"{", b"[]", b""):
         assert client.post("/360x/inbound", content=bad).status_code == 422
     monkeypatch.setattr(app_module.settings, "inbound_max_bytes", 100)
     assert client.post("/360x/inbound", content=package("01-request-coded")).status_code == 413
+
+
+@pytest.mark.parametrize("expected, sent", [("a-test-token", None), ("a-test-token", "Bearer wrong"), ("a-test-token", "Bearer "),
+                                            ("a-test-token", "Basic a-test-token"), ("", None), ("", "Bearer ")])
+def test_a_push_that_is_not_signed_in_is_refused(monkeypatch, tmp_path, expected, sent):
+    from starlette.testclient import TestClient
+    monkeypatch.setattr(app_module, "adapter", adapter(fhir=FileBackend(output_dir=str(tmp_path / "out"))))
+    monkeypatch.setattr(app_module.settings, "inbound_token", expected)
+    r = TestClient(app_module.app).post("/360x/inbound", content=package("01-request-coded"),
+                                        headers={"Authorization": sent} if sent else {})
+    assert r.status_code == 401 and r.headers["www-authenticate"] == "Bearer"
+    assert not (tmp_path / "out").exists() or not list((tmp_path / "out").iterdir())
