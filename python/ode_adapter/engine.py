@@ -11,15 +11,17 @@ Outbound (ODE Native Task change -> medical 360X):
 """
 from __future__ import annotations
 
+import uuid
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
-
-from dataclasses import dataclass
+from urllib.parse import quote
 
 from . import (attachments, ccda_to_fhir, cow, fhir_to_ccda, hl7v2, referral_fhir,
                registry, state_machine)
 from .capability_links import CapabilityLinks, LinkExpired, LinkInvalid
-from .config import Settings, settings as _global_settings
+from .config import (APPOINTMENT_TYPES, DECLINE_REASONS, NOSHOW_REASONS, SYS_NPI, Settings,
+                     settings as _global_settings)
 from .ports import (ContentFetcher, ContentPublisher, FhirBackend, IheCodec,
                     IheOutboundTransport)
 from .stores import CorrelationStore, Directory, Episode
@@ -77,20 +79,31 @@ class Adapter:
 
     # ----------------------------- INBOUND ------------------------------- #
     def handle_inbound(self, raw: bytes | str | dict) -> dict:
+        """Read one 360X message. What it means is taken from the HL7 v2 message, not from
+        the transaction name on the envelope: the same `OSU^O51` can be PCC-55 to PCC-59."""
         env = self.codec.unpack(raw)
-        v2 = hl7v2.parse(env.hl7v2) if env.hl7v2 else None
-        referral_id = (v2.referral_id if v2 and v2.referral_id
-                       else env.submission_set_id)
+        if env.transaction and env.transaction not in state_machine.TRANSACTIONS:
+            raise ValueError(f"Unsupported inbound transaction: {env.transaction}")
+        v2 = hl7v2.parse(env.hl7v2)
+        event = v2.event
+        if not v2.referral_id:
+            raise ValueError("the message carries no referral id "
+                             "(ORC-2, or SCH-26 for an appointment)")
+        if event == "request":
+            result = self._inbound_referral_request(env, v2)
+        elif event == "cancel-request":
+            result = self._inbound_cancel_request(v2)
+        else:
+            result = self._inbound_reply(env, v2, event)
+        if env.transaction and result["transaction"] != env.transaction:
+            ep = self.store.get(v2.referral_id, v2.referral_authority)
+            if ep:
+                ep.note(f"the envelope said {env.transaction}; the message is "
+                        f"{result['transaction']} ({event})")
+        return result
 
-        if env.transaction == "PCC-55":
-            return self._inbound_referral_request(env, referral_id)
-        if env.transaction == "PCC-58":
-            return self._inbound_cancellation(referral_id)
-        if env.transaction in state_machine.REPLY_TRANSACTIONS:
-            return self._inbound_reply(env, referral_id, v2)
-        raise ValueError(f"Unsupported inbound transaction: {env.transaction}")
-
-    def _inbound_referral_request(self, env: InboundEnvelope, referral_id: str) -> dict:
+    def _inbound_referral_request(self, env: InboundEnvelope, v2: hl7v2.V2Message) -> dict:
+        referral_id = v2.referral_id
         cda = env.primary_cda()
         if not cda:
             raise ValueError("PCC-55 missing C-CDA Referral Note")
@@ -113,7 +126,8 @@ class Adapter:
             sender_direct_address=env.sender_direct_address,
             recipient_direct_address=env.recipient_direct_address,
             task_id=task_id, service_request_id=sr_id, status="requested",
-            business_status="referral-sent", initiated_by="medical"))
+            business_status="referral-sent", initiated_by="medical",
+            context=v2.context()))
         # Cache the referral FHIR so the receiving side's inbox shows the full
         # diagnose/treat/bill dataset the C-CDA carried (providers, coverage, dx...).
         ep.add_to_inbox(_produced(bundle))
@@ -123,134 +137,131 @@ class Adapter:
             ep.receipt_id = receipt.get("id")
             ep.receipt = {"id": receipt.get("id"), "state": "submitted"}
         ep.note(f"PCC-55 received; Task {task_id} created (requested)")
-        return {"referral_id": referral_id, "task_id": task_id,
+        return {"referral_id": referral_id, "transaction": "PCC-55", "event": "request",
+                "task_id": task_id,
                 "service_request_id": sr_id, "bundle": bundle, "ode_response": result,
                 "loss_notes": loss_notes, "manifest_ids": list(handler.manifest_ids),
                 "receipt": receipt}
 
-    def _inbound_cancellation(self, referral_id: str) -> dict:
-        ep = self.store.get(referral_id)
+    def _inbound_cancel_request(self, v2: hl7v2.V2Message) -> dict:
+        """The sender asks to stop the referral. It is a request: the receiver confirms, or
+        carries on. So the referral's Task and ServiceRequest are not touched here."""
+        referral_id = v2.referral_id
+        out = {"referral_id": referral_id, "transaction": "PCC-58", "event": "cancel-request"}
+        ep = self.store.get(referral_id, v2.referral_authority)
         if not ep:
-            return {"referral_id": referral_id, "action": "cancellation_no_episode"}
-        if ep.task_id:
-            self.fhir.update_task_status(ep.task_id, "cancelled",
-                                         reason="Referral cancelled by initiator (PCC-58)")
-        ep.status = "cancelled"
-        ep.business_status = "cancelled"
-        ep.note("PCC-58 received; Task revoked (cancelled)")
-        return {"referral_id": referral_id, "task_id": ep.task_id,
-                "action": "task_cancelled"}
+            return {**out, "action": "cancellation_no_episode"}
+        if ep.cancellation:              # the same request again: one Task is enough
+            return {**out, "action": f"cancellation_already_{ep.cancellation}",
+                    "task_id": ep.task_id, "cancellation_task_id": ep.cancellation_task_id}
+        orderer = v2.orderer
+        task = cow.build_cancellation_task(
+            referral_id, task_ref=f"Task/{ep.task_id}" if ep.task_id else None,
+            patient_name=v2.patient_name,
+            requester=(orderer.display() if orderer else "") or v2.sender.name,
+            reason=v2.status_reason)
+        response = self.fhir.submit_referral_bundle(_wrap_bundle([task]))
+        ep.cancellation_task_id, _ = _ids_from_response(response)
+        ep.cancellation = "requested"
+        ep.note("PCC-58 received: the sender asks to cancel; waiting for the receiver")
+        ep.add_to_inbox([{**task, "id": ep.cancellation_task_id}])
+        return {**out, "action": "cancellation_requested", "task_id": ep.task_id,
+                "cancellation_task_id": ep.cancellation_task_id, "resources": [task]}
 
     # -------------------- INBOUND: reply ingestion (mirror) --------------- #
-    def _inbound_reply(self, env: InboundEnvelope, referral_id: str,
-                       v2) -> dict:
-        """Project a peer's reply 360X transaction (PCC-56/57/59/60/61) onto the COW
-        Task/Request state, write the resulting FHIR, and cache it for the harness
-        inbox. Direction-agnostic: used whenever *this* side initiated the referral.
-        """
-        tx = env.transaction
-        decision = state_machine.reply_to_fhir(
-            tx, v2.order_status if v2 else None)
-        if not decision:
-            raise ValueError(f"Unsupported reply transaction: {tx}")
-
-        ep = self.store.get(referral_id) or self._orphan_episode(env, referral_id)
-        patient_ref = None  # correlation-only; resources reference by referral id
+    def _inbound_reply(self, env: InboundEnvelope, v2: hl7v2.V2Message, event: str) -> dict:
+        """Project the receiver's answer onto the Task and ServiceRequest, write the
+        resulting FHIR, and cache it for the harness inbox. Used whenever *this* side
+        placed the referral."""
+        referral_id = v2.referral_id
+        ep = (self.store.get(referral_id, v2.referral_authority)
+              or self._orphan_episode(env, referral_id))
+        tx = state_machine.transaction(event, accepted=ep.accepted)
+        decision = state_machine.REPLIES[event]
+        note = v2.note
         task_ref = f"Task/{ep.task_id}" if ep.task_id else None
-
-        fields = (v2.fields if v2 else {})
         produced: list[dict] = []
-        outputs: list[dict] = []
-        cda = env.primary_cda()
-        # Reply-content extras -> the (lossless) FHIR Task update. The 360X side
-        # carried these degraded in NTE/ORC-12/ORC-15/ORC-16 (see hl7v2.parse).
-        note_text = fields.get("note")
-        owner_ref = None
-        status_reason_cc = None
-        period_end = None
+        loss_notes: list[str] = []
+        owner = status_reason = None
 
-        if decision.kind in ("outcome", "interim"):
+        if event in state_machine.WITH_DOCUMENT:
+            cda = env.primary_cda()
             if not cda:
                 raise ValueError(f"{tx} missing C-CDA Consultation Note")
             bundle = ccda_to_fhir.transform_consultation_note(
-                cda, referral_id=referral_id, interim=(decision.kind == "interim"))
+                cda, referral_id=referral_id, interim=(event == "interim"))
             _stamp_provenance(bundle)
-            response = self.fhir.submit_referral_bundle(bundle)
-            produced = [e["resource"] for e in bundle.get("entry", [])
-                        if e["resource"]["resourceType"] != "Provenance"]
-            # A coded reply resource beyond the parsed note: an interim finding, or
-            # the final clearance/disposition (carried degraded in NTE-3).
-            pref = _patient_ref(produced)
-            if decision.kind == "interim":
-                produced.append(cow.interim_observation(
-                    referral_id, pref, note_text or "Interim finding"))
-            else:
-                produced.append(cow.clearance_observation(
-                    referral_id, pref, note_text or "cleared"))
-            outputs = cow.task_output(produced)
-        elif decision.kind == "appointment":
-            appt = cow.build_appointment(
-                referral_id, patient_ref, task_ref,
-                fields.get("appointment_start"), end=fields.get("appointment_end"),
-                location=note_text, provider=fields.get("accepting_provider"),
-                appt_type=fields.get("status_reason"))
+            self.fhir.submit_referral_bundle(bundle)
+            produced = _produced(bundle)
+            if note:                     # the sender's own words; nothing is made up
+                build = (cow.interim_observation if event == "interim"
+                         else cow.outcome_observation)
+                produced.append(build(referral_id, _patient_ref(produced), note))
+        elif event.startswith("appointment-"):
+            appt, loss_notes = self._appointment_from_v2(ep, v2, event, note)
             produced = [appt]
             self.fhir.submit_referral_bundle(_wrap_bundle(produced))
-            outputs = cow.task_output(produced)
-        elif decision.kind == "noshow":
-            comm = cow.build_communication(
-                referral_id, patient_ref, task_ref,
+        elif event == "no-show":
+            produced = [cow.build_communication(
+                referral_id, None, task_ref,
                 reason="Patient did not attend the scheduled appointment (no-show).",
-                reason_code=fields.get("status_reason"), reschedule=note_text)
-            produced = [comm]
+                reschedule=note)]
             self.fhir.submit_referral_bundle(_wrap_bundle(produced))
-            outputs = cow.task_output(produced)
-        elif decision.kind == "status":
-            if tx == "PCC-56" and decision.task_status == "accepted":
-                owner_res, owner_ref = cow.build_owner_role(
-                    _provider_from_v2(fields.get("accepting_provider")))
-                if owner_res:
-                    self.fhir.submit_referral_bundle(_wrap_bundle(owner_res))
-                    produced.extend(owner_res)
-                period_end = _iso_date(fields.get("period_end"))
-            elif tx == "PCC-56":   # decline
-                status_reason_cc = cow.decline_reason_concept(
-                    fields.get("status_reason"))
+        elif event == "accept":
+            owner = cow.practice_reference(v2.sender.name, v2.sender.oid)
+        elif event == "decline":
+            status_reason = cow.decline_reason_concept(v2.status_reason)
 
-        # Apply the COW Task state change (status + businessStatus + content + output).
+        outputs = cow.task_output(produced) or None
         if ep.task_id:
             task_snapshot = self.fhir.update_task_status(
-                ep.task_id, decision.task_status,
-                reason=f"{tx} received",
-                business_status=decision.business_status,
-                outputs=outputs or None,
-                owner=owner_ref, status_reason=status_reason_cc,
-                note=note_text, period_end=period_end)
+                ep.task_id, decision.task_status, reason=f"{tx} received",
+                business_status=decision.business_status, outputs=outputs,
+                owner=owner, status_reason=status_reason, note=note)
         else:
             task_snapshot = cow.task_snapshot(
                 referral_id, None, decision.task_status, decision.business_status,
-                outputs=outputs or None, owner=owner_ref,
-                status_reason=status_reason_cc, note=note_text,
-                period_end=period_end)
-
-        # Apply the COW Request lifecycle change when it moves.
-        if decision.request_status in ("completed", "revoked") and ep.service_request_id:
+                outputs=outputs, owner=owner, status_reason=status_reason, note=note)
+        if decision.request_status != "active" and ep.service_request_id:
             self.fhir.update_request_status(
-                ep.service_request_id, decision.request_status,
-                reason=f"{tx} received")
+                ep.service_request_id, decision.request_status, reason=f"{tx} received")
 
         ep.status = decision.task_status
         ep.business_status = decision.business_status
-        ep.note(f"{tx} received; Task -> {decision.task_status} "
+        if event == "cancel-confirmed":
+            ep.cancellation = "confirmed"
+        elif event != "decline":
+            ep.accepted = True
+        ep.add_loss_notes(loss_notes)
+        ep.note(f"{tx} received ({event}); Task -> {decision.task_status} "
                 f"({decision.business_status})")
         ep.add_to_inbox(produced + ([task_snapshot] if task_snapshot else []))
 
-        return {"referral_id": referral_id, "transaction": tx,
+        return {"referral_id": referral_id, "transaction": tx, "event": event,
                 "task_status": decision.task_status,
                 "business_status": decision.business_status,
                 "request_status": decision.request_status,
                 "task": task_snapshot, "resources": produced,
-                "task_id": ep.task_id}
+                "loss_notes": loss_notes, "task_id": ep.task_id}
+
+    @staticmethod
+    def _appointment_from_v2(ep: Episode, v2: hl7v2.V2Message, event: str,
+                             note: str | None) -> tuple[dict, list[str]]:
+        who = v2.appointment_provider
+        appt = cow.build_appointment(
+            v2.referral_id,
+            status="cancelled" if event == "appointment-cancelled" else "booked",
+            appointment_id=v2.appointment_id,
+            service_request_ref=(f"ServiceRequest/{ep.service_request_id}"
+                                 if ep.service_request_id else None),
+            start=v2.appointment_start, end=v2.appointment_end,
+            patient_name=v2.patient_name,
+            provider={"name": who.display(), "npi": who.npi} if who else None, comment=note)
+        loss = []
+        if appt["status"] == "booked" and not ("start" in appt and "end" in appt):
+            loss.append("The appointment message gave no exact start and end time. FHIR asks "
+                        "for both on a booked appointment; none was made up.")
+        return appt, loss
 
     def _orphan_episode(self, env: InboundEnvelope, referral_id: str) -> Episode:
         """A reply arrived without a tracked initiation (harness simulates a reply in
@@ -261,7 +272,7 @@ class Adapter:
             submission_set_id=env.submission_set_id,
             sender_direct_address=env.sender_direct_address,
             recipient_direct_address=env.recipient_direct_address,
-            status="requested"))
+            status="requested", initiated_by="dental"))
         ep.note("reply received without a tracked initiation; episode opened")
         return ep
 
@@ -289,6 +300,14 @@ class Adapter:
         produced: list[dict] = []
         bundle = None
         receipt = None
+        # The 360X message first: if a required fact is missing, nothing is written.
+        context = _context_for_new_referral(self.config, referral_id, rich=rich,
+                                            patient=patient, service_request=service_request)
+        seen_by = (rich or {}).get("needed_by")
+        v2 = hl7v2.build_request(
+            context, seen_by=seen_by,
+            reason=(rich or {}).get("reason_text") or reason_text
+            or _reason_text(service_request) or "Referral for evaluation.")
         if rich is not None:
             rich = {**rich, "referral_id": referral_id}
             bundle = referral_fhir.build_referral_bundle(rich)
@@ -306,7 +325,9 @@ class Adapter:
                 conditions=conditions, reason_text=reason_text)
             sr_id = service_request.get("id") if service_request else None
 
-        v2 = hl7v2.build("OMG^O19", referral_id=referral_id)
+        if not seen_by:
+            loss_notes = loss_notes + ["360X requires the date the patient should be seen by "
+                                       "(TQ1-8). None was given, so none was sent."]
         documents = [XdmDocument(id=f"{referral_id}-PCC-55", mime_type="text/xml",
                                  content=cda)]
         env = OutboundEnvelope(
@@ -324,7 +345,7 @@ class Adapter:
             sender_direct_address=env.sender_direct_address,
             recipient_direct_address=env.recipient_direct_address,
             service_request_id=sr_id, status="requested",
-            business_status="referral-sent", initiated_by="dental"))
+            business_status="referral-sent", initiated_by="dental", context=context))
         if produced:
             ep.add_to_inbox(produced)
         if receipt:
@@ -340,56 +361,93 @@ class Adapter:
     def handle_task_event(self, task: dict, *,
                           result_resources: list[dict] | None = None,
                           patient: dict | None = None, interim: bool = False) -> dict:
+        """The dental system changed a Task: the referral's own, or the cancellation Task."""
         referral_id = _referral_id_from_task(task)
         ep = self.store.get(referral_id)
         status = task.get("status", "")
-
-        decision = state_machine.task_to_360x(
-            status, has_result=bool(result_resources), interim=interim)
-        if not decision:
+        answers_cancellation = _task_code(task) == "abort"
+        if answers_cancellation:
+            if not ep or ep.cancellation != "requested":
+                raise ValueError(f"no cancellation is waiting for an answer: {referral_id}")
+            event = state_machine.cancellation_task_event(status)
+        else:
+            event = state_machine.task_event(
+                status, interim=interim, accepted=bool(ep and ep.accepted),
+                initiated_by=ep.initiated_by if ep else None,
+                cancel_requested=bool(ep and ep.cancellation == "requested"))
+            if ep and (ep.cancellation == "confirmed" or
+                       (ep.initiated_by == "dental" and event != "cancel-request")):
+                # Already closed, or our own copy of an answer the other side sent.
+                event = None
+        if not event:
+            if answers_cancellation and status == "rejected":
+                ep.cancellation = None
+                ep.note("the receiver carries on; 360X has no message for that")
             return {"referral_id": referral_id, "action": "no_outbound_for_status",
                     "status": status}
 
+        context = _context_of(ep, referral_id)
+        reason = None
+        notes, loss_notes = _reply_notes(task)
+        if event in ("decline", "cancel-request"):
+            reason = _task_status_reason(task)
+        v2 = hl7v2.build_status(event, context, reason=reason, notes=notes)
+
+        tx = state_machine.transaction(event, accepted=ep.accepted)
         documents: list[XdmDocument] = []
-        loss_notes: list[str] = []
-        if decision.needs_document:
+        if event in state_machine.WITH_DOCUMENT:
             # Attachments (cases 2/3): pull via ARex and embed, or mint a capability link.
             prepared = attachments.prepare_outbound(
                 result_resources or [], cfg=self.config, fetcher=self.fetcher,
                 links=self.links)
-            cda, loss_notes = fhir_to_ccda.build_consultation_note(
+            cda, cda_notes = fhir_to_ccda.build_consultation_note(
                 patient=patient, result_resources=result_resources or [],
                 interim=interim, attachments=prepared.attachments)
-            loss_notes = loss_notes + prepared.loss_notes
-            if ep:
-                ep.add_loss_notes(prepared.loss_notes)
-            documents.append(XdmDocument(
-                id=f"{referral_id}-{decision.transaction}", mime_type="text/xml",
-                content=cda))
+            loss_notes = loss_notes + cda_notes + prepared.loss_notes
+            documents.append(XdmDocument(id=f"{referral_id}-{tx}", mime_type="text/xml",
+                                         content=cda))
+        ep.add_loss_notes(loss_notes)
+        packaged = self._send(ep, tx, v2, documents)
 
-        # Carry the reply content the fulfiller put on the Task into the (degraded)
-        # 360X v2: accepting provider (ORC-12), expected-by (ORC-15), decline reason
-        # (ORC-16), acknowledgment/comment (NTE).
-        v2 = hl7v2.build(hl7v2.TX_MESSAGE_TYPE[decision.transaction],
-                         referral_id=referral_id, order_status=decision.order_status,
-                         note=_task_note(task),
-                         accepting_provider=_task_owner_provider(task),
-                         status_reason=_task_status_reason_code(task),
-                         period_end=_task_period_end(task))
+        if event == "accept" or event == "interim":
+            ep.accepted = True
+        if event == "cancel-request":
+            # Nothing is cancelled yet: the receiver has to confirm.
+            ep.cancellation = "requested"
+            ep.note(f"{tx} emitted (cancel-request); waiting for the receiver")
+            return self._outbound_result(ep, tx, event, packaged, loss_notes)
+        if event == "cancel-confirmed":
+            # The bridge acts for the sender, who has no FHIR: it closes the sender's copy.
+            ep.cancellation, status = "confirmed", "cancelled"
+            if answers_cancellation and ep.task_id:
+                self.fhir.update_task_status(ep.task_id, "cancelled",
+                                             reason="Cancelled at the sender's request",
+                                             business_status="cancelled")
+            if ep.service_request_id:
+                self.fhir.update_request_status(ep.service_request_id, "revoked",
+                                                reason="Cancelled at the sender's request")
+        ep.status = status
+        ep.business_status = state_machine.REPLIES[event].business_status
+        ep.note(f"{tx} emitted ({event}); businessStatus={ep.business_status}")
+        return self._outbound_result(ep, tx, event, packaged, loss_notes)
 
-        env = OutboundEnvelope(
-            transaction=decision.transaction,
-            sender_direct_address=(ep.recipient_direct_address if ep
-                                   else "dental@example.org"),
-            recipient_direct_address=(ep.sender_direct_address if ep
-                                      else "ehr@example.org"),
-            hl7v2=v2, documents=documents)
-
-        packaged = self.codec.pack(env)
+    def _send(self, ep: Episode, tx: str, v2: str, documents: list[XdmDocument]) -> Any:
+        """Send to the other side. The episode keeps the addresses as the referral had
+        them, so an answer to a medical referral swaps them."""
+        sender, recipient = ep.sender_direct_address, ep.recipient_direct_address
+        if ep.initiated_by == "medical":
+            sender, recipient = recipient, sender
+        packaged = self.codec.pack(OutboundEnvelope(
+            transaction=tx, sender_direct_address=sender, recipient_direct_address=recipient,
+            hl7v2=v2, documents=documents))
         self.outbound.send(packaged)
+        return packaged
 
-        return self._finish_outbound(ep, referral_id, decision, packaged, status,
-                                     loss_notes)
+    @staticmethod
+    def _outbound_result(ep: Episode, tx: str, event: str, packaged, loss_notes) -> dict:
+        return {"referral_id": ep.referral_id, "transaction": tx, "event": event,
+                "business_status": ep.business_status, "packaged": packaged,
+                "loss_notes": loss_notes}
 
     # ------------------- receipt + capability-link retrieval -------------- #
     def refresh_receipt(self, referral_id: str, *, wait: bool = False) -> dict | None:
@@ -468,6 +526,7 @@ class Adapter:
                          "verification, so it was not delivered.")
 
     def handle_appointment_event(self, *, referral_id: str, no_show: bool = False,
+                                 event: str | None = None,
                                  appointment_start: str | None = None,
                                  appointment_end: str | None = None,
                                  location: str | None = None,
@@ -475,50 +534,46 @@ class Adapter:
                                  appt_type: str | None = None,
                                  reason: str | None = None,
                                  reschedule: str | None = None) -> dict:
-        """Outbound scheduling: emit PCC-60 Appointment / PCC-61 No-Show (SIU). The
-        mirror of the inbound appointment/noshow reply ingestion. Scheduling detail
-        (end/location/provider/type) and no-show reason/reschedule ride degraded on
-        the v2 side (SCH-12, ORC-12, ORC-16, NTE)."""
+        """The dental side booked, moved or cancelled an appointment, or the patient did not
+        come: send PCC-60 or PCC-61. The appointment keeps its id from the first message on.
+        `event` is booked | moved | cancelled | no-show; `no_show` is the older spelling."""
+        name = {"booked": "appointment-booked", "moved": "appointment-moved",
+                "cancelled": "appointment-cancelled", "no-show": "no-show"}.get(
+                    event or ("no-show" if no_show else "booked"))
+        if not name:
+            raise ValueError(f"unknown appointment event: {event}")
         ep = self.store.get(referral_id)
-        decision = state_machine.appointment_event(no_show=no_show)
-        if no_show:
-            v2 = hl7v2.build(hl7v2.TX_MESSAGE_TYPE[decision.transaction],
-                             referral_id=referral_id,
-                             note=reschedule or reason, status_reason=reason)
-        else:
-            v2 = hl7v2.build(hl7v2.TX_MESSAGE_TYPE[decision.transaction],
-                             referral_id=referral_id,
-                             appointment_start=appointment_start,
-                             appointment_end=appointment_end,
-                             note=location, accepting_provider=provider,
-                             status_reason=appt_type)
-        env = OutboundEnvelope(
-            transaction=decision.transaction,
-            sender_direct_address=(ep.recipient_direct_address if ep
-                                   else "dental@example.org"),
-            recipient_direct_address=(ep.sender_direct_address if ep
-                                      else "ehr@example.org"),
-            hl7v2=v2, documents=[])
-        packaged = self.codec.pack(env)
-        self.outbound.send(packaged)
-        return self._finish_outbound(ep, referral_id, decision, packaged,
-                                     status=None, loss_notes=[])
-
-    def _finish_outbound(self, ep, referral_id, decision, packaged, status,
-                         loss_notes) -> dict:
-        business = _OUTBOUND_BUSINESS_STATUS.get(decision.transaction)
-        if decision.transaction == "PCC-56" and decision.order_status == "CA":
-            business = "declined"
-        if ep:
-            if status:
-                ep.status = status
-            if business:
-                ep.business_status = business
-            ep.note(f"{decision.transaction} emitted (status={status}, "
-                    f"businessStatus={business})")
-        return {"referral_id": referral_id, "transaction": decision.transaction,
-                "business_status": business,
-                "packaged": packaged, "loss_notes": loss_notes}
+        context = _context_of(ep, referral_id)
+        if ep.initiated_by == "dental":
+            raise ValueError("the practice that receives the referral books the appointment; "
+                             f"referral {referral_id} was placed by the dental side")
+        booked = ep.appointment or {}
+        if name != "appointment-booked" and not booked:
+            raise ValueError(f"no appointment was booked for referral {referral_id}")
+        # A moved appointment needs its new time; the others repeat the time that was booked.
+        moved = name in ("appointment-booked", "appointment-moved")
+        start = appointment_start if moved else appointment_start or booked["start"]
+        end = appointment_end if moved else appointment_end or booked.get("end")
+        if not start:
+            raise ValueError("the appointment time is missing")
+        who = hl7v2.Provider.read(provider) if provider else booked.get("provider")
+        if name == "appointment-booked":
+            booked = {"id": uuid.uuid4().hex, "authority": f"{self.config.organization_oid}.3"}
+        notes = [n for n in (
+            f"Location: {location}" if location else "",
+            f"Visit: {APPOINTMENT_TYPES.get(appt_type, appt_type)}" if appt_type else "",
+            NOSHOW_REASONS.get(reason, reason) if reason else "",
+            f"Reschedule: {reschedule}" if reschedule else "") if n]
+        v2 = hl7v2.build_appointment(
+            name, context, appointment_id=(booked["id"], booked["authority"]),
+            start=start, end=end, provider=who, notes=notes)
+        tx = state_machine.transaction(name, accepted=ep.accepted)
+        packaged = self._send(ep, tx, v2, [])
+        ep.appointment = {**booked, "start": start, "end": end, "provider": who}
+        ep.accepted = True
+        ep.business_status = state_machine.REPLIES[name].business_status
+        ep.note(f"{tx} emitted ({name}); businessStatus={ep.business_status}")
+        return self._outbound_result(ep, tx, name, packaged, [])
 
 
 def _safe_filename(name: str | None, content_type: str | None) -> str:
@@ -529,27 +584,20 @@ def _safe_filename(name: str | None, content_type: str | None) -> str:
     return stem if stem.lower().endswith(ext) else stem + ext
 
 
-# COW business-status applied when emitting each outbound reply (medical-initiated).
-_OUTBOUND_BUSINESS_STATUS = {
-    "PCC-56": "accepted",       # decline is overridden to "declined" at the call site
-    "PCC-59": "interim-results",
-    "PCC-57": "outcome-final",
-    "PCC-58": "cancelled",
-    "PCC-60": "appointment-booked",
-    "PCC-61": "appointment-noshow",
-}
-
-
 # --------------------------------------------------------------------------- #
 def _wrap_bundle(resources: list[dict]) -> dict:
     """Wrap plain resources as a FHIR transaction Bundle (POST each)."""
     entries = []
     for res in resources:
         clean = {k: v for k, v in res.items() if not k.startswith("_")}
-        entries.append({"fullUrl": res.get("_fullUrl"),
-                        "resource": clean,
-                        "request": {"method": "POST",
-                                    "url": clean["resourceType"]}})
+        request = {"method": "POST", "url": clean["resourceType"]}
+        if clean["resourceType"] == "Appointment" and len(clean["identifier"]) > 1:
+            # A later message about the same appointment updates it (conditional update).
+            ident = clean["identifier"][1]
+            query = quote(f"{ident.get('system', '')}|{ident['value']}", safe="")
+            request = {"method": "PUT", "url": f"Appointment?identifier={query}"}
+        entries.append({"fullUrl": res.get("_fullUrl"), "resource": clean,
+                        "request": request})
     return {"resourceType": "Bundle", "type": "transaction", "entry": entries}
 
 
@@ -599,56 +647,84 @@ def _patient_ref(resources: list[dict]) -> str | None:
     return None
 
 
-def _provider_from_v2(field: str | None) -> dict | None:
-    """Parse an ORC-12 provider field ('NPI^Name' or 'Name') into a provider dict."""
-    if not field:
-        return None
-    parts = field.split("^")
-    if len(parts) >= 2 and parts[0]:
-        return {"npi": parts[0], "name": "^".join(parts[1:]).strip() or None}
-    return {"name": field}
-
-
-def _iso_date(v: str | None) -> str | None:
-    """HL7 v2 date (YYYYMMDD) -> ISO date; pass ISO through."""
-    if not v:
-        return None
-    v = v.strip()
-    if v.isdigit() and len(v) >= 8:
-        return f"{v[0:4]}-{v[4:6]}-{v[6:8]}"
-    return v
-
-
-def _task_note(task: dict) -> str | None:
-    notes = task.get("note") or []
-    if notes and isinstance(notes[0], dict):
-        return notes[0].get("text")
+def _task_code(task: dict) -> str | None:
+    for coding in (task.get("code") or {}).get("coding", []):
+        if coding.get("system") == "http://hl7.org/fhir/CodeSystem/task-code":
+            return coding.get("code")
     return None
 
 
-def _task_owner_provider(task: dict) -> str | None:
-    """Task.owner -> an ORC-12 'NPI^Name' string (degraded)."""
-    owner = task.get("owner") or {}
-    npi = ""
-    for ident in owner.get("identifier", []) if isinstance(owner, dict) else []:
-        if ident.get("system") == "http://hl7.org/fhir/sid/us-npi":
-            npi = ident.get("value", "")
-    name = owner.get("display") if isinstance(owner, dict) else None
-    if npi or name:
-        return f"{npi}^{name or ''}".strip("^") or None
+def _context_of(ep: Episode | None, referral_id: str) -> hl7v2.ReferralContext:
+    """Every later message repeats the referral id and the patient as the request gave
+    them. Without the request on record there is nothing correct to repeat."""
+    if not ep or not ep.context:
+        raise ValueError(f"the bridge has no request on record for referral {referral_id}, "
+                         "so it cannot write a 360X message about it")
+    return ep.context
+
+
+def _context_for_new_referral(cfg: Settings, referral_id: str, *, rich: dict | None,
+                              patient: dict | None,
+                              service_request: dict | None) -> hl7v2.ReferralContext:
+    """The context of a referral the dental side places."""
+    oid = cfg.organization_oid
+    if rich is not None:
+        p = rich.get("patient") or {}
+        ids = [(p["mrn"], f"{oid}.1")] if p.get("mrn") else []
+        family, given = p.get("family") or "", p.get("given") or ""
+        by, to = rich.get("referring_provider") or {}, rich.get("rendering_provider") or {}
+        orderer = hl7v2.Provider(npi=by.get("npi") or "", family=by.get("name") or "")
+        sender = by.get("organization")
+        recipient = hl7v2.Party(to.get("organization") or "")
+    else:
+        p = patient or {}
+        ids = [(i["value"], (i.get("system") or f"{oid}.1").removeprefix("urn:oid:"))
+               for i in p.get("identifier", []) if i.get("value")]
+        name = (p.get("name") or [{}])[0]
+        family, given = name.get("family") or "", " ".join(name.get("given") or [])
+        by = (service_request or {}).get("requester") or {}
+        npi = by.get("identifier") or {}
+        orderer = hl7v2.Provider(npi=npi.get("value", "") if npi.get("system") == SYS_NPI
+                                 else "", family=by.get("display") or "")
+        sender, recipient = None, hl7v2.Party()
+    return hl7v2.ReferralContext(
+        referral_id=referral_id, authority=f"{oid}.2",
+        placer_id=hl7v2.entity(referral_id, f"{oid}.2"),
+        patient=hl7v2.patient_segment(ids, family=family, given=given,
+                                      birth_date=p.get("birthDate") or "",
+                                      gender=p.get("gender") or ""),
+        orderer=orderer if orderer.npi or orderer.family else None,
+        initiator=hl7v2.Party(sender or cfg.organization_name, oid), recipient=recipient)
+
+
+def _reason_text(service_request: dict | None) -> str | None:
+    for reason in (service_request or {}).get("reasonCode") or []:
+        if reason.get("text"):
+            return reason["text"]
     return None
 
 
-def _task_status_reason_code(task: dict) -> str | None:
-    sr = task.get("statusReason") or {}
-    for c in sr.get("coding", []):
-        if c.get("code"):
-            return c["code"]
-    return sr.get("text") or None
+def _reply_notes(task: dict) -> tuple[list[str], list[str]]:
+    """What the dental side said on the Task that 360X has no field for. It is sent as
+    comments (NTE), and reported."""
+    notes = [n["text"] for n in task.get("note") or [] if n.get("text")]
+    loss = []
+    if task.get("status") in ("accepted", "in-progress"):
+        owner = (task.get("owner") or {}).get("display")
+        end = ((task.get("restriction") or {}).get("period") or {}).get("end")
+        for label, value in (("Accepted by", owner), ("Expected by", end)):
+            if value:
+                notes.append(f"{label}: {value}")
+                loss.append(f"{label} '{value}': 360X has no field for it; "
+                            "sent as a comment (NTE)")
+    return notes, loss
 
 
-def _task_period_end(task: dict) -> str | None:
-    end = ((task.get("restriction") or {}).get("period") or {}).get("end")
-    if not end:
-        return None
-    return end.replace("-", "")[:8] or None
+def _task_status_reason(task: dict) -> str | None:
+    """The reason in words: 360X carries it as text (ORC-16)."""
+    reason = task.get("statusReason") or {}
+    for coding in reason.get("coding", []):
+        words = DECLINE_REASONS.get(coding.get("code")) or coding.get("display")
+        if words:
+            return words
+    return reason.get("text")

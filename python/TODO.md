@@ -20,12 +20,12 @@ to a **complete, fully-documented reference implementation (v1.0)**.
 ## 1. Workflow transactions — complete all 7, both directions
 *(modules: `state_machine.py`, `engine.py`, `hl7v2.py`, `fhir_to_ccda.py`)*
 
-- [ ] `P0` **PCC-56 Referral Request Status (accept)** — emit `OSU^O51` on `Task.status → accepted/in-progress`. Wire `engine.handle_task_event` to a real Subscription event.
-- [ ] `P0` **PCC-56 Referral Request Status (decline)** — emit `OSU^O51` on `Task.status → rejected`, including reason mapping (`Task.statusReason`).
-- [ ] `P0` **PCC-58 Cancellation (inbound)** — `engine._inbound_cancellation` now calls `update_task_status(task, "cancelled")` on the backend; the `ServiceRequest` revoke is still missing (see the known inconsistency noted in `spec/mapping/transactions.md`).
-- [ ] `P0` **PCC-59 Interim Consultation Note** — emit on interim result while in-progress; reuse `fhir_to_ccda.build_consultation_note(interim=True)`; define what triggers it (new result resource on open Task).
-- [ ] `P0` **PCC-60 Appointment Notification** — build `SIU^S12` from an ODE `Appointment` (date/time, location, provider); add SCH/AIS/AIL/PID segments in `hl7v2.py`.
-- [ ] `P0` **PCC-61 No-Show Notification** — build `SIU^S26` from a missed `Appointment`.
+- [x] `P0` **PCC-56 Referral Request Status (accept)** — done (#13); see `spec/mapping/transactions.md`.
+- [x] `P0` **PCC-56 Referral Request Status (decline)** — done (#13); see `spec/mapping/transactions.md`.
+- [x] `P0` **PCC-58 Cancellation (inbound)** — done (#13); see `spec/mapping/transactions.md`.
+- [x] `P0` **PCC-59 Interim Consultation Note** — done (#13); see `spec/mapping/transactions.md`.
+- [x] `P0` **PCC-60 Appointment Notification** — done (#13); see `spec/mapping/transactions.md`.
+- [x] `P0` **PCC-61 No-Show Notification** — done (#13); see `spec/mapping/transactions.md`.
 - [ ] `P1` **PCC-55 inbound — completeness** — handle multiple documents, multiple problems/meds/allergies, repeat referrals (new referral ID per `360X` rules), and re-referral chaining.
 - [ ] `P1` **Transaction acknowledgements** — model the 360X ACK/MDN semantics for each transaction (success/failure receipts), not just the payload.
 - [ ] `P1` **Episode lifecycle enforcement** — a small state machine that rejects invalid transitions (e.g., outcome before accept) and records why.
@@ -36,8 +36,8 @@ to a **complete, fully-documented reference implementation (v1.0)**.
 - [ ] `P0` **XDM ZIP pack/unpack** — parse a real IHE XDM package (`METADATA.XML`, `INDEX.HTM`, `IHE_XDM/`, submission set + `DocumentEntry`s) into `InboundEnvelope`; build the ZIP for outbound. (Today the envelope is pre-unpacked JSON.)
 - [x] `P0` **Pluggable transport interface** — `IheCodec` + `IheOutboundTransport` ports + registry exist; `json-envelope`/`capture` implemented. XDM/Direct providers remain (below).
 - [ ] `P1` **Direct/SMTP/MIME** receiver + sender (HISP integration), with **MDN** (Message Disposition Notification) processed/dispatched.
-- [ ] `P1` **Full HL7 v2 messages** — build conformant `OMG^O19` (MSH/PID/PV1/ORC/OBR/…), `OSU^O51`, `SIU^Sxx` per **360X Volume 2**; replace the minimal pipe-builder. Consider a v2 library.
-- [ ] `P1` **Validate v2 bindings against 360X Vol. 2** — confirm `TX_MESSAGE_TYPE` and segment/field bindings; remove the "illustrative" caveat once verified.
+- [x] `P1` **Full HL7 v2 messages** — done (#13); see `spec/mapping/transactions.md`.
+- [ ] `P1` **Validate v2 bindings against 360X Vol. 2** — the messages match the reference messages in `ohia-test-data`; the published sample messages of the guide are still to be tried.
 - [ ] `P2` XDR (point-to-point) transport option in addition to XDM-over-Direct.
 
 ## 3. Content transform (Layer 3) — full mapping + validation

@@ -16,22 +16,26 @@ sys.path.insert(0, os.path.dirname(HERE))  # the python/ dir
 import ode_adapter.plugins  # noqa: E402,F401
 from ode_adapter import registry  # noqa: E402
 from ode_adapter.engine import Adapter  # noqa: E402
+from tools.stub_360x_sender import build_referral_request  # noqa: E402
 from tools.stub_360x_core import (  # noqa: E402
     Stub360XReceiver, EnvelopeError, normalize_envelope, KNOWN_TRANSACTIONS)
 
 
 # ---- helpers --------------------------------------------------------------- #
 def _adapter():
-    return Adapter(fhir=registry.create("fhir", "generic-r4", dry_run=True),
-                   codec=registry.create("codec", "json-envelope"),
-                   outbound=registry.create("transport", "capture"))
+    """An adapter that already received the referral REF-1001."""
+    a = Adapter(fhir=registry.create("fhir", "generic-r4", dry_run=True),
+                codec=registry.create("codec", "json-envelope"),
+                outbound=registry.create("transport", "capture"))
+    a.handle_inbound(build_referral_request("REF-1001"))
+    return a
 
 def _task(status, referral="REF-1001"):
     return {"resourceType": "Task", "status": status,
             "identifier": [{"system": "urn:ohia:referral-id", "value": referral}]}
 
 PATIENT = {"name": [{"given": ["John"], "family": "Smith"}]}
-RESULTS = [{"resourceType": "ClinicalImpression", "summary": "cleared for radiation"}]
+RESULTS = [{"resourceType": "ClinicalImpression", "summary": "no active oral infection"}]
 
 def _outbound(status, **kw):
     """Produce the real packaged envelope the adapter would send for a Task status."""

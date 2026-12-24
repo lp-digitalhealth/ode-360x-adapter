@@ -28,8 +28,8 @@ class InboundEnvelope:
     submission_set_id: str
     sender_direct_address: str
     recipient_direct_address: str
-    transaction: str                       # "PCC-55", "PCC-58", ...
-    hl7v2: str                             # the workflow v2 message
+    transaction: str                       # as the sender labels it; may be empty
+    hl7v2: str                             # the workflow v2 message: this decides
     documents: list[XdmDocument] = field(default_factory=list)
 
     @classmethod
@@ -40,7 +40,7 @@ class InboundEnvelope:
             submission_set_id=d["submission_set_id"],
             sender_direct_address=d["sender_direct_address"],
             recipient_direct_address=d["recipient_direct_address"],
-            transaction=d["transaction"],
+            transaction=d.get("transaction") or "",
             hl7v2=d.get("hl7v2", ""),
             documents=docs,
         )

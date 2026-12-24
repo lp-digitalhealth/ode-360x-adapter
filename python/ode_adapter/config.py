@@ -63,7 +63,7 @@ COW_BUSINESS_STATUS = {
     "outcome-final":      "Final outcome available",
     "cancelled":          "Cancelled by initiator",
 }
-# --- Reply-content value sets (scoped to the six 360X replies) ---
+# --- Reply-content value sets ---
 # Coded decline reasons -> Task.statusReason (PCC-56 decline). Provisional.
 DECLINE_REASON_SYSTEM = "urn:ohia:cow:decline-reason"
 DECLINE_REASONS = {
@@ -73,8 +73,7 @@ DECLINE_REASONS = {
     "capacity":          "No capacity / unable to schedule in time",
     "patient-declined":  "Patient declined the referral",
 }
-# Appointment types -> Appointment.appointmentType (PCC-60). HL7 v2-0276-ish.
-APPOINTMENT_TYPE_SYSTEM = "http://terminology.hl7.org/CodeSystem/v2-0276"
+# Kinds of visit, for the words in a PCC-60 comment.
 APPOINTMENT_TYPES = {
     "in-person": "In-person visit",
     "tele":      "Telehealth visit",
@@ -86,15 +85,6 @@ NOSHOW_REASONS = {
     "cancelled-late": "Patient cancelled too late to rebook",
     "transport":      "Patient had no transportation",
 }
-# Clearance / disposition value set -> outcome Observation (PCC-57). Provisional.
-CLEARANCE_SYSTEM = "urn:ohia:cow:clearance-disposition"
-CLEARANCE_LOINC = "11536-2"   # Hospital discharge Dx (illustrative outcome finding)
-CLEARANCE_DISPOSITIONS = {
-    "cleared":     "Cleared for treatment",
-    "not-cleared": "Not cleared for treatment",
-    "partial":     "Partially cleared / conditional",
-}
-
 # ODE profile canonical URLs (match the ODE Native contract in openapi.yaml and the ODE
 # guide). Unpublished ballot artifacts; flagged provisional.
 _ODE_SD = "http://hl7.org/fhir/us/ode/StructureDefinition"
@@ -116,6 +106,7 @@ DEFAULT_DIRECTION = "medical-to-dental"
 
 # The COW workflow object (Task) and the medication list (List) inherit base FHIR.
 PROFILE_ODE_REFERRAL_TASK = f"{_ODE_SD}/ode-referral-task"
+PROFILE_ODE_CANCELLATION_TASK = f"{_ODE_SD}/ode-referral-cancellation-task"
 PROFILE_ODE_MEDICATION_LIST = f"{_ODE_SD}/ode-medication-list"
 MED_LIST_LOINC = "10160-0"   # History of Medication use Narrative (List.code)
 
@@ -163,6 +154,15 @@ class Settings:
     ihe_outbound_url: str = os.getenv(
         "ODE_ADAPTER_IHE_OUTBOUND_URL", "http://localhost:9000/360x/receive")
     request_timeout_seconds: float = 30.0
+
+    # --- Who the bridge writes 360X messages for, when it places a referral or books an
+    # appointment. 360X identifies practices and numbers by OID. The default is in 2.999,
+    # the range reserved for examples: set the practice's own. Numbers are assigned under
+    # it: .1 patients, .2 referrals, .3 appointments.
+    organization_name: str = field(default_factory=lambda: os.getenv(
+        "ODE_ADAPTER_ORGANIZATION_NAME", "Example Dental Practice"))
+    organization_oid: str = field(default_factory=lambda: os.getenv(
+        "ODE_ADAPTER_ORGANIZATION_OID", "2.999.1"))
 
     # --- `ohia-test-server` backend (spec/contract/ohia-test-server.md) ---
     # Shared access token, sent as `Authorization: Bearer <token>`. NEVER logged or

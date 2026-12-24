@@ -16,7 +16,8 @@ from fastapi import FastAPI
 from starlette.testclient import TestClient
 
 import arex_support as S
-from ode_adapter import arex_common as ac, hl7v2, registry
+from ode_adapter import arex_common as ac, registry
+from tools.stub_360x_sender import example_request  # noqa: E402
 import ode_adapter.plugins  # noqa: F401
 from ode_adapter.arex_client import ArexFetcher
 from ode_adapter.arex_server import ArexPublisher, ClientRegistry, build_router
@@ -67,7 +68,7 @@ class World:
         return self.adapter.handle_inbound({
             "direct_message_id": "<m@x>", "submission_set_id": "sub-1",
             "sender_direct_address": "med@x", "recipient_direct_address": "dent@y",
-            "transaction": "PCC-55", "hl7v2": hl7v2.build("OMG^O19", referral_id=ref),
+            "transaction": "PCC-55", "hl7v2": example_request(ref),
             "documents": [{"id": "d", "mime_type": "text/xml",
                            "content": S.cda_with_media(media)}]})
 
@@ -156,7 +157,7 @@ def test_backend_failure_maps_to_502_without_the_token(world, monkeypatch):
     r = http.post("/360x/inbound", json={
         "direct_message_id": "<m@x>", "submission_set_id": "s",
         "sender_direct_address": "a@x", "recipient_direct_address": "b@y",
-        "transaction": "PCC-55", "hl7v2": hl7v2.build("OMG^O19", referral_id="R502"),
+        "transaction": "PCC-55", "hl7v2": example_request("R502"),
         "documents": [{"id": "d", "mime_type": "text/xml",
                        "content": S.cda_with_media([])}]})
     assert r.status_code == 502 and S.TOKEN not in r.text
@@ -164,7 +165,7 @@ def test_backend_failure_maps_to_502_without_the_token(world, monkeypatch):
     r = http.post("/360x/inbound", json={
         "direct_message_id": "<m@x>", "submission_set_id": "s",
         "sender_direct_address": "a@x", "recipient_direct_address": "b@y",
-        "transaction": "PCC-55", "hl7v2": hl7v2.build("OMG^O19", referral_id="R422"),
+        "transaction": "PCC-55", "hl7v2": example_request("R422"),
         "documents": [{"id": "d", "mime_type": "text/xml",
                        "content": S.cda_with_media([])}]})
     assert r.status_code == 422

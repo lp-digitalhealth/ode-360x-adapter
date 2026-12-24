@@ -124,17 +124,11 @@ plugins ship in their own package and register via a Python entry point group
 
 Layer 1 (transport/envelope), Layer 2 (workflow state), Layer 3 (semantic mapping).
 
-- **`hl7v2.py`** — minimal HL7 v2 parse/build for the 360X workflow envelope. Also
-  carries the *degraded* reply content: accepting provider (ORC-12), expected-by
-  (ORC-15), coded status reason (ORC-16), free-text note (NTE), appointment
-  start/end (SCH-11/12).
-- **`xdm.py`** — inbound/outbound envelope models.
-- **`state_machine.py`** — the ~1:1 workflow layer, two directions:
-  - `task_to_360x` — an ODE `Task` change → the 360X transaction to emit
-    (PCC-56/57/58/59).
-  - `reply_to_fhir` — an inbound reply transaction (PCC-56/57/59/60/61) → the COW
-    `Task`/`ServiceRequest` state change (used when *this* side initiated).
-  - `appointment_event` — PCC-60 Appointment / PCC-61 No-Show.
+- **`hl7v2.py`**: reads and builds the 360X messages (`OMG^O19`, `OSU^O51`, `SIU`). `EVENTS` says
+  which message means what; see `spec/mapping/transactions.md`.
+- **`xdm.py`**: inbound/outbound envelope models.
+- **`state_machine.py`**: what each message means for the `Task` and the `ServiceRequest`
+  (`REPLIES`), and which message a `Task` change sends (`task_event`).
 - **`ccda_to_fhir.py`** — inbound C-CDA → FHIR transaction Bundle. Referral Note →
   Patient, referring **and** rendering providers, Condition, MedicationRequest,
   AllergyIntolerance, Coverage, an **ODEMedicationList** (`List`), a directional
@@ -146,8 +140,8 @@ Layer 1 (transport/envelope), Layer 2 (workflow state), Layer 3 (semantic mappin
   the Consultation Note (outcome/interim) and the rich Referral Note.
 - **`cow.py`** — the scoped Clinical Order Workflows helpers: `businessStatus`
   concepts, `Task.output` wrapping, dental profiles, the `ODEMedicationList`, and the
-  non-document reply resources (Appointment, Communication, interim/clearance
-  Observations, accepting-provider owner role).
+  non-document reply resources (Appointment, Communication, interim and
+  outcome Observations, the cancellation Task).
 - **`referral_fhir.py`** — a structured referral intake → a rich FHIR transaction
   Bundle (Patient, Coverage, referring/rendering providers, Conditions, medications,
   directional ServiceRequest, Task, Provenance) — enough to diagnose, treat, and bill.
@@ -158,17 +152,17 @@ Layer 1 (transport/envelope), Layer 2 (workflow state), Layer 3 (semantic mappin
 flowchart TB
     subgraph IN["Inbound  (peer 360X -> adapter)"]
       A1["PCC-55 Referral Request"] --> A2["ccda_to_fhir -> Bundle -> submit"]
-      A3["PCC-58 Cancel"] --> A4["update_task_status(cancelled)"]
-      A5["PCC-56/57/59/60/61 replies"] --> A6["reply_to_fhir -> COW Task/Request + inbox"]
+      A3["PCC-58 request to cancel"] --> A4["cancellation Task (requested)"]
+      A5["answers"] --> A6["REPLIES -> COW Task/Request + inbox"]
     end
     subgraph OUT["Outbound  (adapter -> peer 360X)"]
-      B1["ODE Task change"] --> B2["task_to_360x -> v2 (+C-CDA) -> send"]
+      B1["ODE Task change"] --> B2["task_event -> v2 (+C-CDA) -> send"]
       B3["Dental-initiated referral"] --> B4["referral_fhir + fhir_to_ccda -> PCC-55"]
-      B5["Scheduling event"] --> B6["appointment_event -> PCC-60/61"]
+      B5["Scheduling event"] --> B6["build_appointment -> PCC-60/61"]
     end
 ```
 
-The engine methods: `handle_inbound` (routes PCC-55 / PCC-58 / reply transactions),
+The engine methods: `handle_inbound` (request, request to cancel, or answer),
 `handle_task_event` (outbound reply from an ODE Task change), `handle_referral_initiation`
 (dental-initiated PCC-55), and `handle_appointment_event` (PCC-60/61). Reply
 ingestion caches the FHIR it wrote on the episode so a harness "inbox"
@@ -229,7 +223,7 @@ ode-360x-adapter/
 │   │   │                        ContentFetcher / ContentPublisher
 │   │   ├── registry.py        ★ plugin registry (name -> class, entry points)
 │   │   ├── engine.py          orchestration; depends only on ports
-│   │   ├── state_machine.py   Layer 2: task_to_360x + reply_to_fhir + appointment
+│   │   ├── state_machine.py   Layer 2: what each message means, both ways
 │   │   ├── ccda_to_fhir.py    Layer 3 inbound:  C-CDA -> FHIR Bundle
 │   │   ├── fhir_to_ccda.py    Layer 3 outbound: FHIR -> C-CDA + loss profile
 │   │   ├── cow.py             COW helpers (businessStatus, med list, reply resources)

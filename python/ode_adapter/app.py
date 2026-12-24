@@ -74,6 +74,7 @@ class ReferralInitiation(BaseModel):
     medications: list[dict[str, Any]] = []
     reason_text: str | None = None
     supporting_info: str | None = None
+    needed_by: str | None = None        # date the patient should be seen by (YYYY-MM-DD)
     sender: str | None = None
     recipient: str | None = None
 
@@ -124,7 +125,9 @@ def ode_referral(init: ReferralInitiation) -> dict:
 class AppointmentEvent(BaseModel):
     referral_id: str
     no_show: bool = False
-    appointment_start: str | None = None
+    # booked | moved | cancelled | no-show. Without it, `no_show` decides.
+    event: str | None = None
+    appointment_start: str | None = None        # with a time zone
     appointment_end: str | None = None
     location: str | None = None
     provider: str | None = None
@@ -137,7 +140,7 @@ class AppointmentEvent(BaseModel):
 def ode_appointment_event(event: AppointmentEvent) -> dict:
     try:
         return adapter.handle_appointment_event(
-            referral_id=event.referral_id, no_show=event.no_show,
+            referral_id=event.referral_id, no_show=event.no_show, event=event.event,
             appointment_start=event.appointment_start,
             appointment_end=event.appointment_end, location=event.location,
             provider=event.provider, appt_type=event.appt_type,

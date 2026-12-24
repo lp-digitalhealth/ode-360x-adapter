@@ -18,6 +18,7 @@ from ode_adapter.capability_links import CapabilityLinks
 from ode_adapter.config import Settings
 from ode_adapter.engine import Adapter
 from ode_adapter.ports import ContentEntry
+from tools.stub_360x_sender import build_referral_request
 
 pytest.importorskip("jwt")
 BASE = "https://bridge.example.org"
@@ -49,13 +50,15 @@ class Rig:
 
     def resources(self, expires="2099-01-01T00:00:00Z"):
         d = self.dental
-        return [{"resourceType": "ClinicalImpression", "summary": "Cleared."},
+        return [{"resourceType": "ClinicalImpression", "summary": "No active oral infection."},
                 d.make_manifest(expires=expires), d.entry("small", "Bitewing"),
                 d.entry("big", "CBCT slice")]
 
     def event(self, resources=None, ref="REF-OUT-1"):
         task = {"resourceType": "Task", "id": "t1", "status": "completed",
                 "identifier": [{"system": "urn:ohia:referral-id", "value": ref}]}
+        if not self.adapter.store.get(ref):
+            self.adapter.handle_inbound(build_referral_request(ref))
         return self.adapter.handle_task_event(
             task, result_resources=resources if resources is not None else self.resources(),
             patient={"name": [{"given": ["A"], "family": "B"}]})
@@ -296,8 +299,6 @@ def test_event_without_attachments_is_unchanged():
 
 def test_episode_collects_outbound_loss_notes():
     rig = Rig()
-    from ode_adapter.stores import Episode
-    rig.adapter.store.create(Episode("REF-OUT-1", "<m>", "s", "med@x", "dent@y"))
     out = rig.event()
     ep = rig.adapter.store.get("REF-OUT-1")
     assert set(ep.loss_notes) >= {n for n in out["loss_notes"] if "ARex" in n or "Image" in n}

@@ -32,7 +32,7 @@ const DEMO_PATIENT = {
 const DENTAL_RESULTS = [
   {
     resourceType: "ClinicalImpression",
-    summary: "Active dental disease remediated; patient cleared for radiation.",
+    summary: "Active dental disease treated; no active oral infection.",
   },
   {
     resourceType: "Procedure",
@@ -57,7 +57,7 @@ const DENTAL_RESULTS = [
 const INTERIM_NOTE = [
   {
     resourceType: "ClinicalImpression",
-    summary: "Extraction completed; healing as expected. Clearance pending 2-week review.",
+    summary: "Extraction completed; healing as expected. Re-evaluation in 2 weeks.",
   },
 ];
 
@@ -80,7 +80,7 @@ const MRN_SYSTEM = "http://hospital.example.org/mrn";
 // the receiver to diagnose, treat, AND bill — plus the referring + rendering
 // provider identities. These prefill the intake form and back the fallbacks.
 // --------------------------------------------------------------------------- //
-// Physician -> dentist: dental clearance before head & neck radiotherapy.
+// Physician -> dentist: oral evaluation before head & neck radiotherapy.
 const DEFAULT_MED_TO_DENTAL = {
   priority: "urgent",
   patient: { given: "Wilma", family: "Stonewright", mrn: "MRN-558211",
@@ -92,14 +92,14 @@ const DEFAULT_MED_TO_DENTAL = {
     specialty: "Radiation Oncology", organization: "Metro Cancer Center", phone: "555-0100" },
   rendering_provider: { name: "Dr. Nadia Patel", npi: "1841299305",
     specialty: "General Dentistry", organization: "Riverside Dental Group" },
-  service: { code: "99242", system: "cpt", display: "Office/outpatient consultation — pre-radiation dental clearance evaluation" },
+  service: { code: "99242", system: "cpt", display: "Office/outpatient consultation — oral evaluation before radiation" },
   diagnoses: [{ code: "C01", system: "icd10", display: "Malignant neoplasm of base of tongue" }],
   medications: [
     { code: "1116635", system: "rxnorm", display: "Ondansetron 8 mg oral tablet" },
     { code: "197361", system: "rxnorm", display: "Amoxicillin 500 mg oral capsule" },
   ],
-  reason_text: "Pre-radiation dental clearance. Evaluate and remediate active dental disease and extract non-restorable teeth prior to head & neck radiotherapy.",
-  supporting_info: "Planned IMRT to the oropharynx starting in ~3 weeks; no dental evaluation on file. ECOG 1. Requesting clearance and treatment promptly to avoid delaying RT.",
+  reason_text: "Oral evaluation before radiation. Evaluate and remediate active dental disease and extract non-restorable teeth prior to head & neck radiotherapy.",
+  supporting_info: "Planned IMRT to the oropharynx starting in ~3 weeks; no dental evaluation on file. ECOG 1. Requesting evaluation and treatment promptly to avoid delaying RT.",
 };
 
 // Dentist -> physician: suspicious oral lesion referred to ENT for biopsy.
@@ -228,20 +228,15 @@ function patientFromForm(form, persona) {
   return p;
 }
 
-// Accept an ISO datetime-local (YYYY-MM-DDTHH:MM) and return an HL7 v2 timestamp.
+// An ISO time WITH its zone, as the page sends it. 360X times are UTC, and the bridge
+// refuses a time without a zone.
 function apptFromForm(form) {
   const v = reply(form).apptStart || (form && form.appointmentStart);
-  if (!v) return futureApptTs();
-  const digits = v.replace(/[-:T]/g, "");
-  return digits.length >= 12 ? digits.slice(0, 12) + "00" : futureApptTs();
+  return v ? toV2Time(v) : futureApptTs();
 }
-function dtToV2(v) {
-  if (!v) return "";
-  const digits = String(v).replace(/[-:T]/g, "");
-  return digits.length >= 12 ? digits.slice(0, 12) + "00" : "";
-}
-function dateToV2(v) {
-  return v ? String(v).replace(/-/g, "").slice(0, 8) : "";
+function toV2Time(v) {
+  if (!/(Z|[+-]\d\d:?\d\d)$/.test(v)) throw new Error("the appointment time has no time zone: " + v);
+  return v2Timestamp(new Date(v)) + "+0000";
 }
 
 // The per-reply content the UI collects (minimal, mostly prefilled). See app.js.
@@ -402,7 +397,7 @@ function sectionEntries(code, name, title, lines, entries) {
 
 // --------------------------------------------------------------------------- //
 // HL7 v2 builders — mirror python/ode_adapter/hl7v2.py so the bridge parses the
-// referral id (ORC-2), order status (ORC-5), and appointment time (SCH-11) exactly.
+// referral id, the status and the appointment time exactly.
 // --------------------------------------------------------------------------- //
 function v2Timestamp(d) {
   d = d || new Date();
@@ -417,35 +412,78 @@ function v2Timestamp(d) {
   );
 }
 
-// opts: { appointmentStart, appointmentEnd, note, acceptingProvider, statusReason,
-//         periodEnd } — the reply-content fields degraded onto the v2 side
-// (ORC-12/15/16, SCH-11/12, NTE). Mirrors python/ode_adapter/hl7v2.build.
-function setIdx(seg, idx, val) {
-  while (seg.length <= idx) seg.push("");
-  seg[idx] = val;
+// Event -> [message type, ORC-1, ORC-5], as in python/ode_adapter/hl7v2.py EVENTS.
+const EVENTS = {
+  "request": ["OMG^O19^OMG_O19", "NW", ""],
+  "accept": ["OSU^O51^OSU_O51", "OK", "IP"],
+  "decline": ["OSU^O51^OSU_O51", "UA", "CA"],
+  "interim": ["OSU^O51^OSU_O51", "SC", "A"],
+  "outcome": ["OSU^O51^OSU_O51", "SC", "CM"],
+  "cancel-request": ["OSU^O51^OSU_O51", "CA", "CA"],
+  "appointment-booked": ["SIU^S12^SIU_S12", "", ""],
+  "no-show": ["SIU^S26^SIU_S12", "", ""],
+};
+// 2.999 is the OID range reserved for examples. .1 is the bridge's default for the dental
+// practice (ODE_ADAPTER_ORGANIZATION_OID); .2 is the medical practice this page simulates.
+// Under each: .1 patient numbers, .2 referral ids, .3 appointment ids.
+const DENTAL_OID = "2.999.1", MEDICAL_OID = "2.999.2";
+const LN = "2.16.840.1.113883.6.1", NPI = "2.16.840.1.113883.4.6";
+
+const V2_ESC = { "\\": "\\E\\", "|": "\\F\\", "^": "\\S\\", "&": "\\T\\", "~": "\\R\\" };
+function v2esc(t) {
+  return String(t || "").replace(/[\\|^&~]/g, (c) => V2_ESC[c]).replace(/\r\n|\r|\n/g, "\\.br\\");
 }
-function buildV2(messageType, referralId, orderStatus, opts) {
+function seg(name, fields) {
+  const last = Math.max.apply(null, Object.keys(fields).filter((k) => fields[k]).map(Number));
+  const out = [name];
+  for (let i = 1; i <= last; i++) out.push(fields[i] || "");
+  return out.join("|");
+}
+function xcn(p) {
+  return v2esc(p.npi) + "^" + v2esc(p.name) + "^^^^^^^&" + NPI + "&ISO^L^^^NPI";
+}
+
+// One 360X message. `rich` is the referral (richReferral), `initiator` who placed it:
+// every message repeats the ids and the patient as the initiator gave them.
+// opts: { reason, note, appointmentStart }
+function buildV2(event, rich, initiator, opts) {
   opts = opts || {};
-  const ts = v2Timestamp();
-  const controlId = "ADP" + ts;
-  const msh = [
-    "MSH", "^~\\&", "OHIA-360ODE-ADAPTER", "OHIA",
-    "EHR", "ORG", ts, "", messageType, controlId, "P", "2.5.1",
-  ].join("|");
-  const orderControl = messageType.indexOf("OSU") === 0 ? "SC" : "NW";
-  const orc = ["ORC", orderControl, referralId, "", "", orderStatus || ""];
-  if (opts.acceptingProvider) setIdx(orc, 12, opts.acceptingProvider);
-  if (opts.periodEnd) setIdx(orc, 15, opts.periodEnd);
-  if (opts.statusReason) setIdx(orc, 16, opts.statusReason);
-  let msg = msh + "\r" + orc.join("|") + "\r";
-  if (messageType.indexOf("SIU") === 0) {
-    const sch = ["SCH"].concat(new Array(12).fill(""));
-    sch[11] = opts.appointmentStart || "";
-    sch[12] = opts.appointmentEnd || "";
-    msg += sch.join("|") + "\r";
+  const type = EVENTS[event][0], control = EVENTS[event][1], state = EVENTS[event][2];
+  const mine = initiator === "dental" ? DENTAL_OID : MEDICAL_OID;
+  const theirs = initiator === "dental" ? MEDICAL_OID : DENTAL_OID;
+  const by = rich.referring_provider, to = rich.rendering_provider, p = rich.patient;
+  const initiatorHd = v2esc(by.organization) + "^" + mine + "^ISO";
+  const recipientHd = v2esc(to.organization) + "^" + theirs + "^ISO";
+  const fromInitiator = event === "request" || event === "cancel-request";
+  const id = v2esc(rich.referral_id) + "^^" + mine + ".2^ISO";
+  const now = v2Timestamp();
+  const msh = ["MSH", "^~\\&", "", fromInitiator ? initiatorHd : recipientHd, "",
+    fromInitiator ? recipientHd : initiatorHd, now + "+0000", "", type,
+    "UI" + now + Math.random().toString(36).slice(2, 6), "P", "2.5.1", "", "", "NE", "NE",
+    "", "UNICODE UTF-8", "", "", "360X"].join("|");
+  const pid = seg("PID", { 1: "1", 3: v2esc(p.mrn) + "^^^&" + mine + ".1&ISO^MR",
+    5: v2esc(p.family) + "^" + v2esc(p.given) + "^^^^^L", 7: (p.birthDate || "").replace(/-/g, ""),
+    8: { male: "M", female: "F", other: "O", unknown: "U" }[(p.gender || "").toLowerCase()] || "" });
+  const nte = opts.note ? [seg("NTE", { 1: "1", 3: v2esc(opts.note) })] : [];
+  let rest;
+  if (type.indexOf("SIU") === 0) {
+    const action = event === "no-show" ? "D" : "A";
+    rest = [seg("SCH", { 2: "APT-" + v2esc(rich.referral_id) + "^^" + theirs + ".3^ISO",
+        6: "57133-1^^LN^^^^^^^^^^^" + LN, 16: "^Referral Coordinator", 20: "^SYSTEM", 26: id }),
+      seg("TQ1", { 7: opts.appointmentStart })].concat(nte, [pid,
+      seg("RGS", { 1: "1", 2: action }), seg("AIP", { 1: "1", 2: action, 3: xcn(to) })]);
+  } else {
+    rest = [pid, seg("ORC", { 1: control, 2: id, 5: state,
+      12: fromInitiator ? xcn(by) : "", 16: opts.reason ? "^" + v2esc(opts.reason) : "" })];
+    if (event === "request") {
+      const d = new Date(Date.now() + 14 * 24 * 3600 * 1000);
+      rest.push(seg("TQ1", { 8: v2Timestamp(d).slice(0, 8) }),
+        seg("OBR", { 2: id, 4: "57133-1^Referral note^LN^^^^^^^^^^^" + LN, 16: xcn(by),
+          31: "^" + v2esc(rich.reason_text) }));
+    }
+    rest = rest.concat(nte);
   }
-  if (opts.note) msg += ["NTE", "1", "", opts.note].join("|") + "\r";
-  return msg;
+  return [msh].concat(rest).join("\r") + "\r";
 }
 
 function msgId() {
@@ -477,7 +515,7 @@ function consultationNoteCda(patient, assessment, plan, opts) {
   const esc = (s) => String(s || "").replace(/[<>&]/g, (c) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;" }[c]));
   const title = opts.interim ? "Interim Consultation Note" : "Referral Outcome — Consultation Note";
   const items = [];
-  if (opts.disposition) items.push("Disposition: " + opts.disposition);
+  if (opts.result) items.push("Result: " + opts.result);
   if (assessment) items.push("Assessment: " + assessment);
   if (plan) items.push("Plan: " + plan);
   const list = "<list>" + items.map((i) => "<item>" + esc(i) + "</item>\n").join("") + "</list>";
@@ -515,7 +553,7 @@ function task(referralId, status) {
 function futureApptTs() {
   const d = new Date(Date.now() + 7 * 24 * 3600 * 1000);
   d.setUTCHours(14, 30, 0, 0);
-  return v2Timestamp(d);
+  return v2Timestamp(d) + "+0000";
 }
 
 // --------------------------------------------------------------------------- //
@@ -533,24 +571,24 @@ function dentalReply(id, referralId, form) {
   const back = { sender: MEDICAL_ADDR, recipient: DENTAL_ADDR };
   const patient = patientFromForm(form, "dental");
   const r = reply(form);
-  const acc = renderingProviderOf(form, "dental");   // physician peer accepts
+  const rich = richReferral(referralId, form, "dental");
+  const v2 = (event, opts) => buildV2(event, rich, "dental", opts);
   switch (id) {
-    case "pcc56-accept":
+    case "accept":
       return { endpoint: "/360x/inbound", kind: "360x-in",
-        payload: envelope(referralId, "PCC-56", buildV2("OSU^O51", referralId, "IP", {
-          note: pick(r.acceptNote, "Referral received and accepted; patient will be seen."),
-          acceptingProvider: providerString(acc),
-          periodEnd: dateToV2(r.expectedBy),
+        payload: envelope(referralId, "PCC-55", v2("accept", {
+          note: pick(r.acceptNote, "Referral received and accepted; patient will be seen.") +
+            (r.expectedBy ? " Expected by " + r.expectedBy + "." : ""),
         }), [], back) };
-    case "pcc56-decline":
+    case "decline":
       return { endpoint: "/360x/inbound", kind: "360x-in",
-        payload: envelope(referralId, "PCC-56", buildV2("OSU^O51", referralId, "CA", {
-          statusReason: pick(r.declineReason, "insufficient-info"),
+        payload: envelope(referralId, "PCC-55", v2("decline", {
+          reason: pick(r.declineReason, "insufficient-info"),
           note: pick(r.declineComment, "Unable to accept this referral."),
         }), [], back) };
     case "pcc59-interim":
       return { endpoint: "/360x/inbound", kind: "360x-in",
-        payload: envelope(referralId, "PCC-59", buildV2("OMG^O19", referralId, "", {
+        payload: envelope(referralId, "PCC-59", v2("interim", {
           note: pick(r.interimNote, "Evaluation underway; findings pending."),
         }),
           [{ id: referralId + "-interim", mime_type: "text/xml",
@@ -559,28 +597,26 @@ function dentalReply(id, referralId, form) {
                "Re-evaluate in 2 weeks.", { interim: true }) }], back) };
     case "pcc57-outcome":
       return { endpoint: "/360x/inbound", kind: "360x-in",
-        payload: envelope(referralId, "PCC-57", buildV2("OMG^O19", referralId, "", {
-          note: pick(r.disposition, "cleared"),
+        payload: envelope(referralId, "PCC-57", v2("outcome", {
+          note: pick(r.outcomeResult, "treatment complete"),
         }),
           [{ id: referralId + "-outcome", mime_type: "text/xml",
              content: consultationNoteCda(patient,
-               pick(r.outcomeNote, "Active disease remediated; cleared for radiation."),
+               pick(r.outcomeNote, "Active disease treated; no active oral infection."),
                "Routine recall in 3 months.",
-               { disposition: pick(r.disposition, "cleared") }) }], back) };
+               { result: pick(r.outcomeResult, "treatment complete") }) }], back) };
     case "pcc60-appointment":
       return { endpoint: "/360x/inbound", kind: "360x-in",
-        payload: envelope(referralId, "PCC-60", buildV2("SIU^S12", referralId, "", {
+        payload: envelope(referralId, "PCC-60", v2("appointment-booked", {
           appointmentStart: apptFromForm(form),
-          appointmentEnd: dtToV2(r.apptEnd),
-          note: pick(r.location, "Main clinic, Suite 200"),
-          acceptingProvider: providerString(acc),
-          statusReason: pick(r.apptType, "in-person"),
+          note: pick(r.location, "Main clinic, Suite 200") + " (" + pick(r.apptType, "in-person") + ")",
         }), [], back) };
     case "pcc61-noshow":
       return { endpoint: "/360x/inbound", kind: "360x-in",
-        payload: envelope(referralId, "PCC-61", buildV2("SIU^S26", referralId, "", {
-          statusReason: pick(r.noshowReason, "no-show"),
-          note: pick(r.reschedule, "Attempting to reschedule; will advise."),
+        payload: envelope(referralId, "PCC-61", v2("no-show", {
+          appointmentStart: apptFromForm(form),
+          note: pick(r.noshowReason, "no-show") + ". " +
+            pick(r.reschedule, "Attempting to reschedule; will advise."),
         }), [], back) };
     default:
       return null;
@@ -598,7 +634,7 @@ function medicalInitiate(referralId, sampleReferralCda, form) {
   return {
     endpoint: "/360x/inbound",
     kind: "360x-in",
-    payload: envelope(referralId, "PCC-55", buildV2("OMG^O19", referralId),
+    payload: envelope(referralId, "PCC-55", buildV2("request", rich, "medical"),
       [{ id: referralId + "-referral", mime_type: "text/xml", content: referralNoteCda(rich) }],
       { sender: MEDICAL_ADDR, recipient: DENTAL_ADDR }),
   };
@@ -609,7 +645,7 @@ function medicalReply(id, referralId, form) {
   const r = reply(form);
   const acc = renderingProviderOf(form, "medical");   // dentist peer accepts
   switch (id) {
-    case "pcc56-accept": {
+    case "accept": {
       const t = task(referralId, "in-progress");
       t.owner = { display: acc.name };
       if (acc.npi) t.owner.identifier = [{ system: "http://hl7.org/fhir/sid/us-npi", value: acc.npi }];
@@ -617,7 +653,7 @@ function medicalReply(id, referralId, form) {
       if (r.expectedBy) t.restriction = { period: { end: r.expectedBy } };
       return { endpoint: "/ode/task-event", kind: "fhir-out", body: { task: t, result_resources: [] } };
     }
-    case "pcc56-decline": {
+    case "decline": {
       const t = task(referralId, "rejected");
       const code = pick(r.declineReason, "insufficient-info");
       t.statusReason = { coding: [{ system: "urn:ohia:cow:decline-reason", code: code }], text: code };
@@ -634,16 +670,16 @@ function medicalReply(id, referralId, form) {
     }
     case "pcc57-outcome": {
       const res = resultResourcesFromForm(form);
-      const disposition = pick(r.disposition, "cleared");
+      const result = pick(r.outcomeResult, "treatment complete");
       const ci = res.find((x) => x.resourceType === "ClinicalImpression");
-      if (ci) ci.summary = "Disposition: " + disposition + ". " + (r.outcomeNote || ci.summary);
+      if (ci) ci.summary = "Result: " + result + ". " + (r.outcomeNote || ci.summary);
       return { endpoint: "/ode/task-event", kind: "fhir-out",
         body: { task: task(referralId, "completed"), result_resources: res, patient: patient } };
     }
     case "pcc60-appointment":
       return { endpoint: "/ode/appointment-event", kind: "fhir-out",
         body: { referral_id: referralId, no_show: false,
-          appointment_start: apptFromForm(form), appointment_end: dtToV2(r.apptEnd),
+          appointment_start: apptFromForm(form),
           location: pick(r.location, "Main clinic, Suite 200"),
           provider: providerString(acc), appt_type: pick(r.apptType, "in-person") } };
     case "pcc61-noshow":
@@ -657,22 +693,23 @@ function medicalReply(id, referralId, form) {
 }
 
 // PCC-58 Referral Cancellation — an INITIATOR action (Step 1 side). The initiator
-// withdraws the referral: dental-initiated cancels via a FHIR Task change (bridge
-// emits OSU^O51 CA); medical-initiated cancels via an inbound 360X OSU^O51 (CA).
+// asks to stop the referral, and the other side confirms: dental-initiated asks via a FHIR
+// Task change (the bridge emits ORC CA/CA); medical-initiated via an inbound ORC CA/CA.
 function dentalCancel(referralId, form) {
   return { endpoint: "/ode/task-event", kind: "fhir-out",
     body: { task: task(referralId, "cancelled"), result_resources: [] } };
 }
 function medicalCancel(referralId, form) {
   return { endpoint: "/360x/inbound", kind: "360x-in",
-    payload: envelope(referralId, "PCC-58", buildV2("OSU^O51", referralId, "CA"), [],
+    payload: envelope(referralId, "PCC-58", buildV2("cancel-request",
+      richReferral(referralId, form, "medical"), "medical"), [],
       { sender: MEDICAL_ADDR, recipient: DENTAL_ADDR }) };
 }
 
 // Transaction catalog shared with the UI (labels + descriptions per persona).
 const REPLY_CATALOG = [
-  { id: "pcc56-accept", label: "PCC-56 — Accept", tx: "PCC-56" },
-  { id: "pcc56-decline", label: "PCC-56 — Decline", tx: "PCC-56" },
+  { id: "accept", label: "PCC-55 — Accept", tx: "PCC-55" },
+  { id: "decline", label: "PCC-55 — Decline (PCC-56 after an accept)", tx: "PCC-55" },
   { id: "pcc59-interim", label: "PCC-59 — Interim Consultation Note", tx: "PCC-59" },
   { id: "pcc57-outcome", label: "PCC-57 — Referral Outcome", tx: "PCC-57" },
   { id: "pcc60-appointment", label: "PCC-60 — Appointment", tx: "PCC-60" },
@@ -680,21 +717,21 @@ const REPLY_CATALOG = [
 ];
 
 const DENTAL_REPLY_DESC = {
-  "pcc56-accept": "Physician peer accepts — carries the accepting provider (Task.owner), an acknowledgment note, and an expected-by date. Bridge writes Task.status=accepted.",
-  "pcc56-decline": "Physician peer declines with a coded reason (Task.statusReason) + comment. Bridge sets Task.status=rejected and revokes the ServiceRequest.",
-  "pcc59-interim": "Physician peer sends an interim note + finding. Bridge parses the C-CDA to interim resources incl. an Observation (Task.output); businessStatus=interim-results.",
-  "pcc57-outcome": "Physician peer sends the final outcome + clearance disposition. Bridge parses the C-CDA, adds a coded clearance Observation, completes the loop.",
-  "pcc60-appointment": "Physician peer books an appointment (SIU^S12) — start/end, provider, type, location. Bridge writes an Appointment (booked).",
-  "pcc61-noshow": "Physician peer reports a no-show (SIU^S26) with a reason + reschedule note. Bridge writes a Communication.",
+  "accept": "The physician accepts (OSU^O51, ORC OK/IP), with a note. Bridge writes Task.status=accepted.",
+  "decline": "The physician declines (OSU^O51, ORC UA/CA) with a reason (ORC-16) and a comment. Bridge sets Task.status=rejected and revokes the ServiceRequest.",
+  "pcc59-interim": "The physician sends an interim note and finding (OSU^O51, ORC SC/A, with a C-CDA). Bridge parses the C-CDA to resources in Task.output; businessStatus=interim-results.",
+  "pcc57-outcome": "The physician sends the final outcome (OSU^O51, ORC SC/CM, with a C-CDA). Bridge parses the C-CDA, adds the result as an Observation and completes the loop.",
+  "pcc60-appointment": "The physician books an appointment (SIU^S12): time, provider, type, location. Bridge writes an Appointment (booked).",
+  "pcc61-noshow": "The patient did not come (SIU^S26). Bridge writes a Communication.",
 };
 
 const MEDICAL_REPLY_DESC = {
-  "pcc56-accept": "Dental side accepts — accepting provider (Task.owner), acknowledgment note, expected-by. Bridge emits OSU^O51 (IP) + ORC-12/ORC-15/NTE.",
-  "pcc56-decline": "Dental side declines with a coded reason + comment. Bridge emits OSU^O51 (CA) + ORC-16/NTE.",
-  "pcc59-interim": "Dental side sends an interim note + finding. Bridge builds a C-CDA Consultation Note and emits OMG^O19 + document.",
-  "pcc57-outcome": "Dental work complete + clearance disposition. Bridge builds the outcome C-CDA (surfacing degrade notes for CDT/perio) and emits OMG^O19 + document.",
-  "pcc60-appointment": "Dental side books an appointment — start/end, provider, type, location. Bridge emits SIU^S12.",
-  "pcc61-noshow": "Patient no-show + reschedule. Bridge emits SIU^S26 No-Show Notification.",
+  "accept": "The dental side accepts. Bridge emits OSU^O51 (ORC OK/IP); 360X has no field for who accepted or the expected date, so these go as comments (NTE).",
+  "decline": "The dental side declines with a reason. Bridge emits OSU^O51 (ORC UA/CA) with the reason in ORC-16.",
+  "pcc59-interim": "The dental side sends an interim finding. Bridge builds a C-CDA Consultation Note and emits OSU^O51 (ORC SC/A) with the document.",
+  "pcc57-outcome": "The dental work is complete. Bridge builds the outcome C-CDA (with loss notes for dental content) and emits OSU^O51 (ORC SC/CM) with the document.",
+  "pcc60-appointment": "The dental side books an appointment. Bridge emits SIU^S12.",
+  "pcc61-noshow": "The patient did not come to the booked appointment (book one first). Bridge emits SIU^S26.",
 };
 
 module.exports = {
