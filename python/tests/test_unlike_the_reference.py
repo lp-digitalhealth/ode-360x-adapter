@@ -354,6 +354,15 @@ def test_who_said_it_is_recorded(sent):
     assert doc["identifier"][1]["value"].startswith("urn:uuid:") and doc["content"][0]["format"]["code"].startswith("urn:hl7-org:sdwg")
 
 
+@pytest.mark.parametrize("folder", ["01-request-coded", "03c-request-plain-letter"])
+def test_the_author_in_the_record_of_origin_is_a_us_core_resource(folder):
+    need_messages()
+    b = adapter().handle_inbound(envelope(folder))["bundle"]
+    urls = {e["fullUrl"]: e["resource"] for e in b["entry"]}
+    author = next(a for a in one(b, "Provenance")["agent"] if ("author" in json.dumps(a["type"])))
+    assert "us-core" in urls[author["who"]["reference"]]["meta"]["profile"][0]
+
+
 def test_the_letter_form_says_what_kind_of_phone_it_is():
     need_messages()
     p = one(adapter().handle_inbound(envelope("03c-request-plain-letter"))["bundle"], "Patient")

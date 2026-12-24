@@ -636,12 +636,12 @@ class _Request:
     def _provenance(self, told: list[str]) -> dict:
         """Who said it (the author and the practice), who sent it, and who put it into FHIR."""
         res = _build_provenance(told)
-        practice = {"onBehalfOf": _ref(self.practice)} if self.practice and self.practice != self.author else {}
-        if practice:
-            res["agent"][0] |= practice
+        practice = {"onBehalfOf": _ref(self.practice)} if self.practice else {}
+        res["agent"][0] |= practice
         agent = lambda system, code, who: {"type": _code(system, code), "who": _ref(who)}
-        if self.author:
-            res["agent"].append(agent(TERMS + "provenance-participant-type", "author", self.author) | practice)
+        author = self._writer(self.author) if self.author else None
+        if author:
+            res["agent"].append(agent(TERMS + "provenance-participant-type", "author", author) | ({} if author == self.practice else practice))
         if self.practice:
             res["agent"].append(agent("http://hl7.org/fhir/us/core/CodeSystem/us-core-provenance-participant-type",
                                       "transmitter", self.practice))
