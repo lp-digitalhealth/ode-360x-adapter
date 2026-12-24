@@ -1,4 +1,5 @@
 name: ci
+# Every step must be able to fail the build. Do not add `|| true` or skip tests here.
 on: [push, pull_request]
 jobs:
   python:
@@ -8,8 +9,12 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: { python-version: "3.12" }
-      - run: python samples/demo.py        # smoke test (zero deps)
-      - run: pip install -e ".[server,fhir,dev]" && pytest -q || true   # tests (when added)
+      - name: Smoke test (no dependencies)
+        run: python samples/demo.py
+      - name: Install
+        run: pip install -e ".[server,fhir,arex,dev]"
+      - name: Tests
+        run: pytest -q
   java:
     runs-on: ubuntu-latest
     defaults: { run: { working-directory: java } }
@@ -17,7 +22,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: "17" }
-      - run: mvn -q -DskipTests package || true
+      - name: Build and test
+        run: mvn -q -B verify
   dotnet:
     runs-on: ubuntu-latest
     defaults: { run: { working-directory: dotnet } }
@@ -25,4 +31,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
         with: { dotnet-version: "8.0.x" }
-      - run: dotnet build || true
+      - name: Build
+        run: dotnet build
+      - name: Tests
+        run: dotnet run --project tests/Ode.Adapter.Tests

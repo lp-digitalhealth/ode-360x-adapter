@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased — the build fails when a test fails (#12)
+- **Build:** the three jobs no longer end in `|| true`. Python installs the `arex` extra and
+  `pyjwt`, without which 33 tests broke and six test files were skipped. The Java and .NET tests
+  now run.
+
 ## Unreleased — profile names and ARex wording
 - **Python and .NET:** the bridge no longer names `ode-dental-procedure` or
   `ode-perio-observation`. The ODE guide does not define them. The resources are unchanged.
