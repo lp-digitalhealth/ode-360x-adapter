@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased — more of what a note says (#26)
+- **Fixed (clinical), Python:** an allergy that the note marks as inactive was shown as active. An end date still to
+  come was read as over when the note's time has no zone. A priority became a second diagnosis or allergy.
+- **Python:** severity, criticality, directions, reason, dose ranges, timing, body site, comments, and who recorded
+  an entry are carried, as HL7's *C-CDA on FHIR* 2.0.0 says. What is not read is named in the loss notes.
+- A record marked `nullified` is not carried.
+
 ## Unreleased — Python only (documents)
 - Owner decision: the bridge is Python. .NET and Java are out of scope and stay in the repository as they were.
   .NET still builds the older messages, which are not correct 360X; Java builds none.

@@ -64,6 +64,7 @@ Python: `python/ode_adapter/request_to_fhir.py`. Tested with the reference messa
 | An allergy with an end date, or an Allergy Status entry | `resolved` or `inactive` |
 | A record that is `nullified` | not carried, and reported |
 | A drug whose record is `completed` | with an end date still to come: `active`. Without one: `completed`, not on the medication list. Both ask to check: HL7's guide says that it can mean "the prescription is written" |
+| A drug with another status that the bridge does not know, such as `obsolete` | `unknown`, still on the medication list, and a loss note that asks to check |
 | No status entry, and the concern around the entry is completed, aborted or suspended | `inactive`, and a loss note that asks to check |
 | `negationInd` (`true` or `1`) | a problem: `refuted`, and not a reason for the referral; a drug: not listed; an allergy: "No allergy to ..." |
 | An entry that points to one cell of a table | the whole row goes in the `note` of that resource |

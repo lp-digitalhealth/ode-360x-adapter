@@ -335,8 +335,8 @@ class _Request:
     def _clinical(self, what: str, title: str, words: "_Narrative", found: list, build) -> None:
         """One resource for each entry; without entries, one for each line of the text."""
         lines = [line for key, line in words.lines if key not in words.headers]
+        uncoded: list[str] = []
         if found:
-            uncoded = []
             for entry in found:
                 before, words.touched = len(self.entries), {}
                 built = build(entry, words)
@@ -346,6 +346,8 @@ class _Request:
             # Anything in the text that no entry accounts for is kept as text.
             if any(key not in words.used and key not in words.headers for key, _ in words.lines):
                 self._note(title, words.text)
+        elif what != "medications" and self.only_about:
+            self._note(title, words.text)
         else:
             # "None" or "denies ..." is not a problem or a medication. An allergy record can say it.
             said = [x for x in lines if NOTHING.match(x) and what == "allergies"
@@ -381,9 +383,10 @@ class _Request:
         """The problems or allergies, without what is only said about them (a priority, a health status)."""
         def about(o) -> bool:
             code = o.find("v3:code", NS)
-            return code is not None and code.get("code") in ABOUT_AN_ENTRY or self.parents[o].get("typeCode") == "REFR"
+            return code is not None and code.get("code") in ABOUT_AN_ENTRY
         found = _outer(section, "observation")
         rest = [_label(o) for o in found if about(o)]
+        self.only_about = bool(rest) and len(rest) == len(found)    # then the text is not read line by line either
         if rest:
             self.loss.append(f"Section '{title}' has entries that are not problems or allergies but say something about one "
                              f"({'; '.join(dict.fromkeys(rest))}): in the original document only.")
@@ -441,7 +444,7 @@ class _Request:
         for text in _comments(entry, concern, words):
             res.setdefault("note", []).append({"text": f"The sender's comment: {text}"})
         more = []
-        for q in entry.iter(_q("qualifier")):       # for example: laterality, left
+        for q in (x for x in _said_true(entry) if x.tag == _q("qualifier")):       # for example: laterality, left
             parts = (_concept(q.find(f"v3:{t}", NS), None) for t in ("name", "value"))
             more.append(": ".join(p["text"] for p in parts if p))
         if any(more):
@@ -478,14 +481,16 @@ class _Request:
         who, main = (_read_person(e, "assignedPerson", "representedOrganization") for e in
                      (el, self.root.find(".//v3:author/v3:assignedAuthor", NS)))
         npi, other = (w["npi"] if is_npi(w["npi"]) else "" for w in (who, main))
-        name = lambda w: (w["name"].get("family", "").casefold(), " ".join(w["name"].get("given", [])).casefold())
-        differ = bool(who["name"] and main["name"]) and name(who) != name(main)
+        full = lambda w: [w["name"].get(k) for k in ("family", "given", "text")]
+        named = bool(who["name"] and main["name"])
+        same = not named or _one_name(who["name"], main["name"]) if npi and npi == other else (
+            named and full(who) == full(main) and not (npi and other))
         key = (npi, str(who["name"])) if npi else (*mine, str(who["name"]))
         if key in self.recorders:
             return self.recorders[key]
         if not who["npi"] and not who["name"]:
             url = None
-        elif not differ and (npi == other if npi and other else bool(who["name"] and main["name"])):
+        elif same:
             url = self.author
         else:
             if npi and npi == other:
@@ -515,7 +520,9 @@ class _Request:
                     if said in read or _is(said, "48767-8"):
                         walk(said)
                     else:
-                        inside = [_label(x, words) for x in said.findall("v3:entryRelationship/*", NS) if not _is(x, "48767-8")]
+                        # A comment is carried by itself, unless it is about something denied.
+                        inside = [_label(x, words) for x in said.findall(".//v3:entryRelationship/*", NS) if _negated(said) or not _is(x, "48767-8")]
+                        inside += [_said(x) for x in said.findall(".//v3:qualifier/v3:value", NS)] if _negated(said) else []
                         left.append(_label(said, words) + (f" ({', '.join(inside)})" if inside else ""))
         walk(entry)
         for path, what in (("rateQuantity", "rate"), ("maxDoseQuantity", "highest dose"), ("approachSiteCode", "place on the body"),
@@ -534,7 +541,7 @@ class _Request:
             return None
         status, verified, dates = "active", "confirmed", {}
         if obs is not None and self._withdrawn(obs, code["text"]):
-            return code
+            return None
         if obs is not None:
             sites = [x for x in (_concept(t, words) for t in obs.findall("v3:targetSiteCode", NS)) if x]
             for site in sites:
@@ -569,7 +576,7 @@ class _Request:
         extra = []
         if sa is not None:
             if self._withdrawn(sa, code["text"]):
-                return code
+                return None
             if _negated(sa):
                 self.loss.append(f"The sender states that this is not taken: {code['text']}. Not listed as a medication.")
                 for text in _comments(sa, None, words):
@@ -578,25 +585,31 @@ class _Request:
                 return code
             # The entry's text can be the directions. The drug keeps the name that the sender gave its code.
             drug = sa.find(".//v3:manufacturedMaterial/v3:code", NS)
-            named = drug.get("displayName") if drug is not None and not words.of(drug) else None
-            if named and named.lower() not in code["text"].lower():
-                extra.append(f"The sender's text: {code['text']}")
-                code["text"] = named
-                code.pop("_names", None)
             product = _named(sa.find(".//v3:manufacturedMaterial/v3:name", NS))
+            named = (drug.get("displayName") or (product or {}).get("text")) if drug is not None and not words.of(drug) else None
+            if named and named.lower() not in code["text"].lower():
+                if code["text"] not in [c["code"] for c in code.get("coding", [])]:
+                    extra.append(f"The sender's text: {code['text']}")
+                code["text"] = named
+                names = [n for n in code.pop("_names", []) if n.split(": ", 1)[1].lower() != named.lower()]
+                if names:
+                    code["_names"] = names
             if product and product["text"].lower() not in code["text"].lower():
                 extra.append(f"Name of the product: {product['text']}")
         state = sa.find("v3:statusCode", NS) if sa is not None else None
         res = {"resourceType": "MedicationRequest", "_fullUrl": _urn(),
                "meta": {"profile": [US_CORE + "medicationrequest"]},
-               "status": {"completed": "completed", "aborted": "stopped", "suspended": "on-hold", "cancelled": "cancelled"}.get(
-                   state.get("code") if state is not None else "", "active"),
+               "status": {"completed": "completed", "aborted": "stopped", "suspended": "on-hold", "held": "on-hold", "cancelled": "cancelled",
+                          "active": "active", "new": "active", "normal": "active", "": "active"}.get(
+                   state.get("code") or "" if state is not None else "", "unknown"),
                # What the patient takes, as listed by the sender. Not an order placed here.
                "intent": "plan", "reportedBoolean": True,
                "medicationCodeableConcept": code, "subject": _ref(self.patient)} | ({"note": [{"text": t} for t in extra]} if extra else {})
+        if res["status"] == "unknown":
+            self.loss.append(f"{code['text']}: the sender's record is marked \"{state.get('code')}\". Check with the sender whether the patient takes it.")
         if sa is not None:
-            over, until = self._over(sa.find("v3:effectiveTime/v3:high[@value]", NS))
-            if over and res["status"] == "active":
+            over, until = self._over(next((h for h in (x.find("v3:high[@value]", NS) for x in _times(sa)) if h is not None), None))
+            if over and res["status"] in ("active", "unknown"):
                 res["status"] = "completed"
             elif res["status"] == "completed" and not over:
                 # HL7's guide: "completed" can mean that the prescription is written, not that the drug is finished.
@@ -613,7 +626,7 @@ class _Request:
         if sa is not None:
             self._recorded(self.entries[-1]["resource"], sa, words, code["text"])
             self._unread(sa, code["text"], read, words)
-        if res["status"] in ("active", "on-hold"):
+        if res["status"] in ("active", "on-hold", "unknown"):
             self.medications.append(url)
         else:                               # not on the list of current medications
             self.support.append(_ref(url))
@@ -663,10 +676,11 @@ class _Request:
     def _dosage(self, sa, name: str) -> dict:
         how: dict = {}
         repeat: dict = {}
-        period = {k: _date(sa.find(f"v3:effectiveTime/v3:{t}", NS)) for k, t in (("start", "low"), ("end", "high"))}
+        times = _times(sa)
+        period = {k: next((d for d in (_date(x.find(f"v3:{t}", NS)) for x in times) if d), None) for k, t in (("start", "low"), ("end", "high"))}
         if any(period.values()):
             repeat["boundsPeriod"] = {k: v for k, v in period.items() if v}
-        for when in sa.findall("v3:effectiveTime", NS):
+        for when in times:
             every, event, offset = (when.find(f"v3:{t}", NS) for t in ("period", "event", "offset"))
             if every is not None and not every.get("nullFlavor"):
                 least, most = (every, None) if every.get("value") else (every.find("v3:low", NS), every.find("v3:high", NS))
@@ -699,6 +713,9 @@ class _Request:
                 how["text"] = name
                 how["doseAndRate"] = [{"doseQuantity": _amount(dose)}]
         low, high = (sa.find(f"v3:doseQuantity/v3:{t}", NS) for t in ("low", "high"))
+        for x in (low, high):
+            if x is not None and x.get("value") and _number(x.get("value")) is None:
+                self.loss.append(f"{name}: the dose \"{x.get('value')}\" is not a number; see the original document.")
         limits = {k: _amount(x) for k, x in (("low", low), ("high", high)) if x is not None and _number(x.get("value")) is not None}
         if limits:
             how["text"] = name
@@ -739,7 +756,7 @@ class _Request:
         if not code:
             return None
         if obs is not None and self._withdrawn(obs, code["text"]):
-            return code
+            return None
         if obs is not None:
             read.add(_inside(obs, "observation", "33999-4"))
             if not _negated(obs):
@@ -787,7 +804,7 @@ class _Request:
             if how_words and not how:
                 notes.append(f"Severity of {what['text']}, as the sender wrote it: {how_words}")
             onset = _date(seen.find("v3:effectiveTime/v3:low", NS))
-            if how and overall_words and how != overall:
+            if how_words and overall_words and how_words != overall_words and (not how or how != overall):
                 notes.append(f"Severity of the allergy itself, as the sender wrote it: {overall_words}")
             how = how or (None if how_words else overall)
             found.append({"manifestation": [what]} | ({"onset": onset} if onset else {}) | ({"severity": how} if how else {}))
@@ -1091,10 +1108,37 @@ def _numbers(el) -> list[tuple]:
             and (is_npi(i.get("extension") or "") if i.get("root") == NPI_OID else i.get("extension") or i.get("root") not in config.OID_TO_SYSTEM)]
 
 
+def _one_name(a: dict, b: dict) -> bool:
+    """Whether two names under one NPI can be one person's: a middle name or a title may be missing."""
+    def parts(n: dict) -> tuple[set, str, str]:
+        given = " ".join(n.get("given", [])).casefold().split()
+        every = re.findall(r"[^\W\d_]+", " ".join([n.get("family", ""), *given, n.get("text", "")]).casefold())
+        return set(every), n.get("family", "").casefold(), given[0].strip(".") if given else ""
+    (words_a, family_a, first_a), (words_b, family_b, first_b) = parts(a), parts(b)
+    if family_a and family_b:
+        return family_a == family_b and (not first_a or not first_b or first_a.startswith(first_b) or first_b.startswith(first_a))
+    if family_a or family_b:
+        return set(re.findall(r"[^\W\d_]+", f"{family_a or family_b} {first_a or first_b}")) <= (words_b if family_a else words_a)
+    return words_a == words_b
+
+
+def _said_true(el):
+    """The element and all inside it, without what the sender denies."""
+    yield el
+    for child in el:
+        if not _negated(child):
+            yield from _said_true(child)
+
+
 def _comments(entry, concern, words: _Narrative) -> list[str]:
     """Comments anywhere inside an entry, and on the concern around it."""
-    acts = [*entry.iter(_q("act")), *(concern.findall("v3:entryRelationship/v3:act", NS) if concern is not None else [])]
+    acts = [*(x for x in _said_true(entry) if x.tag == _q("act")), *(concern.findall("v3:entryRelationship/v3:act", NS) if concern is not None else [])]
     return list(dict.fromkeys(_words(a, words) for a in acts if _is(a, "48767-8") and not _negated(a) and _words(a, words)))
+
+
+def _times(sa) -> list:
+    """Every time of a drug: also those that one <effectiveTime> puts together from parts."""
+    return [x for t in sa.findall("v3:effectiveTime", NS) for x in (t, *t.iter(_q("comp")))]
 
 
 def _amount(el) -> dict:
@@ -1145,7 +1189,7 @@ def _named(el) -> dict | None:
 
 
 def _number(value: str) -> float | None:
-    return float(value) if re.fullmatch(r"[+-]?\d+(\.\d+)?", (value or "").strip()) else None
+    return float(value) if re.fullmatch(r"[+-]?(\d+(\.\d*)?|\.\d+)", (value or "").strip()) else None
 
 
 def _outer(section, tag: str) -> list:
@@ -1183,7 +1227,7 @@ def _concept(el, words: _Narrative | None, entry=None) -> dict | None:
         text = words.of(el) or (words.of(entry) if entry is not None else "")
         if entry is not None:
             words.of(entry)
-    text = text or el.get("displayName") or (names[0][1] if names else "")
+    text = text or el.get("displayName") or (names[0][1] if names else "") or re.sub(r"\s+", " ", el.text or "").strip()
     if not text and not codings:
         return None
     names = [f"{code}: {name}" for code, name in names if name.lower() not in text.lower()]
