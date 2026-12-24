@@ -37,6 +37,9 @@ NO_KNOWN_ALLERGY = {"414285001": ("429625007", "No known food allergy"),
                     "416098002": ("409137002", "No known drug allergy"),
                     "419199007": ("716186003", "No known allergy")}
 NOTHING = re.compile(r"(no|none|not|nil|nkda|nka|denies|negative|unknown|n/a)\b", re.I)
+# Words about allergies in general, with no substance named. Only these may get a "no known allergy" code.
+NO_ALLERGIES = re.compile(r"(nkda|nka|none|none known|(no|denies|denies any|no known|not known to have)( known)?( drug| food| medication| medicine)?"
+                          r" allerg(y|ies))[\s.]*", re.I)
 # Words that say a line is not a present fact. Such a line is never turned into a resource by itself.
 NOT_NOW = re.compile(r"\b(stopped|discontinued|d/c|no longer|resolved|inactive|former|ended|denies|denied|ruled out|"
                      r"negative for|history of|family|never)\b", re.I)
@@ -463,11 +466,14 @@ class _Request:
             over, since = self._over(obs.find("v3:effectiveTime/v3:high", NS))
             if _negated(obs):
                 over = False
+                said = text or (substance or {}).get("text", "")
+                one = bool(substance and substance.get("coding")) or bool(said and not NO_ALLERGIES.fullmatch(said))
                 if text and not NOTHING.match(text):     # only the substance's name: say that it is none
                     text = f"No allergy to {text}"
                 # Never the code of the allergy itself: the sender says that there is none.
                 none = NO_KNOWN_ALLERGY.get(kind.get("code", "") if kind is not None else "")
-                if substance and substance.get("coding") or not none:
+                # Nor "no known allergy" when one substance is named: there may be others.
+                if one or not none:
                     named = (substance or _concept(kind, words) or {"text": "a substance"})["text"]
                     code = {"text": text or f"No allergy to {named}"}
                 else:

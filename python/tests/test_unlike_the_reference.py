@@ -77,6 +77,20 @@ def test_every_form_of_negation_is_read(negation):
     assert a["code"] == {"text": "No allergy to Penicillin"}
 
 
+@pytest.mark.parametrize("words, kind, code", [
+    ("Latex", "419199007", None), ("No allergy to latex", "419199007", None), ("No known allergy to penicillin", "416098002", None),
+    ("No known allergies.", "419199007", "716186003"), ("NKDA", "416098002", "409137002"), ("No known drug allergies", "416098002", "409137002")])
+def test_no_allergy_to_one_substance_is_never_coded_as_no_allergy_at_all(words, kind, code):
+    entity = "<name>Latex</name>" if words == "Latex" else '<code nullFlavor="NA"/>'
+    b, _ = note("48765-2", f'<paragraph ID="x1">{words}</paragraph>',
+                '<entry><act><entryRelationship><observation negationInd="true"><text><reference value="#x1"/></text>'
+                f'<value xsi:type="CD" code="{kind}" codeSystem="{SNOMED}"/><participant><participantRole><playingEntity>{entity}'
+                '</playingEntity></participantRole></participant></observation></entryRelationship></act></entry>')
+    a = one(b, "AllergyIntolerance")
+    assert [c["code"] for c in a["code"].get("coding", [])] == ([code] if code else [])
+    assert words.rstrip(".").lower() in a["code"]["text"].lower()
+
+
 @pytest.mark.parametrize("high, expected", [('<high value="20260110"/>', "completed"), ('<high value="20991231"/>', "active"), ("", "active")])
 def test_a_drug_with_an_end_date(high, expected):
     b, _ = drug(f'<effectiveTime xsi:type="IVL_TS"><low value="20250101"/>{high}</effectiveTime>')
