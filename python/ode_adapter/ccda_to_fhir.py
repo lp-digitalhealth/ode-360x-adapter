@@ -9,6 +9,7 @@ from __future__ import annotations
 import base64
 import re
 import uuid
+import xml.parsers.expat as expat
 import xml.etree.ElementTree as ET
 
 from . import config
@@ -33,12 +34,17 @@ def _urn() -> str:
 def parse_cda(content: str | bytes):
     """The document's root element. Refuses anything that is not a CDA, and any DTD: a CDA has
     none, and one could make the parser expand it without limit."""
-    opening = content[:4096] if isinstance(content, str) else content[:4096].decode("latin-1")
-    if "<!DOCTYPE" in opening or "<!ENTITY" in opening:
+    def refuse(*_):
         raise ValueError("the document declares a DTD, which a C-CDA never does")
+
+    look = expat.ParserCreate()              # the parser finds it in any encoding, and before it expands anything
+    look.StartDoctypeDeclHandler = refuse
     try:
+        look.Parse(content, True)
         root = ET.fromstring(content)
-    except (ET.ParseError, LookupError, ValueError) as exc:
+    except RecursionError as exc:
+        raise ValueError("the document is nested too deeply") from exc
+    except (ET.ParseError, expat.ExpatError, LookupError, ValueError) as exc:
         raise ValueError(f"the document is not readable XML: {exc}") from exc
     if root.tag != _q("ClinicalDocument"):
         raise ValueError(f"the XML document is not a C-CDA: its root is {root.tag}")
@@ -218,8 +224,13 @@ def _build_patient(role, *, demographics: bool = True) -> dict:
                              for i in ids]
     name = role.find("v3:patient/v3:name", NS)
     if name is not None:
-        res["name"] = [{"family": _text(name.find("v3:family", NS)),
-                        "given": [_text(g) for g in name.findall("v3:given", NS) if _text(g)]}]
+        parts = {t: [_text(x) for x in name.findall(f"v3:{t}", NS) if _text(x)] for t in ("given", "prefix", "suffix")}
+        family = _text(name.find("v3:family", NS))
+        human = ({"family": family} if family else {}) | {k: v for k, v in parts.items() if v}
+        if not human and _text(name):
+            human = {"text": re.sub(r"\s+", " ", _text(name))}
+        if human:
+            res["name"] = [human]
     gender = role.find("v3:patient/v3:administrativeGenderCode", NS)
     if gender is not None and gender.get("code"):
         res["gender"] = {"M": "male", "F": "female"}.get(gender.get("code"), "unknown")

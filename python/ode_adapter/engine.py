@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass
+import re
 from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import quote
@@ -89,6 +90,9 @@ class Adapter:
             raise ValueError(f"Unsupported inbound transaction: {env.transaction}")
         v2 = hl7v2.parse(env.hl7v2)
         event = v2.event
+        for name, what in (("PID", "patient"), ("ORC", "order")):
+            if len(v2.segments.get(name, [])) > 1:
+                raise ValueError(f"the message names more than one {what}; a 360X message is about one referral")
         if not v2.referral_id:
             raise ValueError("the message carries no referral id "
                              "(ORC-2, or SCH-26 for an appointment)")
@@ -107,6 +111,16 @@ class Adapter:
 
     def _inbound_referral_request(self, env: InboundEnvelope, v2: hl7v2.V2Message) -> dict:
         referral_id = v2.referral_id
+        known = self.store.get(referral_id, v2.referral_authority)
+        known = known if known and known.context else None
+        if known and known.received == v2.raw:           # the same message again: nothing new to write
+            known.note("PCC-55 received again; nothing changed")
+            return {"referral_id": referral_id, "transaction": "PCC-55", "event": "request", "action": "already_received",
+                    "task_id": known.task_id, "service_request_id": known.service_request_id,
+                    "loss_notes": known.loss_notes} | ({"file": known.file} if known.file else {})
+        if known and (known.accepted or known.cancellation or known.status not in ("requested", "received")):
+            raise ValueError(f"referral {referral_id} is already under way ({known.business_status or known.status}): "
+                             "a new request with the same number would put it back to the start")
         loss_notes: list[str] = []
         handler = attachments.InboundAttachmentHandler(
             self.config, self.publisher, getattr(self.publisher, "registry", None))
@@ -128,7 +142,8 @@ class Adapter:
             recipient_direct_address=env.recipient_direct_address,
             task_id=task_id, service_request_id=sr_id, status="requested",
             business_status="referral-sent", initiated_by="medical",
-            context=v2.context()))
+            context=v2.context(), received=v2.raw, file=written,
+            history=list(known.history) if known else []))
         # Cache the referral FHIR so the receiving side's inbox shows the full
         # diagnose/treat/bill dataset the C-CDA carried (providers, coverage, dx...).
         ep.add_to_inbox(_produced(bundle))
@@ -150,18 +165,25 @@ class Adapter:
         referral_id = v2.referral_id
         out = {"referral_id": referral_id, "transaction": "PCC-58", "event": "cancel-request"}
         ep = self.store.get(referral_id, v2.referral_authority)
-        if not ep:
-            return {**out, "action": "cancellation_no_episode"}
-        if ep.cancellation:              # the same request again: one Task is enough
+        if ep:
+            _same_patient_as_the_request(ep, v2)
+        if ep and ep.cancellation:              # the same request again: one Task is enough
             return {**out, "action": f"cancellation_already_{ep.cancellation}",
                     "task_id": ep.task_id, "cancellation_task_id": ep.cancellation_task_id}
         orderer = v2.orderer
         task = cow.build_cancellation_task(
-            referral_id, task_ref=f"Task/{ep.task_id}" if ep.task_id else None,
+            referral_id, task_ref=f"Task/{ep.task_id}" if ep and ep.task_id else None,
             patient_name=v2.patient_name,
             requester=(orderer.display() if orderer else "") or v2.sender.name,
             reason=v2.status_reason)
+        if re.fullmatch(r"[0-2](\.\d+)+", v2.referral_authority or ""):    # who gave the number
+            task["identifier"].append({"system": f"urn:oid:{v2.referral_authority}", "value": referral_id})
         response = self.fhir.submit_referral_bundle(_wrap_bundle([task]))
+        if not ep:                       # not known here (for example after a restart): the request is still kept
+            return {**out, "action": "cancellation_no_episode", "resources": [task],
+                    "cancellation_task_id": _ids_from_response(response)[0],
+                    "loss_notes": ["The bridge does not know this referral. The request to cancel is written, "
+                                   "without a link to the referral's Task."]}
         ep.cancellation_task_id, _ = _ids_from_response(response)
         ep.cancellation = "requested"
         ep.note("PCC-58 received: the sender asks to cancel; waiting for the receiver")
@@ -177,6 +199,7 @@ class Adapter:
         referral_id = v2.referral_id
         ep = (self.store.get(referral_id, v2.referral_authority)
               or self._orphan_episode(env, referral_id))
+        _same_patient_as_the_request(ep, v2)
         tx = state_machine.transaction(event, accepted=ep.accepted)
         decision = state_machine.REPLIES[event]
         note = v2.note
@@ -613,6 +636,17 @@ def _sr_id(resources: list[dict]) -> str | None:
         if res.get("resourceType") == "ServiceRequest":
             return res.get("id")
     return None
+
+
+def _same_patient_as_the_request(ep: Episode, v2: hl7v2.V2Message) -> None:
+    """A later message repeats the patient's number. Another number is another patient."""
+    def numbers(pid3: str) -> dict:
+        parts = [cx.split("^") + [""] * 4 for cx in pid3.split("~")]
+        return {p[3]: p[0] for p in parts if p[0] and p[3]}
+    sent = numbers((ep.context.patient if ep.context else "").split("|", 4)[3:4][0]) if ep.context and ep.context.patient.count("|") >= 3 else {}
+    now = numbers(v2.get("PID", 3))
+    if any(sent.get(who, number) != number for who, number in now.items()):
+        raise ValueError(f"the message about referral {ep.referral_id} is about a different patient")
 
 
 def _stamp_provenance(bundle: dict) -> None:

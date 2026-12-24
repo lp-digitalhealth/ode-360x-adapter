@@ -5,7 +5,8 @@
 
 Every referral request of the reference 360X messages (2026-CMS-Connectathon/360x) goes through
 the bridge with the `file` backend, as the package that is really sent where there is one. Each
-file must have no error. A copy broken on purpose must have one: it shows that the guide's own
+file must have no error. So must a harder, made-up note with the first order (`unlike_the_reference.xml`:
+facts that are over, negated, or partly in a table). A copy broken on purpose must have one: it shows that the guide's own
 rules were applied, not skipped. The guide must have been built first (`sushi .` in its folder).
 """
 from __future__ import annotations
@@ -27,6 +28,7 @@ from ode_adapter.plugins.fhir.file_out import FileBackend  # noqa: E402
 
 PACKAGES = ["hl7.fhir.us.core#6.1.0", "hl7.fhir.uv.cow#1.0.0-ballot"]
 BROKEN = "broken-on-purpose"
+HARDER = HERE / "unlike_the_reference.xml"
 
 
 def convert(folder: Path, out: Path) -> None:
@@ -41,6 +43,16 @@ def convert(folder: Path, out: Path) -> None:
     (written,) = (out / folder.name).iterdir()
     written.replace(out / f"{folder.name}.json")
     (out / folder.name).rmdir()
+
+
+def convert_harder(folder: Path, out: Path) -> Path:
+    adapter = Adapter(fhir=FileBackend(output_dir=str(out)), codec=registry.create("codec", "json-envelope"),
+                      outbound=registry.create("transport", "capture"))
+    done = adapter.handle_inbound({
+        "direct_message_id": "", "submission_set_id": "", "sender_direct_address": "", "recipient_direct_address": "",
+        "hl7v2": (folder / "message.hl7").read_bytes().decode("utf-8"),
+        "documents": [{"id": HARDER.name, "mime_type": "text/xml", "content": HARDER.read_text("utf-8")}]})
+    return (out / done["file"]).replace(out / f"{HARDER.stem}.json")
 
 
 def main() -> int:
@@ -59,7 +71,7 @@ def main() -> int:
     out.mkdir(parents=True, exist_ok=True)
     for folder in folders:
         convert(folder, out)
-    files = [out / f"{f.name}.json" for f in folders]
+    files = [*(out / f"{f.name}.json" for f in folders), convert_harder(folders[0], out)]
     broken = json.loads(files[0].read_text("utf-8"))
     for e in broken["entry"]:
         if e["resource"]["resourceType"] in ("ServiceRequest", "Task"):

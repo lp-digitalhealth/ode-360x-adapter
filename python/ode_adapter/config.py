@@ -38,6 +38,7 @@ OID_TO_SYSTEM = {
     "2.16.840.1.113883.6.285": SYS_HCPCS,           # HCPCS Level II
     "2.16.840.1.113883.6.13": SYS_CDT,              # CDT
     "2.16.840.1.113883.6.101": SYS_NUCC,            # NUCC taxonomy
+    "2.16.840.1.113883.3.26.1.1": "http://ncicb.nci.nih.gov/xml/owl/EVS/Thesaurus.owl",     # NCI Thesaurus (routes)
 }
 
 # --- LOINC document type codes (C-CDA on FHIR document profiles) ---

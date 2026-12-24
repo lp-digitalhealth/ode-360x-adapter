@@ -49,10 +49,32 @@ Python: `python/ode_adapter/request_to_fhir.py`. Tested with the reference messa
 | Requested service, no code sent | `ServiceRequest.code.text` |
 | Reason for referral | `ServiceRequest.reasonCode` |
 | "Seen by" date (TQ1-8) | `ServiceRequest.occurrencePeriod.end` |
-| Priority | `ServiceRequest.priority`, only if it was sent as a code |
+| Priority | `ServiceRequest.priority`, from a code, or from a line that says only "Priority: urgent" (or routine, asap, stat) |
+| Who wrote, sent and converted it | `Provenance.agent` (US Core provenance) |
 | Insurance (IN1) | Coverage in `ServiceRequest.insurance` |
 | Any other section | `ServiceRequest.note`, under the section's title |
 | Name the sender gave a code | `text`, or a `note` if the text says something else. Not `coding.display`: that is for the code system's own name |
+
+**Is it a present fact?** A wrong answer here is a clinical one.
+
+| What the sender says | What the bridge writes |
+|---|---|
+| A problem with an end date, an end date "unknown" (`nullFlavor="UNK"`), or a Problem Status entry | `resolved`, `inactive`, `remission` or `recurrence`; the date if it is known |
+| A drug with an end date in the past, or a status of completed, aborted or suspended | `completed`, `stopped` or `on-hold`; one that is over is not on the medication list |
+| An allergy with an end date | `resolved` |
+| `negationInd` (`true` or `1`) | a problem: `refuted`, and not a reason for the referral; a drug: not listed; an allergy: "No allergy to ..." |
+| An entry that points to one cell of a table | the whole row goes in the `note` of that resource |
+| The entry says active and its text says "stopped" or "resolved" | active, as coded, and a loss note that asks to check |
+| A line of plain text with "resolved", "denies", "ruled out", "history of" and the like | no resource: only the note, and a loss note |
+
+**When the bridge refuses (422)**
+
+- Two patients in one message; an order, a document or a later message about a different patient.
+- A new request for a referral that is already accepted or being cancelled. The same message again
+  is answered with `already_received`, and nothing is written.
+
+**Not read:** a second C-CDA in one package (attached only, and reported), race and ethnicity codes,
+and HL7 v2 segments other than MSH, PID, IN1, ORC, TQ1, OBR, NTE, DG1 and AL1 (reported by name).
 
 Billing rail and the Medicare linkage never travel in 360X. The bridge says so in the loss notes and
 does not fill them in.
