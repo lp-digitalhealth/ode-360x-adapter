@@ -1,5 +1,8 @@
 # `spec/` — the language-neutral contract
 
+**The bridge is Python only (owner decision, December 2026).** The Java and .NET code is out of scope and does not follow
+this contract as it now stands.
+
 This directory is the **single source of truth** for every implementation (Python,
 Java, .NET). It is not code; it is the contract that all code must satisfy. A
 contributor implementing a feature in any language implements it against `spec/`,

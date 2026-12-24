@@ -41,4 +41,5 @@ Rules for every message:
 The tests compare the bridge's messages field by field with the reference messages in
 `ohia-test-data`, `2026-CMS-Connectathon/360x/` (`python/tests/test_360x_messages.py`).
 
-**Python only.** The .NET and Java versions still build the older, incorrect messages.
+**Python only.** The .NET version still builds the older, incorrect messages; the Java version builds none.
+Both are out of scope (owner decision, December 2026).

@@ -15,7 +15,8 @@ meritocratic, consensus-based model used by sibling projects (e.g.
 
 The golden rule for all changes: **implement against `spec/`, not against another
 language's code.** `spec/` is the source of truth; the `python/`, `dotnet/`, and
-`java/` trees are independent implementations of that contract.
+`java/` trees are independent implementations of that contract. Only `python/` is maintained: .NET and Java are
+out of scope (owner decision, December 2026).
 
 ## Roles
 

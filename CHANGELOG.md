@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased — Python only (documents)
+- Owner decision: the bridge is Python. .NET and Java are out of scope and stay in the repository as they were.
+  .NET still builds the older messages, which are not correct 360X; Java builds none.
+
 ## Unreleased — a sender signs in (#18)
 - **Python:** `POST /360x/inbound` needs `Authorization: Bearer <token>`, the value of
   `ODE_ADAPTER_INBOUND_TOKEN`. Without that setting every push is refused.
@@ -26,7 +30,7 @@
 - **API:** `/ode/appointment-event` takes `event` (`booked`, `moved`, `cancelled`, `no-show`) and
   needs a time with its zone; `/ode/referral` takes `needed_by`. The bridge refuses to write a
   message about a referral it has no request for.
-- The demo page sends the same messages. .NET and Java are unchanged and still send the old ones.
+- The demo page sends the same messages. .NET is unchanged and still sends the old ones; Java sends none.
 
 ## Unreleased — the build fails when a test fails (#12)
 - **Build:** the three jobs no longer end in `|| true`. Python installs the `arex` extra and

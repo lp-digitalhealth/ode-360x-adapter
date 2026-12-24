@@ -13,6 +13,9 @@ The front door for implementers and contributors.
 - **The IG**: link to the published HL7 FHIR IG (ODE) ← add URL when published
 
 ## Status at a glance
+
+**Python only (owner decision, December 2026).** Java and .NET are out of scope; their columns say what was there.
+
 | Capability | Python | Java | .NET |
 |---|---|---|---|
 | Ports/contract | ✅ | ✅ (interfaces) | ✅ (interfaces) |

@@ -1,5 +1,8 @@
 # Java implementation — STATUS
 
+> **Out of scope (owner decision, December 2026).** The bridge is Python only. This code stays as it was and is not
+> maintained to parity. It builds and reads no 360X messages.
+
 **State: skeleton plus the attachment and test-server pieces. Community-owned. PRs welcome.**
 
 ## Exists

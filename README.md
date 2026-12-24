@@ -13,9 +13,9 @@ container. *(Add the published IG URL here once available.)*
 | Path | What |
 |---|---|
 | `spec/` | **the language-neutral contract** — ports, mappings, conformance, use cases (source of truth) |
-| `python/` | reference implementation (most complete) |
-| `java/` | Java implementation (building to parity; no mapping engine yet — see `java/STATUS.md`) |
-| `dotnet/` | .NET implementation (building to parity — see `dotnet/STATUS.md`) |
+| `python/` | **the bridge** |
+| `java/` | out of scope since December 2026, kept as it was (`java/STATUS.md`) |
+| `dotnet/` | out of scope since December 2026, kept as it was; still sends the older messages (`dotnet/STATUS.md`) |
 | `node/` | dual-persona browser demo UI that drives the bridge's HTTP API |
 | `docker/` | `docker compose up` — FHIR server + adapter + demo UI (Connectathon-in-a-box) |
 | `docs/` | FHIR server comparison and a HAPI/Firely run guide |
