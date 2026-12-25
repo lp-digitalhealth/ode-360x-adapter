@@ -70,7 +70,8 @@ class AuditLog:
         if not self.path:
             return
         entry = {"at": datetime.now(timezone.utc).isoformat(timespec="milliseconds"), "bridge": self.bridge,
-                 "action": action, **{k: v[:200] if isinstance(v, str) else v for k, v in facts.items()}}
+                 "action": action, **{k: v[:200] if isinstance(v, str) else v for k, v in facts.items()
+                                      if isinstance(v, (str, int))}}      # nothing nested: a caller can send that
         self._append(json.dumps({k: v for k, v in entry.items() if v not in (None, "")}).encode() + b"\n")
 
     def _append(self, line: bytes) -> None:
@@ -116,26 +117,31 @@ class AuditLog:
             self._refused += 1
             if self._timer or not self.path:
                 return
-            self._timer = threading.Timer(self.refused_every, self._refused_since, [where])
+            self._timer = threading.Timer(self.refused_every, self._refused_since)
             self._timer.daemon = True
             self._timer.start()
-        atexit.register(self._write_refused, where)
+        atexit.register(self._write_refused)
         self._write_refused(where)
 
-    def _refused_since(self, where: str) -> None:
+    def _refused_since(self) -> None:
         atexit.unregister(self._write_refused)
         with self._lock:
             self._timer = None
         try:
-            self._write_refused(where)
+            self._write_refused()
         except NotAudited as exc:
             log.error("%s", exc)
 
-    def _write_refused(self, where: str) -> None:
+    def _write_refused(self, where: str | None = None) -> None:
         with self._lock:
             count, self._refused = self._refused, 0
         if count:
-            self.write("sign-in-refused", where=where, count=count)
+            try:
+                self.write("sign-in-refused", where=where, count=count)
+            except NotAudited:
+                with self._lock:
+                    self._refused += count           # for the next entry
+                raise
 
 
 def audited(action: str, start):
@@ -153,7 +159,7 @@ def audited(action: str, start):
                 except Exception as exc:
                     refused = isinstance(exc, (KeyError, TypeError, ValueError, NotImplementedError, RecursionError))
                     log.add("finished", result="refused" if refused and not now.left else "failed",
-                            error=type(exc).__name__, error_at=_where(exc), entries_missing=now.missing or None)
+                            error=type(exc).__name__, error_at=where(exc), entries_missing=now.missing or None)
                     raise
                 log.add("finished", result="ok", referral_id=out.get("referral_id"), transaction=out.get("transaction"),
                         event=out.get("event"), outcome=out.get("action") or out.get("business_status"),
@@ -169,7 +175,7 @@ def audited(action: str, start):
     return wrap
 
 
-def _where(exc: BaseException) -> str:
+def where(exc: BaseException) -> str:
     """The place in the code, instead of the words of the error."""
     last = traceback.extract_tb(exc.__traceback__)[-1]
     return f"{Path(last.filename).name}:{last.lineno}"

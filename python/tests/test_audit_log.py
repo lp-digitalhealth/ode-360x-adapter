@@ -17,7 +17,7 @@ from starlette.testclient import TestClient
 import ode_adapter.app as app_module
 from kidney import REFERRAL, envelope, need_messages, package
 from ode_adapter import config, registry
-from ode_adapter.audit import AuditLog, fingerprint
+from ode_adapter.audit import AuditLog, NotAudited, fingerprint
 from ode_adapter.engine import Adapter
 from ode_adapter.stores import CorrelationStore
 from test_referral_record import task, words
@@ -126,8 +126,20 @@ def test_refused_sign_ins_do_not_fill_the_disk(bridge):
         assert bridge.http.get("/episodes/Jane Doe/inbox", headers={"Authorization": "Bearer no"}).status_code == 401
     assert [e["count"] for e in bridge.entries()] == [1]
     time.sleep(0.7)
-    assert [(e["action"], e["where"], e["count"]) for e in bridge.entries()] == [
-        ("sign-in-refused", "/episodes", 1), ("sign-in-refused", "/episodes", 4)]
+    assert [(e["action"], e.get("where"), e["count"]) for e in bridge.entries()] == [
+        ("sign-in-refused", "/episodes", 1), ("sign-in-refused", None, 4)]
+
+
+def test_refused_sign_ins_that_could_not_be_logged_are_counted_later(tmp_path):
+    log = AuditLog(tmp_path / "audit.jsonl")
+    log.path.unlink()
+    log.path.mkdir()
+    with pytest.raises(NotAudited):
+        log.refused("/x")
+    log.refused("/x")
+    log.path.rmdir()
+    log._write_refused()
+    assert json.loads(log.path.read_text())["count"] == 2
 
 
 def test_the_last_refused_sign_ins_are_written_when_the_bridge_stops(tmp_path):
@@ -198,7 +210,7 @@ def test_a_company_can_use_its_own_codec(tmp_path, monkeypatch):
 
 def test_what_a_caller_writes_is_not_logged(bridge):
     bridge.push(package("01-request-coded"))
-    for body in ({"task": task({"text": "Jane Doe"})}, {"task": task("Jane Doe")}):
+    for body in ({"task": {"status": "accepted", "id": {"text": "Jane Doe"}}}, {"task": task({"text": "Jane Doe"})}, {"task": task("Jane Doe")}):
         try:
             bridge.http.post("/ode/task-event", json=body)
         except TypeError:

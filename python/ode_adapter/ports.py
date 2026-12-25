@@ -87,7 +87,8 @@ class FhirBackend(ABC):
 
     # Where `find_by_referral` reads from, for people: fhir-server | file | dry-run.
     reads_from: str = "fhir-server"
-    # False when `update_task_status` and `update_request_status` only answer, and write nothing.
+    # Set to False when `update_task_status` and `update_request_status` write nothing (as the
+    # default `update_request_status` below): the audit log then does not say that they did.
     writes_status: bool = True
 
     def find_by_referral(self, referral_id: str) -> list[dict]:

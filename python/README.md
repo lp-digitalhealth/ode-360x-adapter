@@ -306,7 +306,7 @@ What the bridge did, one JSON object on each line, in `ODE_ADAPTER_AUDIT_FILE` (
 | `finished` | How it ended: `ok`; `refused`, and nothing left the bridge; or `failed` |
 | `records-viewed`, `inbox-viewed` | Someone read the records or an inbox |
 | `image-link-opened`, `image-link-used`, `image-served` | Someone asked for an image, or for the list of images, and the outcome |
-| `sign-in-refused` | A wrong token: at most two entries a minute, with a `count`. A hard stop loses the count of the last minute |
+| `sign-in-refused` | A wrong token: at most two entries a minute, with a `count`; the second one counts all addresses together. A hard stop loses the count of the last minute |
 
 - Entries with the same `work` belong together. They carry the referral and message IDs, the sender
   and receiver, and the number of loss notes.

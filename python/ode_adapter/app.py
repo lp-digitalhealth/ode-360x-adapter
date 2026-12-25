@@ -238,8 +238,12 @@ def episode_inbox(referral_id: str) -> dict:
     except ValueError as exc:                    # two practices use this number
         raise HTTPException(status_code=409, detail=str(exc))
     resources = adapter.fhir.find_by_referral(referral_id)
-    if len(_practices(resources, referral_id)) > 1:       # never two patients in one inbox
-        raise HTTPException(status_code=409, detail=f"referral id {referral_id} was used by more than one practice")
+    practices = _practices(resources, referral_id)
+    if len(practices) > 1:       # never two patients in one inbox
+        raise HTTPException(status_code=409, detail=(
+            f"some of the FHIR with referral id {referral_id} does not say which practice gave the id, so it can be "
+            "about another patient" if "" in practices
+            else f"referral id {referral_id} was used by more than one practice"))
     receipt, receipt_error = None, None
     try:
         receipt = adapter.refresh_receipt(referral_id)

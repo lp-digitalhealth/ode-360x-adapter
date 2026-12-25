@@ -12,6 +12,7 @@ Outbound (ODE Native Task change -> medical 360X):
 from __future__ import annotations
 
 import functools
+import logging
 import re
 import threading
 import uuid
@@ -22,7 +23,7 @@ from urllib.parse import quote
 
 from . import (attachments, ccda_to_fhir, cow, fhir_to_ccda, hl7v2, referral_fhir,
                registry, request_to_fhir, state_machine)
-from .audit import AuditLog, NotAudited, NotRecorded, audited, fingerprint
+from .audit import AuditLog, NotAudited, NotRecorded, audited, fingerprint, where
 from .capability_links import CapabilityLinks, LinkExpired, LinkInvalid
 from .config import (APPOINTMENT_TYPES, DECLINE_REASONS, NOSHOW_REASONS, SYS_NPI, SYS_REFERRAL_ID, Settings,
                      settings as _global_settings)
@@ -30,6 +31,9 @@ from .ports import (ContentFetcher, ContentPublisher, FhirBackend, IheCodec,
                     IheOutboundTransport)
 from .stores import CorrelationStore, Directory, Episode, SqliteStore
 from .xdm import InboundEnvelope, OutboundEnvelope, XdmDocument
+
+
+log = logging.getLogger("ode_adapter")
 
 
 @dataclass
@@ -221,7 +225,7 @@ class Adapter:
             patient_name=v2.patient_name,
             requester=(orderer.display() if orderer else "") or v2.sender.name,
             reason=v2.status_reason)
-        _say_whose([task], referral_id, v2.referral_authority)
+        _say_whose([task], referral_id, (ep.authority if ep else None) or v2.referral_authority)
         response = self._fhir("submit_referral_bundle", _wrap_bundle([task]))
         if not ep:                       # not known here (for example after a restart): the request is still kept
             return {**out, "action": "cancellation_no_episode", "resources": [task],
@@ -260,7 +264,7 @@ class Adapter:
                 cda, referral_id=referral_id, interim=(event == "interim"))
             _stamp_provenance(bundle)
             produced = _produced(bundle)
-            _say_whose(produced, referral_id, v2.referral_authority)
+            _say_whose(produced, referral_id, ep.authority)
             self._fhir("submit_referral_bundle", bundle)
             if note:                     # the sender's own words; nothing is made up
                 build = (cow.interim_observation if event == "interim"
@@ -269,14 +273,15 @@ class Adapter:
         elif event.startswith("appointment-"):
             appt, loss_notes = self._appointment_from_v2(ep, v2, event, note)
             produced = [appt]
-            _say_whose(produced, referral_id, v2.referral_authority)
-            self._fhir("submit_referral_bundle", _wrap_bundle(produced))
+            bundle = _wrap_bundle(produced)     # first: it finds the appointment's own id by its place
+            _say_whose(produced, referral_id, ep.authority)
+            self._fhir("submit_referral_bundle", bundle)
         elif event == "no-show":
             produced = [cow.build_communication(
                 referral_id, None, task_ref,
                 reason="Patient did not attend the scheduled appointment (no-show).",
                 reschedule=note)]
-            _say_whose(produced, referral_id, v2.referral_authority)
+            _say_whose(produced, referral_id, ep.authority)
             self._fhir("submit_referral_bundle", _wrap_bundle(produced))
         elif event == "accept":
             owner = cow.practice_reference(v2.sender.name, v2.sender.oid)
@@ -617,6 +622,7 @@ class Adapter:
         try:
             result = self.fetcher.pull(mid, claims["b"], [entry])
         except Exception as exc:
+            log.error("an attachment could not be fetched: %s at %s", type(exc).__name__, where(exc))
             links.record(tid, mid, entry.id, f"failed:{type(exc).__name__}", requester)
             return Retrieval("unavailable", 502, "The attachment could not be retrieved.")
         obj = result.objects[0] if result.objects else None
