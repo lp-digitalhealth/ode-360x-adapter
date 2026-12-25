@@ -233,7 +233,7 @@ ode-360x-adapter/
 │   │   ├── referral_fhir.py   structured intake -> rich FHIR referral Bundle
 │   │   ├── hl7v2.py           Layer 1: minimal v2 parse/build (+ reply fields)
 │   │   ├── xdm.py             Layer 1: envelope models (in/out)
-│   │   ├── stores.py          correlation store (episode + inbox) + directory
+│   │   ├── stores.py          the record of each referral (memory or SQLite) + directory
 │   │   ├── attachments.py     attachments through the engine (inbound + outbound)
 │   │   ├── capability_links.py  signed, expiring capability links
 │   │   ├── arex_common.py  arex_jwt.py  arex_client.py  arex_server.py   ARex consumer + content server

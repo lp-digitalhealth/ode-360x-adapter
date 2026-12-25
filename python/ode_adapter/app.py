@@ -30,6 +30,7 @@ from .arex_server import build_router
 from .config import settings
 from .engine import Adapter
 from .ports import BackendError
+from .stores import NotRecorded
 
 app = FastAPI(title="360/ODE Adapter (OHIA reference)", version="0.1.0")
 adapter = Adapter.from_config()
@@ -39,6 +40,11 @@ adapter = Adapter.from_config()
 async def _backend_error(_request: Request, exc: BackendError):
     # 502 = the ODE Native backend refused/failed (never echoes credentials).
     return JSONResponse({"detail": str(exc)}, status_code=502)
+
+
+@app.exception_handler(NotRecorded)
+async def _not_recorded(_request: Request, exc: NotRecorded):
+    return JSONResponse({"detail": str(exc)}, status_code=500)
 
 
 def mount_arex(application: FastAPI, adp: Adapter) -> None:
@@ -198,6 +204,16 @@ def episodes() -> dict:
     return {"episodes": adapter.store.all()}
 
 
+def _practices(resources: list[dict], referral_id: str) -> set[str]:
+    """Who assigned this referral id, as the resources say it beside the id."""
+    found = set()
+    for r in resources:
+        ids = r.get("identifier") or []
+        found |= {i["system"] for i in (ids if isinstance(ids, list) else [ids])
+                  if i.get("value") == referral_id and i.get("system", "").startswith("urn:oid:")}
+    return found
+
+
 @app.get("/episodes/{referral_id}/inbox")
 def episode_inbox(referral_id: str) -> dict:
     """The FHIR of this referral, read back from where the bridge wrote it: the FHIR server, or
@@ -208,6 +224,8 @@ def episode_inbox(referral_id: str) -> dict:
     except ValueError as exc:                    # two practices use this number
         raise HTTPException(status_code=409, detail=str(exc))
     resources = adapter.fhir.find_by_referral(referral_id)
+    if len(_practices(resources, referral_id)) > 1:       # never two patients in one inbox
+        raise HTTPException(status_code=409, detail=f"referral id {referral_id} was used by more than one practice")
     receipt, receipt_error = None, None
     try:
         receipt = adapter.refresh_receipt(referral_id)

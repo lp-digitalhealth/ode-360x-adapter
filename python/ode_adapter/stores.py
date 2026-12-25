@@ -4,11 +4,12 @@ The bridge passes clinical data on and does not keep it. For each referral it ke
 it needs to match the next message and to write one: see `Episode`.
 
 `CorrelationStore` holds the records in memory; `SqliteStore` holds them in a file, so they
-outlive a restart. To use another database, subclass `CorrelationStore` and replace the four
+outlive a restart. To use another database, subclass `CorrelationStore` and replace the
 methods marked "storage", then pass the store to `Adapter(store=...)`.
 """
 from __future__ import annotations
 
+import copy
 import json
 import os
 import sqlite3
@@ -42,7 +43,9 @@ class Episode:
     # Which side opened this episode in the harness: "dental" or "medical".
     initiated_by: str | None = None
     created: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
-    # When the referral was closed. The record is deleted a set time after this.
+    # Who assigned the referral id (an OID), as the message said it.
+    authority: str = ""
+    # When the referral was first closed. The record is deleted a set time after this.
     closed: str | None = None
     history: list[str] = field(default_factory=list)
     # ARex manifests the bridge published for this episode (inbound images).
@@ -64,12 +67,16 @@ class Episode:
     # The appointment last notified: {"id", "authority", "start", "end", "provider"}.
     appointment: dict | None = None
 
+    def __post_init__(self):
+        if self.context:
+            self.authority = self.context.authority
+
     def note(self, msg: str) -> None:
         self.history.append(f"{datetime.now(timezone.utc).isoformat()} {msg}")
 
-    @property
-    def authority(self) -> str:
-        return self.context.authority if self.context else ""
+
+class NotRecorded(RuntimeError):
+    """The work is done (a message sent, FHIR written) and its record could not be saved."""
 
 
 class CorrelationStore:
@@ -86,37 +93,51 @@ class CorrelationStore:
         self._episodes: dict[tuple[str, str], Episode] = {}
 
     def save(self, ep: Episode) -> Episode:
-        ep.closed = (ep.closed or _now()) if ep.status in CLOSED else None
-        self._put(ep)
+        """A record without a request (an answer to a referral that the bridge does not know) can
+        not be used to write a message, so its time runs from the start."""
+        if ep.status in CLOSED or not ep.context:
+            ep.closed = ep.closed or _now()
+        try:
+            self._put(ep)
+        except Exception as exc:
+            raise NotRecorded(f"referral {ep.referral_id}: this was done, but the bridge could not save its "
+                              "record of it. Do not send it again before you have checked.") from exc
         self.delete_old()
         return ep
 
     def get(self, referral_id: str, authority: str | None = None) -> Episode | None:
         """Without an authority (the FHIR side does not carry one), the id alone must be
         enough: two practices using the same number is an error, not a guess."""
+        if not referral_id:
+            return None
         self.delete_old()
-        found = {e.authority: e for e in self._find(referral_id)}
+        found = self._find(referral_id)
         if authority:
-            return found.get(authority) or found.get("")
+            return next((e for e in found if e.authority == authority), None)
+        found = [e for e in found if e.context] or found     # a request counts before a stray answer
         if len(found) > 1:
             raise ValueError(f"referral id {referral_id} was used by more than one practice")
-        return next(iter(found.values()), None)
+        return found[0] if found else None
 
     def all(self) -> list[dict]:
         self.delete_old()
-        return [asdict(e) for e in self._find()]
+        return [asdict(e) for e in self._all()]
 
     def delete_old(self) -> None:
         """Delete what was closed longer ago than `keep_days`. Runs whenever the store is used."""
-        self._delete_closed_before(_now(-self.keep_days))
+        self._delete_closed_before(_now(-min(self.keep_days, 36500)))
 
     # ------------------------------ storage ------------------------------ #
     def _put(self, ep: Episode) -> None:
-        self._episodes[(ep.referral_id, ep.authority)] = ep
+        """Add the record, or replace the one with the same referral id and authority."""
+        self._episodes[(ep.referral_id, ep.authority)] = copy.deepcopy(ep)
 
-    def _find(self, referral_id: str | None = None) -> list[Episode]:
-        """The records with this referral id, or all of them, oldest first."""
-        return [e for (rid, _), e in list(self._episodes.items()) if referral_id in (None, rid)]
+    def _find(self, referral_id: str) -> list[Episode]:
+        """The records with this referral id: copies, not what is stored."""
+        return [e for e in self._all() if e.referral_id == referral_id]
+
+    def _all(self) -> list[Episode]:
+        return copy.deepcopy(list(self._episodes.values()))
 
     def _delete_closed_before(self, when: str) -> None:
         for key, e in list(self._episodes.items()):
@@ -131,14 +152,18 @@ class SqliteStore(CorrelationStore):
     """The referral records in one SQLite file, which one bridge at a time can use.
 
     The file is not encrypted, and it identifies patients: keep it on an encrypted disk. Only the
-    user the bridge runs as can read it, and what is deleted is overwritten.
+    user the bridge runs as can read it (on Windows, set that on its folder), and what is deleted
+    is overwritten.
     """
 
     def __init__(self, path: str | Path, keep_days: float = 90):
         super().__init__(keep_days)
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        os.close(os.open(self.path, os.O_CREAT | os.O_RDWR, 0o600))
+        try:
+            os.close(os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600))
+        except FileExistsError:          # never open it here: to close it again would drop SQLite's lock
+            os.chmod(self.path, 0o600)
         self._lock = threading.Lock()
         self._db = sqlite3.connect(self.path, isolation_level=None, check_same_thread=False, timeout=2)
         try:
@@ -159,14 +184,19 @@ class SqliteStore(CorrelationStore):
 
     def _put(self, ep: Episode) -> None:
         with self._lock:
-            self._db.execute("INSERT INTO referral VALUES (?, ?, ?, ?) ON CONFLICT DO UPDATE SET "
+            self._db.execute("INSERT INTO referral VALUES (?, ?, ?, ?) ON CONFLICT (referral_id, authority) DO UPDATE SET "
                              "closed = excluded.closed, record = excluded.record",
-                             (ep.referral_id, ep.authority, ep.closed, json.dumps(asdict(ep), ensure_ascii=False)))
+                             (ep.referral_id, ep.authority, ep.closed, json.dumps(asdict(ep))))
 
-    def _find(self, referral_id: str | None = None) -> list[Episode]:
+    def _find(self, referral_id: str) -> list[Episode]:
+        return self._select("WHERE referral_id = ?", referral_id)
+
+    def _all(self) -> list[Episode]:
+        return self._select("ORDER BY rowid")
+
+    def _select(self, where: str, *values) -> list[Episode]:
         with self._lock:
-            rows = self._db.execute("SELECT record FROM referral WHERE ?1 IS NULL OR referral_id = ?1 "
-                                    "ORDER BY rowid", (referral_id,)).fetchall()
+            rows = self._db.execute(f"SELECT record FROM referral {where}", values).fetchall()
         return [_read(json.loads(row[0])) for row in rows]
 
     def _delete_closed_before(self, when: str) -> None:
@@ -184,15 +214,16 @@ def _now(days: float = 0) -> str:
 
 def _read(record: dict) -> Episode:
     """A record from another version of the bridge can have a field that this one does not know."""
-    ep = Episode(**{f.name: record[f.name] for f in fields(Episode) if f.name in record})
-    if ep.context:
-        c = ep.context
-        ep.context = ReferralContext(**c | {
-            "orderer": Provider(**c["orderer"]) if c["orderer"] else None,
-            "initiator": Party(**c["initiator"]), "recipient": Party(**c["recipient"])})
-    if ep.appointment and ep.appointment.get("provider"):
-        ep.appointment["provider"] = Provider(**ep.appointment["provider"])
-    return ep
+    def make(kind, values):
+        return values and kind(**{f.name: values[f.name] for f in fields(kind) if f.name in values})
+    c, booked = record.get("context"), record.get("appointment")
+    if c:
+        c = make(ReferralContext, c | {"orderer": make(Provider, c["orderer"]),
+                                       "initiator": make(Party, c["initiator"]),
+                                       "recipient": make(Party, c["recipient"])})
+    if booked:
+        booked = booked | {"provider": make(Provider, booked.get("provider"))}
+    return make(Episode, record | {"context": c, "appointment": booked})
 
 
 class Directory:

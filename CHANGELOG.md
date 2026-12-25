@@ -6,6 +6,8 @@
   only. `GET /episodes/{id}/inbox` reads from the FHIR server or the file; in a dry run it is empty.
 - A record is deleted 90 days after its referral closes (`ODE_ADAPTER_STORE_KEEP_DAYS`).
 - **Docker:** the record is in the volume `/data`.
+- **Fixed:** an answer that came before its request blocked the referral, and could be matched to another practice.
+  The inbox refuses a number that two practices use.
 
 ## Unreleased — newest reference messages
 - **Build:** tests against `ohia-test-data` `25d6583`, where every NPI is a safe test number.

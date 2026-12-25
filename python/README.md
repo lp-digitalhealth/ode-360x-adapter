@@ -133,7 +133,7 @@ file, in the same shape as the server's own `clients.json`:
 (`--live` fetches the identity and key for you.) Read the result:
 `GET /episodes/{referral_id}/inbox` returns the receipt (`state`: `submitted` →
 `pending` → `complete` | `failed` | `interrupted`, plus `findings` and per-object
-status) and the episode's loss notes; receipt findings are loss notes too.
+status) with its loss notes. The loss notes of the conversion are in the answer to the message only.
 
 Delivery (`ODE_ADAPTER_ODE_DELIVERY`): `receive` (default) `POST /ode/receive/{use_case}`
 with the ARex callback and a receipt; `hie` `POST /hie/connie/fhir`; `store`
@@ -277,15 +277,18 @@ match the next message and to write one.
 | `ODE_ADAPTER_STORE_FILE` | `./ode-data/referrals.sqlite3` | The SQLite file. Empty: in memory only, and lost at a restart |
 | `ODE_ADAPTER_STORE_KEEP_DAYS` | `90` | Days to keep a record after its referral closes (completed, declined or cancelled) |
 
-- **It identifies patients.** The file is not encrypted: keep it on an encrypted disk, and back it up
-  like other patient data. Only the user that the bridge runs as can read it.
+- **It identifies patients.** The file is not encrypted: keep it on an encrypted disk. Only the user
+  that the bridge runs as can read it; on Windows, set that on its folder.
+- **To back it up, stop the bridge first.** The file is locked while the bridge runs.
 - **One bridge for each file.** A second process on the same file does not start. Do not use
   `--workers`.
+- An answer `500` that says "could not save its record" means that the work **was done**. Do not send
+  it again before you have checked.
 - Old records are deleted when the bridge starts and whenever it is used, not by a clock. A referral
   that never closes is never deleted.
 - After a record is deleted, a late message about that referral is treated as one that the bridge
   does not know.
-- **Your own database:** subclass `CorrelationStore` (`stores.py`), replace its four storage methods,
+- **Your own database:** subclass `CorrelationStore` (`stores.py`), replace its storage methods,
   and pass it to `Adapter(store=...)`.
 
 ---

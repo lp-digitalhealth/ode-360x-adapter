@@ -5,9 +5,13 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import stat
+import subprocess
+import sys
 import threading
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import pytest
 
@@ -40,8 +44,8 @@ def task(status: str) -> dict:
             "identifier": [{"system": config.SYS_REFERRAL_ID, "value": REFERRAL}]}
 
 
-def episode(rid="R-1", authority="1.2.3", **kw) -> Episode:
-    return Episode(rid, "<m@x>", "s", "a@x", "b@y", context=ReferralContext(
+def episode(rid="R-1", authority="1.2.3", submission_set="s", context_less=False, **kw) -> Episode:
+    return Episode(rid, "<m@x>", submission_set, "a@x", "b@y", context=None if context_less else ReferralContext(
         rid, authority, f"{rid}^^{authority}^ISO", "PID|1", Provider("1", "Voss"), Party("A", "1"), Party("B", "2")), **kw)
 
 
@@ -154,8 +158,8 @@ def test_every_way_to_close(status):
     first = ep.closed
     store.save(ep)
     assert first and ep.closed == first            # another message does not start the time again
-    ep.status = "in-progress"
-    assert store.save(ep).closed is None
+    ep.status = "in-progress"                      # a late message does not keep the record for good
+    assert store.save(ep).closed == first
 
 
 def test_two_practices_with_the_same_number(path):
@@ -212,10 +216,114 @@ def test_one_file_is_for_one_bridge(path):
     with pytest.raises(RuntimeError, match="in use by another bridge"):
         SqliteStore(path)
     first.save(episode())
+    code = f"from ode_adapter.stores import SqliteStore; SqliteStore({str(path)!r})"     # another process
+    other = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, cwd=Path(__file__).parents[1])
+    assert other.returncode and "in use by another bridge" in other.stderr
+
+
+@pytest.mark.parametrize("task_id", [{"id": None}, {"identifier": [{"system": config.SYS_REFERRAL_ID, "value": None}]}])
+def test_an_empty_number_is_no_referral(path, task_id):
+    need_messages()
+    for store in both(path):
+        a = bridge(store)
+        a.handle_inbound(envelope("01-request-coded"))
+        assert store.get(None) is None and store.get("") is None
+        with pytest.raises(ValueError, match="no request on record"):
+            a.handle_task_event({"resourceType": "Task", "status": "rejected"} | task_id)
+        assert not a.outbound.sent
+
+
+def test_an_answer_before_its_request_does_not_block_it(path):
+    need_messages()
+    a = bridge(SqliteStore(path))
+    a.handle_inbound(envelope("04-accept"))
+    assert a.store.get(REFERRAL, "9.9.9") is None              # another practice's number
+    a.store.save(episode(REFERRAL, context_less=True))         # an answer that did not say whose number
+    a.handle_inbound(envelope("01-request-coded"))
+    assert a.handle_task_event(task("accepted"))["event"] == "accept"
+
+
+def test_an_answer_to_an_unknown_referral_is_not_kept_for_good(path):
+    need_messages()
+    a = bridge(SqliteStore(path))
+    a.handle_inbound(envelope("04-accept"))
+    ep = a.store.get(REFERRAL)
+    assert ep.closed and ep.authority
+    a.handle_inbound(envelope("04-accept"))                    # the next answer finds it
+    assert len(a.store.all()) == 1 and len(a.store.get(REFERRAL).history) == 3
+
+
+@pytest.mark.parametrize("answer, status", [("accepted", "cancelled"), ("rejected", "completed")])
+def test_a_cancellation_with_a_restart_before_every_step(path, answer, status):
+    need_messages()
+    from kidney import MESSAGES
+    ask = next(p.name for p in sorted(MESSAGES.iterdir()) if "cancel-request" in p.name)
+    a = bridge(SqliteStore(path))
+    a.handle_inbound(envelope("01-request-coded") | {"transaction": "PCC-56"})
+    a = restarted(a, path)
+    assert "the envelope said PCC-56" in a.store.get(REFERRAL).history[-1]
+    abort = a.handle_inbound(envelope(ask))["resources"][0]
+    a = restarted(a, path)
+    assert a.handle_inbound(envelope(ask))["action"] == "cancellation_already_requested"
+    a.handle_task_event(task(answer) | {"code": abort["code"]})
+    a = restarted(a, path)
+    if answer == "rejected":
+        with pytest.raises(ValueError, match="no cancellation is waiting"):
+            a.handle_task_event(task(answer) | {"code": abort["code"]})
+        a.handle_task_event(task("completed"), result_resources=[])
+    assert a.store.get(REFERRAL).status == status
+
+
+def test_our_own_request_to_cancel_after_a_restart(path):
+    a = bridge(SqliteStore(path))
+    a.handle_referral_initiation(referral_id=REFERRAL, reason_text="Evaluation", service_request={"requester": {"display": "Dr. Test"}}, patient={
+        "identifier": [{"system": "urn:oid:2.999.1.1", "value": "7"}], "name": [{"family": "Test"}]})
+    a.handle_task_event(task("cancelled"))
+    assert restarted(a, path).store.get(REFERRAL).cancellation == "requested"
+
+
+def test_a_record_that_could_not_be_saved_is_reported(path, monkeypatch):
+    from starlette.testclient import TestClient
+    import ode_adapter.app as app_module
+    need_messages()
+    a = bridge(SqliteStore(path))
+    a.handle_inbound(envelope("01-request-coded"))
+
+    def full(_):
+        raise OSError("disk full")
+    a.store._put = full
+    monkeypatch.setattr(app_module, "adapter", a)
+    monkeypatch.setattr(app_module.settings, "inbound_token", "")
+    r = TestClient(app_module.app).post("/ode/task-event", json={"task": task("accepted")})
+    assert r.status_code == 500 and "this was done" in r.json()["detail"] and len(a.outbound.sent) == 1
+
+
+def test_odd_text_and_a_record_of_a_newer_version(path):
+    store = SqliteStore(path)
+    ep = episode(submission_set="\ud800")
+    store.save(ep)
+    record = json.loads(store._db.execute("SELECT record FROM referral").fetchone()[0])
+    record["new"] = record["context"]["new"] = record["context"]["orderer"]["new"] = 1
+    store._db.execute("UPDATE referral SET record = ?", (json.dumps(record),))
+    assert store.get("R-1") == ep
+    CorrelationStore(1e9).save(episode())                       # "for good"
+
+
+def test_the_demo_runs_twice(tmp_path):
+    root = Path(__file__).parents[1]
+    for name in ("ode_adapter", "samples", "tools"):
+        shutil.copytree(root / name, tmp_path / name)
+    for _ in range(2):
+        subprocess.run([sys.executable, "samples/demo.py"], cwd=tmp_path, check=True, capture_output=True,
+                       env={k: v for k, v in os.environ.items() if k not in ("ODE_ADAPTER_STORE_FILE", "PYTHONPATH")})
+    assert not (tmp_path / "ode-data").exists()
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX permissions")
 def test_only_the_bridge_can_read_the_file(path):
+    path.parent.mkdir(mode=0o700)
+    path.touch(0o644)                              # one that was open to others
+    path.chmod(0o644)
     SqliteStore(path).save(episode())
     assert {stat.S_IMODE(p.stat().st_mode) for p in path.parent.iterdir()} == {0o600}
     assert stat.S_IMODE(path.parent.stat().st_mode) == 0o700
@@ -249,4 +357,8 @@ def test_the_inbox_is_read_from_the_file(tmp_path, monkeypatch):
     inbox = client.get(f"/episodes/{REFERRAL}/inbox").json()
     assert inbox["source"] == "file" and len(inbox["resources"]) == len(out["bundle"]["entry"]) + 1
     a.store.save(episode(REFERRAL, "9.9.9"))
+    assert client.get(f"/episodes/{REFERRAL}/inbox").status_code == 409
+    a.store = CorrelationStore()                   # the records are deleted, and the files are not
+    fhir.submit_referral_bundle({"entry": [{"resource": {"resourceType": "ServiceRequest", "identifier": [
+        {"system": config.SYS_REFERRAL_ID, "value": REFERRAL}, {"system": "urn:oid:9.9.9", "value": REFERRAL}]}}]})
     assert client.get(f"/episodes/{REFERRAL}/inbox").status_code == 409

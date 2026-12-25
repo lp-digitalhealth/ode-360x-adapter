@@ -220,7 +220,7 @@ class Adapter:
         placed the referral."""
         referral_id = v2.referral_id
         ep = (self.store.get(referral_id, v2.referral_authority)
-              or self._orphan_episode(env, referral_id))
+              or self._orphan_episode(env, v2))
         _same_patient_as_the_request(ep, v2)
         tx = state_machine.transaction(event, accepted=ep.accepted)
         decision = state_machine.REPLIES[event]
@@ -308,11 +308,12 @@ class Adapter:
                         "for both on a booked appointment; none was made up.")
         return appt, loss
 
-    def _orphan_episode(self, env: InboundEnvelope, referral_id: str) -> Episode:
+    def _orphan_episode(self, env: InboundEnvelope, v2: hl7v2.V2Message) -> Episode:
         """A reply arrived without a tracked initiation (harness simulates a reply in
         isolation). Open a minimal episode so the loop still correlates."""
         ep = Episode(
-            referral_id=referral_id,
+            referral_id=v2.referral_id,
+            authority=v2.referral_authority or "",
             direct_message_id=env.direct_message_id,
             submission_set_id=env.submission_set_id,
             sender_direct_address=env.sender_direct_address,
