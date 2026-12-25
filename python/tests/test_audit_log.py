@@ -1,0 +1,202 @@
+"""The audit log: what happened, never what a message says about the patient."""
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import os
+import stat
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+from starlette.testclient import TestClient
+
+import ode_adapter.app as app_module
+from kidney import REFERRAL, envelope, need_messages, package
+from ode_adapter import config, registry
+from ode_adapter.audit import AuditLog, fingerprint
+from ode_adapter.engine import Adapter
+from ode_adapter.stores import CorrelationStore
+from test_referral_record import task, words
+
+
+class Bridge:
+    def __init__(self, tmp_path, monkeypatch, codec="xdm-zip", fhir="file"):
+        self.log, self.out = tmp_path / "kept" / "audit.jsonl", tmp_path / "out"
+        kw = {"output_dir": str(self.out)} if fhir == "file" else {"dry_run": True}
+        self.adapter = Adapter(fhir=registry.create("fhir", fhir, **kw), codec=registry.create("codec", codec),
+                               outbound=registry.create("transport", "capture"), store=CorrelationStore(),
+                               audit=AuditLog(self.log, "test-bridge"))
+        monkeypatch.setattr(app_module, "adapter", self.adapter)
+        monkeypatch.setattr(app_module.settings, "inbound_token", "s3cret")
+        self.http = TestClient(app_module.app, headers={"Authorization": "Bearer s3cret"})
+
+    def entries(self) -> list[dict]:
+        return [json.loads(line) for line in self.log.read_text("ascii").splitlines()]
+
+    def push(self, body):
+        return self.http.post("/360x/inbound", content=body, headers={"Content-Type": "application/zip"})
+
+
+@pytest.fixture
+def bridge(tmp_path, monkeypatch):
+    need_messages()
+    return Bridge(tmp_path, monkeypatch)
+
+
+def test_a_message_in_and_its_answer(bridge):
+    sent = package("01-request-coded")
+    answer = bridge.push(sent).json()
+    got = bridge.entries()
+    assert [e["action"] for e in got] == ["360x-received", "fhir-handed-on", "finished"]
+    assert len({e["work"] for e in got}) == 1 and {e["bridge"] for e in got} == {"test-bridge"} and all(e["at"] for e in got)
+    assert got[0]["sha256"] == hashlib.sha256(sent).hexdigest()
+    # the FHIR in the answer, and the file, have the logged fingerprint
+    written = json.loads((bridge.out / answer["file"]).read_text("utf-8"))
+    assert got[1]["sha256"] == fingerprint(written) == fingerprint(answer["bundle"]) and got[1]["to"] == "file"
+    end = got[2]
+    assert (end["result"], end["referral_id"], end["event"], end["transaction"]) == ("ok", REFERRAL, "request", "PCC-55")
+    assert end["loss_notes"] == len(answer["loss_notes"]) > 0
+    assert end["message_id"] and end["authority"] and end["sender"] and end["recipient"]
+
+    out = bridge.http.post("/ode/task-event", json={"task": task("accepted")}).json()
+    got = bridge.entries()[3:]
+    assert [e["action"] for e in got] == ["task-changed", "360x-sent", "finished"]
+    assert got[0]["status"] == "accepted" and got[0]["referral_id"] == REFERRAL
+    assert got[1]["sha256"] == hashlib.sha256(base64.b64decode(out["packaged"]["content"])).hexdigest()
+    assert (got[1]["transaction"], got[1]["event"], got[1]["to"]) == ("PCC-55", "accept", "capture")
+    assert got[1]["sender"] == end["recipient"] and got[1]["message_id"] != end["message_id"]
+
+
+def test_no_clinical_content_is_logged(tmp_path, monkeypatch):
+    need_messages()
+    b = Bridge(tmp_path, monkeypatch, codec="json-envelope", fhir="generic-r4")
+    out = b.adapter.handle_inbound(envelope("01-request-coded"))
+    b.adapter.handle_task_event(task("completed") | {"note": [{"text": "A note about the visit"}]}, result_resources=[
+        {"resourceType": "Observation", "status": "final", "valueString": "Pocket of 7 mm", "code": {"text": "Periodontal finding"}}])
+    with pytest.raises(ValueError, match="Penicillin rash"):         # an error that quotes its input
+        b.adapter.handle_appointment_event(referral_id=REFERRAL, appointment_start="Penicillin rash")
+    kept = b.log.read_text("ascii")
+    said = {"A note about the visit", "Pocket of 7 mm", "Periodontal finding", "Penicillin rash"}
+    for e in out["bundle"]["entry"]:
+        if e["resource"]["resourceType"] not in ("Organization", "Provenance"):       # people and problems
+            words(e["resource"], said)
+            for name in e["resource"].get("name", []) if e["resource"]["resourceType"] == "Patient" else []:
+                said.add(name["family"])
+    said = {s for s in said | set(out["loss_notes"]) if len(s) > 4}
+    assert len(said) > 20
+    assert not [s for s in said if s in kept or json.dumps(s)[1:-1] in kept]
+    last = b.entries()[-1]
+    assert (last["result"], last["error"]) == ("refused", "V2Error") and last["error_at"].startswith("hl7v2.py:")
+    assert b.entries()[1]["to"] == "generic-r4 (dry run)"
+
+
+def test_a_refused_message_is_logged(bridge):
+    assert bridge.push(b"PK\x03\x04broken").status_code == 422
+    start, end = bridge.entries()
+    assert start["sha256"] == hashlib.sha256(b"PK\x03\x04broken").hexdigest() and end["result"] == "refused"
+
+
+def test_a_failure_is_logged(bridge):
+    bridge.push(package("01-request-coded"))
+
+    def down(_):
+        raise ConnectionError("no route to 10.0.0.1")
+    bridge.adapter.outbound.send = down
+    with pytest.raises(ConnectionError):
+        bridge.adapter.handle_task_event(task("accepted"))
+    assert [e["action"] for e in bridge.entries()[3:]] == ["task-changed", "finished"]
+    assert bridge.entries()[-1]["result"] == "failed" and "10.0.0.1" not in bridge.log.read_text()
+
+
+def test_who_looks_at_the_records_is_logged(bridge):
+    bridge.http.get("/episodes")
+    bridge.http.get(f"/episodes/{REFERRAL}/inbox")
+    assert [(e["action"], e.get("referral_id")) for e in bridge.entries()] == [
+        ("records-viewed", None), ("inbox-viewed", REFERRAL)]
+
+
+def test_refused_sign_ins_do_not_fill_the_disk(bridge, monkeypatch):
+    clock = [0.0]
+    monkeypatch.setattr("ode_adapter.audit.time.monotonic", lambda: clock[0])
+    for _ in range(5):
+        assert bridge.http.get(f"/episodes/{REFERRAL}/inbox", headers={"Authorization": "Bearer no"}).status_code == 401
+    clock[0] = 61
+    bridge.http.post("/360x/inbound", headers={"Authorization": "Bearer no"})
+    assert [(e["action"], e["where"], e["count"]) for e in bridge.entries()] == [
+        ("sign-in-refused", f"/episodes/{REFERRAL}", 1), ("sign-in-refused", "/360x/inbound", 5)]
+
+
+def test_what_can_not_be_logged_is_not_done(bridge):
+    bridge.log.unlink()
+    bridge.log.mkdir()                                # a file can not be opened here
+    r = bridge.push(package("01-request-coded"))
+    assert r.status_code == 503 and "nothing was done" in r.json()["detail"]
+    assert not bridge.out.exists() and not bridge.adapter.store.all()
+    assert bridge.http.get("/episodes").status_code == 503
+    with pytest.raises(RuntimeError):                 # nor does a bridge start
+        AuditLog(bridge.log)
+
+
+def test_when_the_log_fails_after_the_work_is_done(bridge):
+    """The message is sent. The record is saved, and the caller is told not to send it again."""
+    bridge.push(package("01-request-coded"))
+    send = bridge.adapter.outbound.send
+
+    def then_full(p):
+        send(p)
+        bridge.log.unlink()
+        bridge.log.mkdir()
+    bridge.adapter.outbound.send = then_full
+    r = bridge.http.post("/ode/task-event", json={"task": task("accepted")})
+    assert r.status_code == 500 and "this was done" in r.json()["detail"]
+    assert bridge.adapter.store.get(REFERRAL).accepted
+
+
+def test_the_log_is_only_added_to(bridge):
+    bridge.push(package("01-request-coded"))
+    first = bridge.log.read_bytes()
+    again = AuditLog(bridge.log)                      # a restart
+    again.write("x")
+    assert bridge.log.read_bytes().startswith(first) and len(bridge.entries()) == 4
+    bridge.log.rename(bridge.log.with_suffix(".1"))   # rotated while the bridge runs
+    bridge.http.get("/episodes")
+    assert [e["action"] for e in bridge.entries()] == ["records-viewed"]
+    if os.name == "posix":
+        assert stat.S_IMODE(bridge.log.stat().st_mode) == 0o600
+
+
+def test_images_are_logged(tmp_path):
+    from ode_adapter.arex_server import ArexPublisher
+    from ode_adapter.capability_links import CapabilityLinks
+    links = CapabilityLinks("secret", "https://bridge.example.org", 7)
+    publisher = ArexPublisher(data_dir=str(tmp_path / "arex"), public_base_url="https://bridge.example.org")
+    log = AuditLog(tmp_path / "audit.jsonl")
+    a = Adapter(fhir=registry.create("fhir", "generic-r4", dry_run=True), codec=None, outbound=None,
+                links=links, publisher=publisher, audit=log)
+    links.record("t", "MAN-1", "E-1", "served", "192.0.2.1")
+    publisher.audit("object", "client", "MAN-1", 200, "B-1")
+    publisher.audit("token", "?", "?", 401)
+    a.retrieve_attachment("not-a-token")
+    got = [json.loads(line) for line in (tmp_path / "audit.jsonl").read_text().splitlines()]
+    assert [(e["action"], e.get("entry") or e.get("object") or e.get("where")) for e in got] == [
+        ("image-link-used", "E-1"), ("image-served", "B-1"), ("sign-in-refused", "/arex")]
+
+
+def test_the_fingerprint_of_a_kept_copy(tmp_path):
+    kept = tmp_path / "bundle.json"
+    kept.write_text('{ "b": "é",\n "a": 1 }', "utf-8")
+    out = subprocess.run([sys.executable, "-m", "ode_adapter.audit", str(kept)], capture_output=True, text=True,
+                         cwd=Path(__file__).parents[1], check=True).stdout
+    assert fingerprint({"a": 1, "b": "é"}) in out and hashlib.sha256(kept.read_bytes()).hexdigest() in out
+
+
+def test_the_settings_choose_the_log(tmp_path, monkeypatch):
+    import ode_adapter.engine as engine
+    path = tmp_path / "audit.jsonl"
+    monkeypatch.setattr(engine, "_global_settings", config.Settings(store_file="", audit_file=str(path)))
+    assert Adapter.from_config().audit.path == path and path.exists()
+    monkeypatch.setattr(engine, "_global_settings", config.Settings(store_file="", audit_file=""))
+    assert Adapter.from_config().audit.path is None

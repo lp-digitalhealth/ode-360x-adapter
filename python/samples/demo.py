@@ -18,7 +18,7 @@ import json
 import os
 import sys
 
-os.environ["ODE_ADAPTER_STORE_FILE"] = ""           # the demo starts from nothing each time
+os.environ["ODE_ADAPTER_STORE_FILE"] = os.environ["ODE_ADAPTER_AUDIT_FILE"] = ""           # the demo starts from nothing each time
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from ode_adapter import hl7v2, registry              # noqa: E402

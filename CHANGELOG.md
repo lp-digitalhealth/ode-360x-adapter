@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased — an audit log (#33)
+- **Python:** one line for each thing the bridge did, with IDs, result and SHA-256, and no clinical content
+  (`ODE_ADAPTER_AUDIT_FILE`). What can not be logged is not done.
+
 ## Unreleased — what the bridge keeps (#30)
 - **Python:** a small record of each referral, in an SQLite file. The bridge can answer a referral after a restart.
 - **Changed:** the bridge no longer keeps the message, the FHIR or the loss notes. The loss notes are in the answer

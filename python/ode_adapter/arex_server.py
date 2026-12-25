@@ -260,6 +260,7 @@ class ArexPublisher(ContentPublisher):
         os.makedirs(os.path.join(self.data_dir, "manifests"), exist_ok=True)
         os.makedirs(os.path.join(self.data_dir, "objects"), exist_ok=True)
         #: every retrieval, for tests / operators (never contains tokens)
+        self.log_to = None                  # the bridge's audit log (audit.py)
         self.access_log: list[dict] = []
 
     # ------------------------------------------------------------- identity
@@ -401,6 +402,10 @@ class ArexPublisher(ContentPublisher):
                 "kind": kind, "client": client_id, "manifest": manifest_id,
                 "object": obj, "status": status}
         self.access_log.append(item)
+        if self.log_to and status == 401:                     # anyone can send these
+            self.log_to.refused("/arex")
+        elif self.log_to:
+            self.log_to.write("image-served", **{k: v for k, v in item.items() if k != "at"})
         log.info("arex %s client=%s manifest=%s object=%s status=%s", kind, client_id,
                  manifest_id, obj, status)
 
