@@ -429,3 +429,50 @@ def test_two_practices_known_by_name_only(tmp_path):
         files.add(a.handle_inbound(env)["file"])
     assert len(files) == 2 == len(list(tmp_path.glob("*.json")))
     assert _practices(a.fhir.find_by_referral(REFERRAL), REFERRAL) == {"CLINIC A", "CLINIC B"}
+
+
+def without_authority(folder: str) -> dict:
+    env = envelope(folder)
+    env["hl7v2"] = re.sub(rf"{REFERRAL}\^\^[\d.]+\^ISO", REFERRAL, env["hl7v2"])
+    assert env != envelope(folder)
+    return env
+
+
+def test_an_answer_that_does_not_say_whose_number_it_is(tmp_path, monkeypatch):
+    """It is about the referral that the bridge knows, and the inbox stays open."""
+    need_messages()
+    from starlette.testclient import TestClient
+    import ode_adapter.app as app_module
+    from kidney import MESSAGES
+    a = bridge(CorrelationStore(), registry.create("fhir", "file", output_dir=str(tmp_path)))
+    monkeypatch.setattr(app_module, "adapter", a)
+    monkeypatch.setattr(app_module.settings, "inbound_token", "")
+    a.handle_inbound(envelope("01-request-coded"))
+    show = TestClient(app_module.app).get
+    for part in ("booked", "outcome", "cancel-request"):
+        a.handle_inbound(without_authority(next(p.name for p in sorted(MESSAGES.iterdir()) if part in p.name)))
+        assert show(f"/episodes/{REFERRAL}/inbox").status_code == 200, part
+    a.fhir.submit_referral_bundle({"entry": [{"resource": task("requested")}]})      # nobody's
+    r = show(f"/episodes/{REFERRAL}/inbox")
+    assert r.status_code == 409 and "does not say which practice" in r.json()["detail"]
+
+
+def test_an_appointment_is_found_by_its_own_id():
+    """Never by the number of the referral: the next appointment would replace it."""
+    need_messages()
+    from kidney import MESSAGES
+    folder = next(p.name for p in sorted(MESSAGES.iterdir()) if "booked" in p.name)
+    a, sent = bridge(CorrelationStore()), []
+    a.handle_inbound(envelope("01-request-coded"))
+    submit = a.fhir.submit_referral_bundle
+    a.fhir.submit_referral_bundle = lambda b: sent.append(b) or submit(b)
+    a.handle_inbound(envelope(folder))
+    env = envelope(folder)
+    rows = [r.split("|") for r in re.split(r"[\r\n]+", env["hl7v2"]) if r]
+    next(r for r in rows if r[0] == "SCH")[2] = ""
+    a.handle_inbound(env | {"hl7v2": "\r".join("|".join(r) for r in rows)})
+    known, unknown = (b["entry"][0] for b in sent)
+    assert known["request"]["method"] == "PUT" and REFERRAL not in known["request"]["url"]
+    assert unknown["request"] == {"method": "POST", "url": "Appointment"}
+    assert all(any(i["system"].startswith("urn:oid:") and i["value"] == REFERRAL for i in e["resource"]["identifier"])
+               for e in (known, unknown))

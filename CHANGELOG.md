@@ -9,7 +9,8 @@
 - **Fixed:** an answer that came before its request blocked the referral, and could be matched to another practice.
   The inbox refuses a number that two practices use.
 - **FHIR:** everything that carries the referral id now also says who assigned it: an `urn:oid` identifier, or
-  `assigner` when the sender gives only a name.
+  `assigner` when the sender gives only a name. The inbox (`409`) does not show FHIR that says it together with FHIR
+  that does not, such as files of an earlier version.
 - A referral that the dental side places is refused, before anything is sent, if it has no number or one that
   another practice's referral has.
 
