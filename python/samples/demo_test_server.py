@@ -116,7 +116,7 @@ def report(adapter: Adapter, referral_id: str, out: dict, receipt: dict | None) 
         for f in receipt.get("findings", []):
             print(f"  finding {f.get('code')}: {f.get('message')}")
     print("loss notes:")
-    for n in ep.loss_notes:
+    for n in out["loss_notes"] + (receipt or {}).get("loss_notes", []):
         print(f"  - {n}")
     return {"referral_id": referral_id, "episode": ep, "receipt": receipt, "out": out}
 

@@ -297,13 +297,6 @@ def test_event_without_attachments_is_unchanged():
     assert not any("ARex" in n for n in out["loss_notes"])
 
 
-def test_episode_collects_outbound_loss_notes():
-    rig = Rig()
-    out = rig.event()
-    ep = rig.adapter.store.get("REF-OUT-1")
-    assert set(ep.loss_notes) >= {n for n in out["loss_notes"] if "ARex" in n or "Image" in n}
-
-
 def test_two_manifests_pulled_each_with_its_own_token():
     rig = Rig()
     # one fake server holds the objects of both manifests

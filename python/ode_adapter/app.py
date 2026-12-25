@@ -3,7 +3,7 @@
   POST /360x/inbound     accept an inbound 360X message: an XDM package (ZIP) or a JSON envelope.
                          Needs the shared token (ODE_ADAPTER_INBOUND_TOKEN)
   POST /ode/task-event   accept an ODE Native Task change, emit outbound 360X
-  GET  /episodes         inspect the correlation store
+  GET  /episodes         the record the bridge keeps of each referral
   GET  /attachments/{token}   capability link: pull an image via ARex and proxy it
   /arex/...              the bridge's ARex content server (when publisher=arex-server)
   GET  /plugins          list available plugins (plug-and-play visibility)
@@ -200,23 +200,26 @@ def episodes() -> dict:
 
 @app.get("/episodes/{referral_id}/inbox")
 def episode_inbox(referral_id: str) -> dict:
-    """The FHIR a PMS/EHR would read for this referral. Live: query the FHIR server
-    (find_by_referral); dry-run: the per-episode cache the bridge accumulated. Also the
-    delivery receipt state (ARex callback result) and the loss notes for the episode."""
-    live = adapter.fhir.find_by_referral(referral_id)
-    ep = adapter.store.get(referral_id)
-    resources = live or (ep.inbox if ep else [])
-    receipt_error = None
+    """The FHIR of this referral, read back from where the bridge wrote it: the FHIR server, or
+    the file. In a dry run nothing is written, so there is nothing to read. Also the delivery
+    receipt (ARex callback result) and its loss notes."""
+    try:
+        ep = adapter.store.get(referral_id)
+    except ValueError as exc:                    # two practices use this number
+        raise HTTPException(status_code=409, detail=str(exc))
+    resources = adapter.fhir.find_by_referral(referral_id)
+    receipt, receipt_error = None, None
     try:
         receipt = adapter.refresh_receipt(referral_id)
     except BackendError as exc:      # the receipt read must not hide the inbox
-        receipt, receipt_error = (ep.receipt if ep else None), str(exc)
+        receipt_error = str(exc)
+        receipt = {"id": ep.receipt_id} if ep else None
     out = {"referral_id": referral_id,
-           "source": "fhir-server" if live else "episode-cache",
+           "source": adapter.fhir.reads_from,
            "status": ep.status if ep else None,
            "business_status": ep.business_status if ep else None,
            "receipt": receipt,
-           "loss_notes": ep.loss_notes if ep else [],
+           "loss_notes": (receipt or {}).get("loss_notes", []),
            "manifest_ids": ep.manifest_ids if ep else [],
            "resources": resources}
     if receipt_error:

@@ -85,10 +85,12 @@ class FhirBackend(ABC):
         """Result resources for a completed/updated Task. Optional."""
         return []
 
+    # Where `find_by_referral` reads from, for people: fhir-server | file | dry-run.
+    reads_from: str = "fhir-server"
+
     def find_by_referral(self, referral_id: str) -> list[dict]:
-        """Return the resources the bridge wrote for this referral episode, so a
-        harness 'inbox' can read the FHIR (not just echo a bundle). Optional;
-        default empty (the engine falls back to its per-episode cache)."""
+        """The resources the bridge wrote for this referral, read back from where they went.
+        Optional; default empty. The bridge itself keeps no copy."""
         return []
 
     def get_receipt(self, receipt_id: str, *, wait: bool = False) -> dict | None:

@@ -19,6 +19,10 @@ class GenericR4Backend(FhirBackend):
         self.dry_run = settings.dry_run if dry_run is None else dry_run
         self.load_mode = load_mode  # "transaction" (POST bundle) by default
 
+    @property
+    def reads_from(self) -> str:
+        return "dry-run" if self.dry_run else "fhir-server"
+
     # -- writes -------------------------------------------------------------- #
     def submit_referral_bundle(self, bundle: dict) -> dict:
         if self.dry_run:
@@ -106,7 +110,7 @@ class GenericR4Backend(FhirBackend):
 
     def find_by_referral(self, referral_id: str) -> list[dict]:
         """Live read: the resources the bridge wrote for this referral. In dry-run
-        there is no server to query, so the engine uses its per-episode cache."""
+        nothing was written, so there is nothing to read."""
         if self.dry_run:
             return []
         import httpx

@@ -2,6 +2,10 @@ __pycache__/
 *.pyc
 .venv/
 
+# What the bridge writes when it runs: patient data
+ode-data/
+ode-out/
+
 # Python packaging metadata
 *.egg-info/
 

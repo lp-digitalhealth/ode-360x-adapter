@@ -4,5 +4,8 @@ WORKDIR /app
 COPY python/ /app/
 RUN pip install --no-cache-dir -e ".[server,fhir]"
 ENV ODE_ADAPTER_DRY_RUN=false
+# The record of each referral (python/README.md, "What the bridge keeps"). Mount a volume here.
+ENV ODE_ADAPTER_STORE_FILE=/data/referrals.sqlite3
+VOLUME /data
 EXPOSE 8000
 CMD ["uvicorn", "ode_adapter.app:app", "--host", "0.0.0.0", "--port", "8000"]
