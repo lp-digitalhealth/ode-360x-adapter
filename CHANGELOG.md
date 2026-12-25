@@ -12,6 +12,10 @@
 - **Docker:** the record is in the volume `/data`.
 - **Fixed:** an answer that came before its request blocked the referral, and could be matched to another practice.
   The inbox refuses a number that two practices use.
+- **FHIR:** everything that carries the referral id now also says who assigned it: an `urn:oid` identifier, or
+  `assigner` when the sender gives only a name.
+- A referral that the dental side places is refused, before anything is sent, if it has no number or one that
+  another practice's referral has.
 
 ## Unreleased — newest reference messages
 - **Build:** tests against `ohia-test-data` `25d6583`, where every NPI is a safe test number.

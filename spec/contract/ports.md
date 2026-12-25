@@ -68,7 +68,7 @@ restart. The key is the referral id **with** who assigned it.
 An implementation that handles patient data keeps a log of what it did.
 
 - **MUST log**, before the work starts, each message received and each request from the FHIR side; then
-  each message sent, each FHIR write, how it ended, and who read the records or an image.
+  each message sent, each FHIR write, also when the call failed and its outcome is unknown, how it ended, and who read the records or an image.
 - **MUST NOT log** clinical content, the patient's name, or the words of an error or a loss note.
 - **MUST** give the SHA-256 of each message (its bytes) and each Bundle (JSON with sorted keys, no
   spaces, and non-ASCII as `\u` escapes).

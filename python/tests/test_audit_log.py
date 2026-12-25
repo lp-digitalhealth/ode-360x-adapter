@@ -8,6 +8,7 @@ import os
 import stat
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -107,7 +108,8 @@ def test_a_failure_is_logged(bridge):
     bridge.adapter.outbound.send = down
     with pytest.raises(ConnectionError):
         bridge.adapter.handle_task_event(task("accepted"))
-    assert [e["action"] for e in bridge.entries()[3:]] == ["task-changed", "finished"]
+    assert [e["action"] for e in bridge.entries()[3:]] == ["task-changed", "360x-sent", "finished"]
+    assert bridge.entries()[-2]["result"] == "unknown"
     assert bridge.entries()[-1]["result"] == "failed" and "10.0.0.1" not in bridge.log.read_text()
 
 
@@ -118,15 +120,21 @@ def test_who_looks_at_the_records_is_logged(bridge):
         ("records-viewed", None), ("inbox-viewed", REFERRAL)]
 
 
-def test_refused_sign_ins_do_not_fill_the_disk(bridge, monkeypatch):
-    clock = [0.0]
-    monkeypatch.setattr("ode_adapter.audit.time.monotonic", lambda: clock[0])
+def test_refused_sign_ins_do_not_fill_the_disk(bridge):
+    bridge.adapter.audit.refused_every = 0.4
     for _ in range(5):
-        assert bridge.http.get(f"/episodes/{REFERRAL}/inbox", headers={"Authorization": "Bearer no"}).status_code == 401
-    clock[0] = 61
-    bridge.http.post("/360x/inbound", headers={"Authorization": "Bearer no"})
+        assert bridge.http.get("/episodes/Jane Doe/inbox", headers={"Authorization": "Bearer no"}).status_code == 401
+    assert [e["count"] for e in bridge.entries()] == [1]
+    time.sleep(0.7)
     assert [(e["action"], e["where"], e["count"]) for e in bridge.entries()] == [
-        ("sign-in-refused", f"/episodes/{REFERRAL}", 1), ("sign-in-refused", "/360x/inbound", 5)]
+        ("sign-in-refused", "/episodes", 1), ("sign-in-refused", "/episodes", 4)]
+
+
+def test_the_last_refused_sign_ins_are_written_when_the_bridge_stops(tmp_path):
+    path = tmp_path / "audit.jsonl"
+    code = f"from ode_adapter.audit import AuditLog; log = AuditLog({str(path)!r}); [log.refused('/x') for _ in range(9)]"
+    subprocess.run([sys.executable, "-c", code], cwd=Path(__file__).parents[1], check=True)
+    assert [json.loads(line)["count"] for line in path.read_text().splitlines()] == [1, 8]
 
 
 def test_what_can_not_be_logged_is_not_done(bridge):
@@ -153,6 +161,105 @@ def test_when_the_log_fails_after_the_work_is_done(bridge):
     r = bridge.http.post("/ode/task-event", json={"task": task("accepted")})
     assert r.status_code == 500 and "this was done" in r.json()["detail"]
     assert bridge.adapter.store.get(REFERRAL).accepted
+
+
+@pytest.mark.parametrize("error, status", [(ConnectionError, None), (ValueError, 422)])
+def test_work_that_may_have_arrived_is_never_called_refused(bridge, error, status):
+    """The FHIR server has the Bundle, and its answer can not be read."""
+    def odd(_):
+        raise error("Jane Doe")
+    bridge.adapter.fhir.submit_referral_bundle = odd
+    if status:
+        assert bridge.push(package("01-request-coded")).status_code == status
+    else:
+        with pytest.raises(error):
+            bridge.push(package("01-request-coded"))
+    got = bridge.entries()
+    assert [(e["action"], e.get("result")) for e in got] == [
+        ("360x-received", None), ("fhir-handed-on", "unknown"), ("finished", "failed")]
+    assert got[1]["sha256"] and "Jane" not in bridge.log.read_text()
+
+
+def test_a_company_can_use_its_own_codec(tmp_path, monkeypatch):
+    """What it packs can be any object: no fingerprint, and the work goes on. Documents can be bytes."""
+    need_messages()
+    b = Bridge(tmp_path, monkeypatch, codec="json-envelope")
+    env = envelope("01-request-coded")
+    for d in env["documents"]:
+        d["content"] = base64.b64decode(d["content"])
+        del d["encoding"]
+    b.adapter.handle_inbound(env)
+    b.adapter.codec.pack = lambda _: object()
+    b.adapter.handle_task_event(task("accepted"))
+    assert b.adapter.store.get(REFERRAL).accepted
+    sent = next(e for e in b.entries() if e["action"] == "360x-sent")
+    assert "sha256" not in sent and b.entries()[0]["sha256"]
+
+
+def test_what_a_caller_writes_is_not_logged(bridge):
+    bridge.push(package("01-request-coded"))
+    for body in ({"task": task({"text": "Jane Doe"})}, {"task": task("Jane Doe")}):
+        try:
+            bridge.http.post("/ode/task-event", json=body)
+        except TypeError:
+            pass
+    bridge.http.post("/ode/appointment-event", json={"referral_id": REFERRAL, "event": "Jane Doe did not come"})
+    assert "Jane" not in bridge.log.read_text() and bridge.log.read_text().count("(not known)") == 3
+
+
+def test_half_an_entry_does_not_spoil_the_next_one(tmp_path):
+    path = tmp_path / "audit.jsonl"
+    log = AuditLog(path)
+    log.write("one")
+    with path.open("a") as f:
+        f.write('{"at": "20')                          # the disk was full
+    log.write("two")
+    lines = path.read_text().splitlines()
+    assert [json.loads(lines[n])["action"] for n in (0, 2)] == ["one", "two"] and len(lines) == 3
+
+
+def test_a_status_that_is_not_written_is_not_logged(bridge):
+    bridge.push(package("01-request-coded"))
+    from kidney import MESSAGES
+    ask = next(p.name for p in sorted(MESSAGES.iterdir()) if "cancel-request" in p.name)
+    abort = bridge.push(package(ask)).json()["resources"][0]
+    bridge.adapter.handle_task_event(task("accepted") | {"code": abort["code"]})
+    calls = [e["call"] for e in bridge.entries() if e["action"] == "fhir-handed-on"]
+    assert calls == ["submit_referral_bundle"] * 2 == ["submit_referral_bundle"] * len(list(bridge.out.iterdir()))
+
+
+def test_work_inside_other_work(bridge):
+    """A transport that hands a message to the same bridge, in the same thread."""
+    bridge.push(package("01-request-coded"))
+    send, before = bridge.adapter.outbound.send, len(bridge.entries())
+
+    def loop(p):
+        bridge.adapter.outbound.send = send
+        bridge.adapter.handle_inbound(package("01-request-coded"))
+        send(p)
+    bridge.adapter.outbound.send = loop
+    bridge.adapter.handle_task_event(task("accepted"))
+    outer, received, inner_end, sent, end = bridge.entries()[before:]
+    assert outer["work"] == sent["work"] == end["work"] != received["work"] == inner_end["work"]
+    assert end["event"] == "accept" and "message_id" not in end
+
+
+def test_an_image_that_could_not_be_fetched(tmp_path):
+    from ode_adapter.capability_links import CapabilityLinks
+    from ode_adapter.ports import ContentEntry
+    links = CapabilityLinks("secret", "https://bridge.example.org", 7)
+
+    class Fetcher:
+        def pull(self, *_):
+            raise ConnectionError("Jane Doe")
+    a = Adapter(fhir=registry.create("fhir", "generic-r4", dry_run=True), codec=None, outbound=None, links=links,
+                fetcher=Fetcher(), audit=AuditLog(tmp_path / "audit.jsonl"))
+    entry = ContentEntry(id="E-1", url="https://x.example.org/1", content_type="image/png", size=1, sha256="0", name="x")
+    url = links.mint("MAN-1", "https://x.example.org", entry).url
+    assert a.retrieve_attachment(url.rsplit("/", 1)[1]).status == 502
+    got = [json.loads(line) for line in (tmp_path / "audit.jsonl").read_text().splitlines()]
+    assert [(e["action"], e.get("outcome")) for e in got] == [
+        ("image-link-opened", None), ("image-link-used", "failed:ConnectionError")]
 
 
 def test_the_log_is_only_added_to(bridge):

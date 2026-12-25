@@ -162,7 +162,7 @@ def test_click_streams_verified_bytes_multi_use_and_audited(app_for):
         assert r.headers["x-content-type-options"] == "nosniff"
         assert "inline" in r.headers["content-disposition"]
     assert len(rig.dental.token_requests) == 1 + 2              # 1 for embed pull + 1 per click
-    log = rig.links.audit_log
+    log = list(rig.links.audit_log)
     assert [e["outcome"] for e in log] == ["served", "served"]
     assert all(e["manifest"] == "MAN-1" and e["entry"] == "big" for e in log)
     assert tok not in str(log)                                  # id only, never the credential

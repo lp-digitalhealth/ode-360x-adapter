@@ -398,7 +398,7 @@ def test_tokens_and_assertions_never_logged(env, caplog):
     env.http.get(f"/arex/List/{res.manifest_id}", headers=auth(tok))
     env.http.get(f"/arex/Binary/{res.entries[0]['id']}", headers=auth(tok))
     env.token(res.manifest_id, a)       # replay -> failure path logs too
-    logged = caplog.text + json.dumps(env.pub.access_log)
+    logged = caplog.text + json.dumps(list(env.pub.access_log))
     assert tok not in logged and a not in logged
     assert env.pub.access_log, "retrievals are audit-logged"
 
@@ -415,3 +415,20 @@ def test_registry_loads_from_json_file(tmp_path):
     assert c.organization_for("uc07") == "Organization/org-restorative-dental-tx"
     assert c.plays("https://x/fhir/Organization/org-barton-springs-dental")
     assert not c.plays("Organization/other") and reg.find("nope") is None
+
+
+def test_who_reads_a_manifest_or_an_image_is_in_the_audit_log(env, tmp_path):
+    from ode_adapter.audit import AuditLog
+    res = env.publish()
+    h = auth(env.access(res.manifest_id))
+    env.pub.log_to = AuditLog(tmp_path / "audit.jsonl")
+    binary = f"/arex/Binary/{res.entries[0]['id']}"
+    env.http.get("/arex/List", params={"arex-manifest-transaction-identifier": "REF-1"}, headers=h)
+    env.http.get("/arex/List", params={"arex-manifest-transaction-identifier": "REF-9"}, headers=h)
+    env.http.get(binary, headers=h)
+    env.http.get(binary, headers=h | {"Range": "bytes=9999999-"})
+    env.http.get(binary, headers=auth("a guess"))
+    got = [json.loads(line) for line in (tmp_path / "audit.jsonl").read_text().splitlines()]
+    assert [(e["action"], e.get("kind"), e.get("status")) for e in got] == [
+        ("image-served", "manifest", 200), ("image-served", "manifest", 404), ("image-served", "object", 200),
+        ("image-served", "object", 416), ("sign-in-refused", None, None)]

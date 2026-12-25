@@ -8,17 +8,21 @@ to keep it is for whoever runs the bridge.
 """
 from __future__ import annotations
 
+import atexit
+import base64
 import functools
 import hashlib
 import json
+import logging
 import os
 import sys
 import threading
-import time
 import traceback
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
+
+log = logging.getLogger("ode_adapter.audit")
 
 
 class NotAudited(RuntimeError):
@@ -29,14 +33,23 @@ class NotRecorded(RuntimeError):
     """The work is done (a message sent, FHIR handed on) and the bridge could not write down that it was."""
 
 
-def fingerprint(what) -> str:
+def fingerprint(what) -> str | None:
     """SHA-256 of the bytes as they are. Of JSON: of its one normal form, so that spaces and the
-    order of the fields do not matter."""
+    order of the fields do not matter. None for what is neither: a log must not stop the work."""
     if isinstance(what, str):
         what = what.encode("utf-8", "surrogatepass")
     if not isinstance(what, (bytes, bytearray)):
-        what = json.dumps(what, sort_keys=True, separators=(",", ":")).encode()
+        try:
+            what = json.dumps(what, sort_keys=True, separators=(",", ":"), default=_base64).encode()
+        except (TypeError, ValueError, RecursionError):
+            return None
     return hashlib.sha256(what).hexdigest()
+
+
+def _base64(value) -> str:
+    if isinstance(value, (bytes, bytearray)):
+        return base64.b64encode(value).decode()
+    raise TypeError(type(value).__name__)
 
 
 class AuditLog:
@@ -46,10 +59,12 @@ class AuditLog:
         self.path, self.bridge = Path(path) if path else None, bridge
         self._now = threading.local()               # the work that this thread is doing
         self._lock = threading.Lock()
-        self._refused, self._refused_at = 0, None
+        self._refused, self._timer = 0, None        # refused sign-ins that are not logged yet
+        self.refused_every = 60.0                   # seconds
         if self.path:
             self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
             self._append(b"")                       # not writable: say so at the start
+            os.chmod(self.path, 0o600)
 
     def write(self, action: str, **facts) -> None:
         if not self.path:
@@ -62,8 +77,12 @@ class AuditLog:
         """Opened each time, so that the file can be moved away (rotated) while the bridge runs."""
         try:
             with self._lock:
-                handle = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+                handle = os.open(self.path, os.O_RDWR | os.O_CREAT | os.O_APPEND, 0o600)
                 try:
+                    if line and os.lseek(handle, 0, os.SEEK_END):
+                        os.lseek(handle, -1, os.SEEK_END)
+                        if os.read(handle, 1) != b"\n":    # half an entry, from when the disk was full
+                            line = b"\n" + line
                     if os.write(handle, line) != len(line):
                         raise OSError("the disk is full")
                     os.fsync(handle)
@@ -78,22 +97,45 @@ class AuditLog:
         self._now.facts.update(facts)
 
     def add(self, action: str, **facts) -> None:
-        """Something that is done already. If it can not be logged, the work goes on, and its caller
+        """Something that is done, or was tried, already. If it can not be logged, the work goes on, and its caller
         is told at the end."""
         try:
             self.write(action, **{**self._now.facts, **facts})
         except NotAudited as exc:
-            self._now.broken = exc
+            self._now.missing += 1
+            log.error("an entry is missing in the audit log: %s (%s)", action, exc)
+
+    def left(self) -> None:
+        """From here on something may have left the bridge, so the work can fail but is not refused."""
+        self._now.left = True
 
     def refused(self, where: str) -> None:
-        """A caller without the right token. Anyone can cause these, so at most one entry a minute,
-        with how many there were since the last one."""
+        """A caller without the right token. Anyone can cause these, so there is one entry at once,
+        and after a minute one more with how many followed."""
         with self._lock:
             self._refused += 1
-            if self._refused_at is not None and time.monotonic() - self._refused_at < 60:
+            if self._timer or not self.path:
                 return
-            count, self._refused, self._refused_at = self._refused, 0, time.monotonic()
-        self.write("sign-in-refused", where=where, count=count)
+            self._timer = threading.Timer(self.refused_every, self._refused_since, [where])
+            self._timer.daemon = True
+            self._timer.start()
+        atexit.register(self._write_refused, where)
+        self._write_refused(where)
+
+    def _refused_since(self, where: str) -> None:
+        atexit.unregister(self._write_refused)
+        with self._lock:
+            self._timer = None
+        try:
+            self._write_refused(where)
+        except NotAudited as exc:
+            log.error("%s", exc)
+
+    def _write_refused(self, where: str) -> None:
+        with self._lock:
+            count, self._refused = self._refused, 0
+        if count:
+            self.write("sign-in-refused", where=where, count=count)
 
 
 def audited(action: str, start):
@@ -102,22 +144,27 @@ def audited(action: str, start):
         @functools.wraps(handler)
         def wrapped(self, *args, **kw):
             log, now = self.audit, self.audit._now
-            now.facts, now.broken = {"work": uuid.uuid4().hex[:12]}, None
-            log.write(action, **now.facts, **start(*args, **kw))
+            outer = dict(vars(now))                 # this work can be part of other work in the same thread
+            now.facts, now.missing, now.left = {"work": uuid.uuid4().hex[:12]}, 0, False
             try:
-                out = handler(self, *args, **kw)
-            except Exception as exc:
-                refused = isinstance(exc, (KeyError, TypeError, ValueError, NotImplementedError, RecursionError))
-                log.add("finished", result="refused" if refused else "failed", error=type(exc).__name__,
-                        error_at=_where(exc))
-                raise
-            log.add("finished", result="ok", referral_id=out.get("referral_id"), transaction=out.get("transaction"),
-                    event=out.get("event"), outcome=out.get("action") or out.get("business_status"),
-                    loss_notes=len(out.get("loss_notes") or []))
-            if now.broken:
-                raise NotRecorded("this was done, but the audit log could not be written. "
-                                  "Do not send it again before you have checked.") from now.broken
-            return out
+                log.write(action, **now.facts, **start(*args, **kw))
+                try:
+                    out = handler(self, *args, **kw)
+                except Exception as exc:
+                    refused = isinstance(exc, (KeyError, TypeError, ValueError, NotImplementedError, RecursionError))
+                    log.add("finished", result="refused" if refused and not now.left else "failed",
+                            error=type(exc).__name__, error_at=_where(exc), entries_missing=now.missing or None)
+                    raise
+                log.add("finished", result="ok", referral_id=out.get("referral_id"), transaction=out.get("transaction"),
+                        event=out.get("event"), outcome=out.get("action") or out.get("business_status"),
+                        loss_notes=len(out.get("loss_notes") or []), entries_missing=now.missing or None)
+                if now.missing:
+                    raise NotRecorded("this was done, but the audit log could not be written. "
+                                      "Do not send it again before you have checked.")
+                return out
+            finally:
+                vars(now).clear()
+                vars(now).update(outer)
         return wrapped
     return wrap
 

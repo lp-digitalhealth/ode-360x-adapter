@@ -301,12 +301,12 @@ What the bridge did, one JSON object on each line, in `ODE_ADAPTER_AUDIT_FILE` (
 |---|---|
 | `360x-received` | A message came in, before it is read |
 | `referral-asked`, `task-changed`, `appointment-changed` | Your system asked for something, before it is done |
-| `fhir-handed-on` | FHIR went to the server or the file |
-| `360x-sent` | A message went out |
-| `finished` | How it ended: `ok`, `refused` or `failed` |
+| `fhir-handed-on` | FHIR went to the server or the file. With `result: unknown`: the call failed, and may have arrived |
+| `360x-sent` | A message went out. `unknown` as above |
+| `finished` | How it ended: `ok`; `refused`, and nothing left the bridge; or `failed` |
 | `records-viewed`, `inbox-viewed` | Someone read the records or an inbox |
-| `image-link-used`, `image-served` | Someone fetched an image |
-| `sign-in-refused` | A wrong token: at most one entry a minute, with a `count` |
+| `image-link-opened`, `image-link-used`, `image-served` | Someone asked for an image, or for the list of images, and the outcome |
+| `sign-in-refused` | A wrong token: at most two entries a minute, with a `count`. A hard stop loses the count of the last minute |
 
 - Entries with the same `work` belong together. They carry the referral and message IDs, the sender
   and receiver, and the number of loss notes.
@@ -314,9 +314,11 @@ What the bridge did, one JSON object on each line, in `ODE_ADAPTER_AUDIT_FILE` (
   kind and its place in the code are logged. The answer to the caller has the words.
 - **`sha256` proves that a copy is the same.** Keep the messages and the FHIR yourself: the bridge
   does not. `python -m ode_adapter.audit <file>` gives the fingerprints of a file: compare the first
-  with a message, the second with a Bundle or another JSON message.
+  with a message, the second with a Bundle or another JSON message. The answer to a referral request
+  holds its Bundle; for a later message, take the Bundle from the file, or as your server received it.
 - **No log, no work.** If an entry can not be written, the bridge answers `503` and does nothing. If
   that happens after the work is done, it answers `500` and says so.
+- `Adapter(...)` in your own code has no log unless you pass `audit=AuditLog(path)`.
 - The bridge only adds to the file and never deletes it. How long to keep it is your policy. It can be
   moved away (rotated) while the bridge runs.
 - The file does not prove that nobody changed it: copy it to a system that the bridge can not write to.

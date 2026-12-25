@@ -84,7 +84,7 @@ class CorrelationStore:
     """
 
     def __init__(self, keep_days: float = 90):
-        if keep_days < 0:
+        if not keep_days >= 0:                  # "nan" is neither
             raise ValueError("the days to keep a closed referral can not be less than 0")
         self.keep_days = keep_days
         self._episodes: dict[tuple[str, str], Episode] = {}
@@ -96,10 +96,10 @@ class CorrelationStore:
             ep.closed = ep.closed or _now()
         try:
             self._put(ep)
+            self.delete_old()
         except Exception as exc:
             raise NotRecorded(f"referral {ep.referral_id}: this was done, but the bridge could not save its "
                               "record of it. Do not send it again before you have checked.") from exc
-        self.delete_old()
         return ep
 
     def get(self, referral_id: str, authority: str | None = None) -> Episode | None:

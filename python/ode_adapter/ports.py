@@ -87,6 +87,8 @@ class FhirBackend(ABC):
 
     # Where `find_by_referral` reads from, for people: fhir-server | file | dry-run.
     reads_from: str = "fhir-server"
+    # False when `update_task_status` and `update_request_status` only answer, and write nothing.
+    writes_status: bool = True
 
     def find_by_referral(self, referral_id: str) -> list[dict]:
         """The resources the bridge wrote for this referral, read back from where they went.

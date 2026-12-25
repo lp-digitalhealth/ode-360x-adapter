@@ -22,9 +22,9 @@ from urllib.parse import quote
 
 from . import (attachments, ccda_to_fhir, cow, fhir_to_ccda, hl7v2, referral_fhir,
                registry, request_to_fhir, state_machine)
-from .audit import AuditLog, audited, fingerprint
+from .audit import AuditLog, NotAudited, NotRecorded, audited, fingerprint
 from .capability_links import CapabilityLinks, LinkExpired, LinkInvalid
-from .config import (APPOINTMENT_TYPES, DECLINE_REASONS, NOSHOW_REASONS, SYS_NPI, Settings,
+from .config import (APPOINTMENT_TYPES, DECLINE_REASONS, NOSHOW_REASONS, SYS_NPI, SYS_REFERRAL_ID, Settings,
                      settings as _global_settings)
 from .ports import (ContentFetcher, ContentPublisher, FhirBackend, IheCodec,
                     IheOutboundTransport)
@@ -41,6 +41,17 @@ class Retrieval:
     data: bytes | None = None
     content_type: str | None = None
     filename: str | None = None
+
+
+TASK_STATUSES = ("draft", "requested", "received", "accepted", "rejected", "ready", "cancelled", "in-progress",
+                 "on-hold", "failed", "completed", "entered-in-error")
+APPOINTMENT_EVENTS = {"booked": "appointment-booked", "moved": "appointment-moved",
+                      "cancelled": "appointment-cancelled", "no-show": "no-show"}
+
+
+def _one_of(known, value) -> str | None:
+    """For the audit log: a caller can write anything here, also about the patient."""
+    return value if value is None or isinstance(value, str) and value in known else "(not known)"
 
 
 def _one_at_a_time(handler):
@@ -167,6 +178,7 @@ class Adapter:
             loss_notes=loss_notes)
         _stamp_provenance(bundle)
 
+        _say_whose(_produced(bundle), referral_id, v2.referral_authority)
         result = self._fhir("submit_referral_bundle", bundle)
         receipt = result.pop("_receipt", None) if isinstance(result, dict) else None
         written = result.pop("_file", None) if isinstance(result, dict) else None
@@ -209,8 +221,7 @@ class Adapter:
             patient_name=v2.patient_name,
             requester=(orderer.display() if orderer else "") or v2.sender.name,
             reason=v2.status_reason)
-        if re.fullmatch(r"[0-2](\.\d+)+", v2.referral_authority or ""):    # who gave the number
-            task["identifier"].append({"system": f"urn:oid:{v2.referral_authority}", "value": referral_id})
+        _say_whose([task], referral_id, v2.referral_authority)
         response = self._fhir("submit_referral_bundle", _wrap_bundle([task]))
         if not ep:                       # not known here (for example after a restart): the request is still kept
             return {**out, "action": "cancellation_no_episode", "resources": [task],
@@ -248,8 +259,9 @@ class Adapter:
             bundle = ccda_to_fhir.transform_consultation_note(
                 cda, referral_id=referral_id, interim=(event == "interim"))
             _stamp_provenance(bundle)
-            self._fhir("submit_referral_bundle", bundle)
             produced = _produced(bundle)
+            _say_whose(produced, referral_id, v2.referral_authority)
+            self._fhir("submit_referral_bundle", bundle)
             if note:                     # the sender's own words; nothing is made up
                 build = (cow.interim_observation if event == "interim"
                          else cow.outcome_observation)
@@ -257,12 +269,14 @@ class Adapter:
         elif event.startswith("appointment-"):
             appt, loss_notes = self._appointment_from_v2(ep, v2, event, note)
             produced = [appt]
+            _say_whose(produced, referral_id, v2.referral_authority)
             self._fhir("submit_referral_bundle", _wrap_bundle(produced))
         elif event == "no-show":
             produced = [cow.build_communication(
                 referral_id, None, task_ref,
                 reason="Patient did not attend the scheduled appointment (no-show).",
                 reschedule=note)]
+            _say_whose(produced, referral_id, v2.referral_authority)
             self._fhir("submit_referral_bundle", _wrap_bundle(produced))
         elif event == "accept":
             owner = cow.practice_reference(v2.sender.name, v2.sender.oid)
@@ -354,12 +368,19 @@ class Adapter:
           * legacy keyword resources (`patient`, `service_request`, ...) — kept for
             back-compat; C-CDA only.
         """
+        if not (referral_id or "").strip():
+            raise ValueError("a referral needs a number")
         produced: list[dict] = []
         bundle = None
         receipt = None
         # The 360X message first: if a required fact is missing, nothing is written.
         context = _context_for_new_referral(self.config, referral_id, rich=rich,
                                             patient=patient, service_request=service_request)
+        ep = self.store.get(referral_id)
+        if ep and not ep.context:               # a stray answer, not a referral
+            ep = None
+        if ep and ep.authority != context.authority:
+            raise ValueError(f"another practice's referral has the number {referral_id}: use a different one")
         seen_by = (rich or {}).get("needed_by")
         v2 = hl7v2.build_request(
             context, seen_by=seen_by,
@@ -369,6 +390,7 @@ class Adapter:
             rich = {**rich, "referral_id": referral_id}
             bundle = referral_fhir.build_referral_bundle(rich)
             _stamp_provenance(bundle)
+            _say_whose(_produced(bundle), referral_id, context.authority)
             sub = self._fhir("submit_referral_bundle", bundle)
             receipt = sub.pop("_receipt", None) if isinstance(sub, dict) else None
             produced = _produced(bundle)
@@ -394,7 +416,7 @@ class Adapter:
             hl7v2=v2, documents=documents)
         packaged = self._pack_and_send(env, context.authority)
 
-        ep = self.store.get(referral_id) or Episode(
+        ep = ep or Episode(
             referral_id=referral_id,
             direct_message_id=f"<{referral_id}@dental>",
             submission_set_id=f"urn:ohia:submissionset:{referral_id}",
@@ -412,7 +434,7 @@ class Adapter:
                 "service_request_id": sr_id, "receipt": receipt}
 
     # ----------------------------- OUTBOUND ------------------------------ #
-    @audited("task-changed", lambda task, **_: {"referral_id": _referral_id_from_task(task), "status": task.get("status")})
+    @audited("task-changed", lambda task, **_: {"referral_id": _referral_id_from_task(task), "status": _one_of(TASK_STATUSES, task.get("status"))})
     @_one_at_a_time
     def handle_task_event(self, task: dict, *,
                           result_resources: list[dict] | None = None,
@@ -502,19 +524,32 @@ class Adapter:
 
     def _pack_and_send(self, env: OutboundEnvelope, authority: str) -> Any:
         packaged = self.codec.pack(env)
-        self.outbound.send(packaged)
         v2 = hl7v2.parse(env.hl7v2)
-        self.audit.add("360x-sent", referral_id=v2.referral_id, authority=authority, transaction=env.transaction,
-                       event=v2.event, message_id=v2.control_id, sender=env.sender_direct_address,
-                       recipient=env.recipient_direct_address, to=getattr(self.outbound, "name", None), sha256=fingerprint(packaged))
+        self._logged("360x-sent", self.outbound.send, packaged, facts={
+            "referral_id": v2.referral_id, "authority": authority, "transaction": env.transaction,
+            "event": v2.event, "message_id": v2.control_id, "sender": env.sender_direct_address,
+            "recipient": env.recipient_direct_address, "to": getattr(self.outbound, "name", None),
+            "sha256": fingerprint(packaged)})
         return packaged
 
     def _fhir(self, call: str, what, *args, **kw):
         """One call that changes something on the FHIR side."""
-        sha256 = fingerprint(what) if isinstance(what, dict) else None
-        out = getattr(self.fhir, call)(what, *args, **kw)
-        self.audit.add("fhir-handed-on", call=call, id=None if sha256 else what, sha256=sha256,
-                       to=self.fhir.name + (" (dry run)" if self.fhir.reads_from == "dry-run" else ""))
+        if call != "submit_referral_bundle" and not self.fhir.writes_status:
+            return getattr(self.fhir, call)(what, *args, **kw)       # nothing is written: nothing to log
+        whole = isinstance(what, dict)
+        return self._logged("fhir-handed-on", getattr(self.fhir, call), what, *args, **kw, facts={
+            "call": call, "id": None if whole else what, "sha256": fingerprint(what) if whole else None,
+            "to": self.fhir.name + (" (dry run)" if self.fhir.reads_from == "dry-run" else "")})
+
+    def _logged(self, action: str, call, *args, facts: dict, **kw):
+        """Something leaves the bridge. When the call fails, it may have arrived all the same."""
+        self.audit.left()
+        try:
+            out = call(*args, **kw)
+        except Exception as exc:
+            self.audit.add(action, **facts, result="unknown", error=type(exc).__name__)
+            raise
+        self.audit.add(action, **facts)
         return out
 
     @staticmethod
@@ -578,11 +613,19 @@ class Adapter:
             links.record(tid, mid, entry.id, "no-fetcher", requester)
             return Retrieval("unavailable", 503,
                              "The bridge cannot retrieve this attachment right now.")
-        result = self.fetcher.pull(mid, claims["b"], [entry])
+        self.audit.write("image-link-opened", token_id=tid, manifest=mid, entry=entry.id, requester=requester)
+        try:
+            result = self.fetcher.pull(mid, claims["b"], [entry])
+        except Exception as exc:
+            links.record(tid, mid, entry.id, f"failed:{type(exc).__name__}", requester)
+            return Retrieval("unavailable", 502, "The attachment could not be retrieved.")
         obj = result.objects[0] if result.objects else None
         gone_stops = ("MANIFEST_NOT_CURRENT", "TOKEN_REFUSED")
         if obj is not None and obj.status == "saved" and obj.data is not None:
-            links.record(tid, mid, entry.id, "served", requester)
+            try:
+                links.record(tid, mid, entry.id, "served", requester)
+            except NotAudited as exc:
+                raise NotRecorded("the image was fetched, and is not shown: the audit log could not be written") from exc
             return Retrieval("ok", 200, data=obj.data, content_type=obj.content_type,
                              filename=_safe_filename(entry.name, obj.content_type))
         if result.stopped_because in gone_stops or (
@@ -598,7 +641,7 @@ class Adapter:
                          "The attachment could not be retrieved or did not pass "
                          "verification, so it was not delivered.")
 
-    @audited("appointment-changed", lambda **kw: {"referral_id": kw["referral_id"], "status": kw.get("event")})
+    @audited("appointment-changed", lambda **kw: {"referral_id": kw["referral_id"], "status": _one_of(APPOINTMENT_EVENTS, kw.get("event"))})
     @_one_at_a_time
     def handle_appointment_event(self, *, referral_id: str, no_show: bool = False,
                                  event: str | None = None,
@@ -612,9 +655,7 @@ class Adapter:
         """The dental side booked, moved or cancelled an appointment, or the patient did not
         come: send PCC-60 or PCC-61. The appointment keeps its id from the first message on.
         `event` is booked | moved | cancelled | no-show; `no_show` is the older spelling."""
-        name = {"booked": "appointment-booked", "moved": "appointment-moved",
-                "cancelled": "appointment-cancelled", "no-show": "no-show"}.get(
-                    event or ("no-show" if no_show else "booked"))
+        name = APPOINTMENT_EVENTS.get(event or ("no-show" if no_show else "booked"))
         if not name:
             raise ValueError(f"unknown appointment event: {event}")
         ep = self.store.get(referral_id)
@@ -681,6 +722,21 @@ def _produced(bundle: dict) -> list[dict]:
     """The non-Provenance resources a bundle wrote."""
     return [e["resource"] for e in bundle.get("entry", [])
             if e.get("resource", {}).get("resourceType") != "Provenance"]
+
+
+def _say_whose(resources: list[dict], referral_id: str, authority: str | None) -> None:
+    """Who assigned the referral id, on everything that carries it: the number alone can be another
+    practice's too. An OID is a second identifier; a name goes beside the number."""
+    for r in resources:
+        ids = r.get("identifier")
+        mine = [i for i in ids if i.get("value") == referral_id] if authority and isinstance(ids, list) else []
+        number = next((i for i in mine if i.get("system") == SYS_REFERRAL_ID), None)
+        if not number:
+            continue
+        if not re.fullmatch(r"[0-2](\.\d+)+", authority):
+            number["assigner"] = {"display": authority}
+        elif not any(i.get("system") == f"urn:oid:{authority}" for i in mine):
+            ids.append({"system": f"urn:oid:{authority}", "value": referral_id})
 
 
 def _sr_id(resources: list[dict]) -> str | None:

@@ -9,6 +9,7 @@ Tampered or expired tokens are rejected.
 """
 from __future__ import annotations
 
+from collections import deque
 import base64
 import hashlib
 import hmac
@@ -63,7 +64,7 @@ class CapabilityLinks:
         self.ttl_days = ttl_days
         self.clock = clock
         self.log_to = None                  # the bridge's audit log (audit.py)
-        self.audit_log: list[dict] = []     # every retrieval attempt, never the token
+        self.audit_log: deque[dict] = deque(maxlen=1000)     # the last retrieval attempts, never the token
 
     def _sig(self, payload: str) -> str:
         return _b64(hmac.new(self._secret, payload.encode(), hashlib.sha256).digest())
