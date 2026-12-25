@@ -17,7 +17,7 @@ transaction); the normative content mapping is in
 | update_request_status | request id, status, reason? | `ServiceRequest` | COW: authorization lifecycle (`completed`/`revoked`) |
 | get_task | task id | `Task` | |
 | fetch_results (opt) | task id | result resources | reads `Task.output`; for outbound documents |
-| find_by_referral (opt) | referral id | resources for the episode | harness "inbox" reads the FHIR the bridge wrote |
+| find_by_referral (opt) | referral id | resources for the episode | read back from where the bridge wrote it; the bridge keeps no copy |
 | watch_tasks (opt) | handler | — | Subscriptions or polling (out of scope per crosswalk) |
 
 ## IheCodec — packaging ⟷ envelope
@@ -47,6 +47,21 @@ classified from the bytes, size, SHA-256, **bytes only when verified**).
 | publish | referral id, requesting organization, receiver client id, objects (bytes, content type, name) | manifest `List` + content-entry `DocumentReference`s | Stores the bytes, computes size and SHA-256, mints ids and URLs under `bridge_public_base_url`, sets `arex-expires` and `status` `current`. |
 | retract | manifest id | — | Retrieval fails at once. |
 | (HTTP face) | — | — | `GET /arex/.well-known/smart-configuration`, `GET /arex/jwks.json`, `POST /arex/auth/token`, `GET /arex/List/{id}`, `GET /arex/Binary/{id}` per [`../mapping/attachments.md`](../mapping/attachments.md) *ARex content server*. |
+
+## What the bridge keeps
+
+The bridge passes clinical data on. It keeps one small record for each referral, which outlives a
+restart. The key is the referral id **with** who assigned it.
+
+- **MUST keep** what the next message needs: the ids, the two practices and their addresses, the
+  patient segment (`PID`) and the orderer as first sent, whether the referral was accepted or a
+  cancellation was asked for, the status, the appointment, and a fingerprint of the request.
+- **MUST NOT keep** the message, the FHIR, the documents, or the loss notes, which quote medications
+  and comments. (Images that the bridge itself serves by ARex are the exception:
+  [`../mapping/attachments.md`](../mapping/attachments.md).)
+- **MUST delete** the record a set time after the referral closes: completed, declined or cancelled.
+- Two events about one referral are handled one after the other.
+- The storage is replaceable.
 
 ## Envelope shapes
 **InboundEnvelope**: direct_message_id, submission_set_id, sender_direct_address,
