@@ -27,7 +27,7 @@ from pydantic import BaseModel
 
 from . import registry
 from .arex_server import build_router
-from .config import settings
+from .config import SYS_REFERRAL_ID, settings
 from .engine import Adapter
 from .ports import BackendError
 from .stores import NotRecorded
@@ -205,12 +205,15 @@ def episodes() -> dict:
 
 
 def _practices(resources: list[dict], referral_id: str) -> set[str]:
-    """Who assigned this referral id, as the resources say it beside the id."""
+    """Who assigned this referral id, for each resource that carries it. "" = it does not say."""
     found = set()
     for r in resources:
-        ids = r.get("identifier") or []
-        found |= {i["system"] for i in (ids if isinstance(ids, list) else [ids])
-                  if i.get("value") == referral_id and i.get("system", "").startswith("urn:oid:")}
+        ids = [i for i in (r["identifier"] if isinstance(r.get("identifier"), list) else [])
+               if i.get("value") == referral_id]
+        if any(i.get("system") == SYS_REFERRAL_ID for i in ids):
+            oids = [i["system"] for i in ids if i.get("system", "").startswith("urn:oid:")]
+            names = [i["assigner"].get("display") or "" for i in ids if i.get("assigner")]
+            found.add((oids + names + [""])[0])
     return found
 
 

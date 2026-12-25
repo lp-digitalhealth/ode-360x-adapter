@@ -49,6 +49,13 @@ def episode(rid="R-1", authority="1.2.3", submission_set="s", context_less=False
         rid, authority, f"{rid}^^{authority}^ISO", "PID|1", Provider("1", "Voss"), Party("A", "1"), Party("B", "2")), **kw)
 
 
+def ours(a: Adapter, number=REFERRAL) -> None:
+    """The dental side places a referral."""
+    a.handle_referral_initiation(referral_id=number, reason_text="Evaluation", patient={
+        "identifier": [{"system": "urn:oid:2.999.1.1", "value": "7"}], "name": [{"family": "Test"}]},
+        service_request={"requester": {"display": "Dr. Test"}})
+
+
 def both(path):
     return [CorrelationStore(), SqliteStore(path)]
 
@@ -243,6 +250,26 @@ def test_an_answer_before_its_request_does_not_block_it(path):
     assert a.handle_task_event(task("accepted"))["event"] == "accept"
 
 
+def test_a_stray_answer_does_not_block_our_own_referral(path):
+    need_messages()
+    a = bridge(SqliteStore(path))
+    a.handle_inbound(envelope("04-accept"))
+    ours(a)
+    assert a.store.get(REFERRAL).initiated_by == "dental" and not a.store.get(REFERRAL).closed
+    assert a.handle_task_event(task("cancelled"))["event"] == "cancel-request"
+
+
+def test_a_number_that_can_not_be_used_is_refused_before_anything_is_sent(path):
+    need_messages()
+    a = bridge(SqliteStore(path))
+    a.handle_inbound(envelope("01-request-coded"))
+    with pytest.raises(ValueError, match="another practice's referral"):
+        ours(a)
+    with pytest.raises(ValueError, match="needs a number"):
+        ours(a, " ")
+    assert not a.outbound.sent and a.store.get(REFERRAL).initiated_by == "medical"
+
+
 def test_an_answer_to_an_unknown_referral_is_not_kept_for_good(path):
     need_messages()
     a = bridge(SqliteStore(path))
@@ -276,8 +303,7 @@ def test_a_cancellation_with_a_restart_before_every_step(path, answer, status):
 
 def test_our_own_request_to_cancel_after_a_restart(path):
     a = bridge(SqliteStore(path))
-    a.handle_referral_initiation(referral_id=REFERRAL, reason_text="Evaluation", service_request={"requester": {"display": "Dr. Test"}}, patient={
-        "identifier": [{"system": "urn:oid:2.999.1.1", "value": "7"}], "name": [{"family": "Test"}]})
+    ours(a)
     a.handle_task_event(task("cancelled"))
     assert restarted(a, path).store.get(REFERRAL).cancellation == "requested"
 
@@ -336,8 +362,9 @@ def test_the_settings_choose_the_store(path, monkeypatch):
     assert isinstance(store, SqliteStore) and store.path == path and store.keep_days == 7
     monkeypatch.setattr(engine, "_global_settings", config.Settings(store_file=""))
     assert type(Adapter.from_config().store) is CorrelationStore
-    with pytest.raises(ValueError):
-        CorrelationStore(-1)
+    for days in (-1, float("nan")):
+        with pytest.raises(ValueError):
+            CorrelationStore(days)
 
 
 def test_the_inbox_is_read_from_the_file(tmp_path, monkeypatch):
@@ -351,7 +378,8 @@ def test_the_inbox_is_read_from_the_file(tmp_path, monkeypatch):
     client = TestClient(app_module.app)
     assert client.get(f"/episodes/{REFERRAL}/inbox").json()["resources"] == []      # no folder yet
     out = a.handle_inbound(package("01-request-coded"))
-    fhir.submit_referral_bundle({"entry": [{"resource": task("requested")}]})
+    fhir.submit_referral_bundle({"entry": [{"resource": task("requested") | {"identifier": task("")["identifier"] + [
+        {"system": f"urn:oid:{a.store.get(REFERRAL).authority}", "value": REFERRAL}]}}]})
     fhir.submit_referral_bundle({"entry": [{"resource": task("requested") | {
         "identifier": [{"system": config.SYS_REFERRAL_ID, "value": f"{REFERRAL}.update-7"}]}}]})
     inbox = client.get(f"/episodes/{REFERRAL}/inbox").json()
@@ -362,3 +390,42 @@ def test_the_inbox_is_read_from_the_file(tmp_path, monkeypatch):
     fhir.submit_referral_bundle({"entry": [{"resource": {"resourceType": "ServiceRequest", "identifier": [
         {"system": config.SYS_REFERRAL_ID, "value": REFERRAL}, {"system": "urn:oid:9.9.9", "value": REFERRAL}]}}]})
     assert client.get(f"/episodes/{REFERRAL}/inbox").status_code == 409
+
+
+@pytest.mark.parametrize("folder, other", [("07-outcome", "1.2.3"), ("01-request-coded", "CLINIC"), ("04-accept", None)])
+def test_the_inbox_never_shows_two_patients(tmp_path, monkeypatch, folder, other):
+    """Another practice sends a message with the same number, and the bridge has lost its records."""
+    need_messages()
+    from starlette.testclient import TestClient
+    import ode_adapter.app as app_module
+    a = bridge(CorrelationStore(), registry.create("fhir", "file", output_dir=str(tmp_path)))
+    monkeypatch.setattr(app_module, "adapter", a)
+    monkeypatch.setattr(app_module.settings, "inbound_token", "")
+    a.handle_inbound(envelope("01-request-coded"))
+    authority = a.store.get(REFERRAL).authority
+    show = TestClient(app_module.app).get
+    a.handle_inbound(envelope("07-outcome"))                      # the same practice: one inbox
+    assert show(f"/episodes/{REFERRAL}/inbox").status_code == 200
+    if other:
+        a.store = CorrelationStore()
+        env = envelope(folder)
+        new = env["hl7v2"].replace(f"^{authority}^ISO", f"^{other}^ISO" if other[0].isdigit() else "")
+        env["hl7v2"] = new.replace(f"{REFERRAL}^", f"{REFERRAL}^{other}") if not other[0].isdigit() else new
+        assert env["hl7v2"] != envelope(folder)["hl7v2"]
+        a.handle_inbound(env)
+        assert a.store.get(REFERRAL).authority == other
+        assert show(f"/episodes/{REFERRAL}/inbox").status_code == 409
+
+
+def test_two_practices_known_by_name_only(tmp_path):
+    """Neither gives an OID. The second one does not overwrite the file of the first."""
+    need_messages()
+    from ode_adapter.app import _practices
+    a = bridge(CorrelationStore(), registry.create("fhir", "file", output_dir=str(tmp_path)))
+    files = set()
+    for name in ("CLINIC A", "CLINIC B"):
+        env = envelope("01-request-coded")
+        env["hl7v2"] = re.sub(rf"{REFERRAL}\^\^[\d.]+\^ISO", f"{REFERRAL}^{name}", env["hl7v2"])
+        files.add(a.handle_inbound(env)["file"])
+    assert len(files) == 2 == len(list(tmp_path.glob("*.json")))
+    assert _practices(a.fhir.find_by_referral(REFERRAL), REFERRAL) == {"CLINIC A", "CLINIC B"}

@@ -24,7 +24,7 @@ from urllib.parse import quote
 from . import (attachments, ccda_to_fhir, cow, fhir_to_ccda, hl7v2, referral_fhir,
                registry, request_to_fhir, state_machine)
 from .capability_links import CapabilityLinks, LinkExpired, LinkInvalid
-from .config import (APPOINTMENT_TYPES, DECLINE_REASONS, NOSHOW_REASONS, SYS_NPI, Settings,
+from .config import (APPOINTMENT_TYPES, DECLINE_REASONS, NOSHOW_REASONS, SYS_NPI, SYS_REFERRAL_ID, Settings,
                      settings as _global_settings)
 from .ports import (ContentFetcher, ContentPublisher, FhirBackend, IheCodec,
                     IheOutboundTransport)
@@ -156,6 +156,7 @@ class Adapter:
             loss_notes=loss_notes)
         _stamp_provenance(bundle)
 
+        _say_whose(_produced(bundle), referral_id, v2.referral_authority)
         result = self.fhir.submit_referral_bundle(bundle)
         receipt = result.pop("_receipt", None) if isinstance(result, dict) else None
         written = result.pop("_file", None) if isinstance(result, dict) else None
@@ -198,8 +199,7 @@ class Adapter:
             patient_name=v2.patient_name,
             requester=(orderer.display() if orderer else "") or v2.sender.name,
             reason=v2.status_reason)
-        if re.fullmatch(r"[0-2](\.\d+)+", v2.referral_authority or ""):    # who gave the number
-            task["identifier"].append({"system": f"urn:oid:{v2.referral_authority}", "value": referral_id})
+        _say_whose([task], referral_id, v2.referral_authority)
         response = self.fhir.submit_referral_bundle(_wrap_bundle([task]))
         if not ep:                       # not known here (for example after a restart): the request is still kept
             return {**out, "action": "cancellation_no_episode", "resources": [task],
@@ -237,8 +237,9 @@ class Adapter:
             bundle = ccda_to_fhir.transform_consultation_note(
                 cda, referral_id=referral_id, interim=(event == "interim"))
             _stamp_provenance(bundle)
-            self.fhir.submit_referral_bundle(bundle)
             produced = _produced(bundle)
+            _say_whose(produced, referral_id, v2.referral_authority)
+            self.fhir.submit_referral_bundle(bundle)
             if note:                     # the sender's own words; nothing is made up
                 build = (cow.interim_observation if event == "interim"
                          else cow.outcome_observation)
@@ -246,12 +247,14 @@ class Adapter:
         elif event.startswith("appointment-"):
             appt, loss_notes = self._appointment_from_v2(ep, v2, event, note)
             produced = [appt]
+            _say_whose(produced, referral_id, v2.referral_authority)
             self.fhir.submit_referral_bundle(_wrap_bundle(produced))
         elif event == "no-show":
             produced = [cow.build_communication(
                 referral_id, None, task_ref,
                 reason="Patient did not attend the scheduled appointment (no-show).",
                 reschedule=note)]
+            _say_whose(produced, referral_id, v2.referral_authority)
             self.fhir.submit_referral_bundle(_wrap_bundle(produced))
         elif event == "accept":
             owner = cow.practice_reference(v2.sender.name, v2.sender.oid)
@@ -344,12 +347,19 @@ class Adapter:
           * legacy keyword resources (`patient`, `service_request`, ...) — kept for
             back-compat; C-CDA only.
         """
+        if not (referral_id or "").strip():
+            raise ValueError("a referral needs a number")
         produced: list[dict] = []
         bundle = None
         receipt = None
         # The 360X message first: if a required fact is missing, nothing is written.
         context = _context_for_new_referral(self.config, referral_id, rich=rich,
                                             patient=patient, service_request=service_request)
+        ep = self.store.get(referral_id)
+        if ep and not ep.context:               # a stray answer, not a referral
+            ep = None
+        if ep and ep.authority != context.authority:
+            raise ValueError(f"another practice's referral has the number {referral_id}: use a different one")
         seen_by = (rich or {}).get("needed_by")
         v2 = hl7v2.build_request(
             context, seen_by=seen_by,
@@ -359,6 +369,7 @@ class Adapter:
             rich = {**rich, "referral_id": referral_id}
             bundle = referral_fhir.build_referral_bundle(rich)
             _stamp_provenance(bundle)
+            _say_whose(_produced(bundle), referral_id, context.authority)
             sub = self.fhir.submit_referral_bundle(bundle)
             receipt = sub.pop("_receipt", None) if isinstance(sub, dict) else None
             produced = _produced(bundle)
@@ -385,7 +396,7 @@ class Adapter:
         packaged = self.codec.pack(env)
         self.outbound.send(packaged)
 
-        ep = self.store.get(referral_id) or Episode(
+        ep = ep or Episode(
             referral_id=referral_id,
             direct_message_id=f"<{referral_id}@dental>",
             submission_set_id=f"urn:ohia:submissionset:{referral_id}",
@@ -655,6 +666,21 @@ def _produced(bundle: dict) -> list[dict]:
     """The non-Provenance resources a bundle wrote."""
     return [e["resource"] for e in bundle.get("entry", [])
             if e.get("resource", {}).get("resourceType") != "Provenance"]
+
+
+def _say_whose(resources: list[dict], referral_id: str, authority: str | None) -> None:
+    """Who assigned the referral id, on everything that carries it: the number alone can be another
+    practice's too. An OID is a second identifier; a name goes beside the number."""
+    for r in resources:
+        ids = r.get("identifier")
+        mine = [i for i in ids if i.get("value") == referral_id] if authority and isinstance(ids, list) else []
+        number = next((i for i in mine if i.get("system") == SYS_REFERRAL_ID), None)
+        if not number:
+            continue
+        if not re.fullmatch(r"[0-2](\.\d+)+", authority):
+            number["assigner"] = {"display": authority}
+        elif not any(i.get("system") == f"urn:oid:{authority}" for i in mine):
+            ids.append({"system": f"urn:oid:{authority}", "value": referral_id})
 
 
 def _sr_id(resources: list[dict]) -> str | None:

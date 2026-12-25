@@ -88,7 +88,8 @@ def _number(resource: dict) -> str | None:
 
 def _authority(resource: dict | None) -> str | None:
     return next((i["system"].removeprefix("urn:oid:") for i in _identifiers(resource)
-                 if i.get("system", "").startswith("urn:oid:")), None)
+                 if i.get("system", "").startswith("urn:oid:")),
+                next((i["assigner"].get("display") for i in _identifiers(resource) if i.get("assigner")), None))
 
 
 def _safe(text: str) -> str:
