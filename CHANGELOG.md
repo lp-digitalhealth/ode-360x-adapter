@@ -1,5 +1,8 @@
 # Changelog
 
+## Unreleased — newest reference messages
+- **Build:** tests against `ohia-test-data` `25d6583`, where every NPI is a safe test number.
+
 ## Unreleased — more of what a note says (#26)
 - **Fixed (clinical), Python:** an allergy that the note marks as inactive was shown as active. An end date still to
   come was read as over when the note's time has no zone. A priority became a second diagnosis or allergy.
