@@ -202,7 +202,7 @@ def test_the_referral_itself(folder):
     assert "owner" not in task
     urls = {e["fullUrl"]: e["resource"] for e in b["entry"]}
     asker = urls[urls[sr["requester"]["reference"]]["practitioner"]["reference"]]
-    assert (asker["identifier"][0]["value"], asker["name"][0]["family"]) == ("1000000046", "Voss")
+    assert (asker["identifier"][0]["value"], asker["name"][0]["family"]) == ("2100000241", "Voss")
     patient = urls[sr["subject"]["reference"]]
     assert {"system": "urn:oid:2.999.360.8.1.1", "value": "KHC-0061142"} in patient["identifier"]
     assert (patient["birthDate"], patient["gender"]) == ("1968-09-12", "female")

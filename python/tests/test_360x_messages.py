@@ -73,7 +73,7 @@ def test_reads_every_message(folder):
     if m.event.startswith("appointment") or m.event == "no-show":
         assert m.appointment_id == APPOINTMENT
         assert m.appointment_start.endswith(":00Z")
-        assert m.appointment_provider.npi == "1000000087"
+        assert m.appointment_provider.npi == "2100000258"
 
 
 # ------------------------------------------------------------- the bridge answers
