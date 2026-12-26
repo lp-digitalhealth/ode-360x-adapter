@@ -91,14 +91,11 @@ def test_services_and_medications():
 @pytest.mark.parametrize("kind, code, system", [
     ("diagnoses", c, s) for c, s in [("12345", "house codes"), ("109564008", "snomed"), ("109564008", "SNOMED CT"), ("109564008", config.SYS_SNOMED), ("K13.79", "ICD-10"),
                                     ("K1379", ""), ("D0150", ""), ("109564008", ""), ("D0150", config.SYS_CDT), ("K13.79", ICD), ("K13.79", "ICD")]] + [
-    ("medications", c, s) for c, s in [("855332", ""), ("0093-7146-56", ""), ("387458008", "snomed"), ("855332", config.SYS_RXNORM)]] + [
-    ("service", c, s) for c, s in [("99242", ""), ("D7140", ""), ("D7140", "cdt"), ("G0101", config.SYS_HCPCS)]])
+    ("medications", c, s) for c, s in [("855332", ""), ("0093-7146-56", ""), ("27658006", ""), ("387458008", "snomed"), ("855332", config.SYS_RXNORM)]] + [
+    ("service", c, s) for c, s in [("99242", ""), ("D7140", ""), ("306206005", ""), ("D7140", "cdt"), ("G0101", config.SYS_HCPCS)]])
 def test_the_demo_page_labels_a_code_as_the_bridge_does(kind, code, system):
     item = {"code": code, "system": system, "display": "Words"}
     form = {kind: item if kind == "service" else [item]}
-    if kind == "service" and not system:            # the page fills in the system of its example
-        rich = f"Object.assign(P.richReferral('R', {{}}, 'medical'), {json.dumps(form)})"
-    else:
-        rich = f"P.richReferral('R', {json.dumps(form)}, 'medical')"
+    rich = f"P.richReferral('R', {json.dumps(form)}, 'medical')"
     found = {(x.get("code"), x.get("codeSystem")) for x in ET.fromstring(page(f"P.referralNoteCda({rich})")).iter() if x.get("code") == code}
     assert found == {pair for pair in sent(**form)[1] if pair[0] == code}

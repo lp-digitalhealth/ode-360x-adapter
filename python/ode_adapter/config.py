@@ -68,7 +68,7 @@ def code_system(said: str | None) -> str | None:
 _WRITTEN = {
     SYS_ICD10: r"(?!D\d{4}$)[A-Z]\d[0-9AB]\.?[0-9A-Z]{0,4}",
     SYS_CPT: r"\d{4}[0-9A-Z]",
-    SYS_RXNORM: r"\d{1,8}",
+    SYS_RXNORM: r"\d{1,7}",
 }
 
 

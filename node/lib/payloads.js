@@ -189,7 +189,7 @@ function richReferral(referralId, form, persona) {
     },
     service: {
       code: pick(sf.code, d.service.code),
-      system: pick(sf.system, d.service.system),
+      system: sf.code ? (sf.system || "") : pick(sf.system, d.service.system),
       display: pick(sf.display, d.service.display),
     },
     diagnoses: diagnosesFromForm(form, d),
@@ -280,7 +280,7 @@ const ALSO = {
   "hl7.org/fhir/sid/icd-10-cm": "icd10", "snomed.info/sct": "snomed", "ada.org/cdt": "cdt", "ama-assn.org/go/cpt": "cpt",
   "cms.gov/medicare/coding/hcpcsreleasecodesets": "hcpcs", "loinc.org": "loinc", "nlm.nih.gov/research/umls/rxnorm": "rxnorm",
 };
-const WRITTEN = { icd10: /^(?!D\d{4}$)[A-Z]\d[0-9AB]\.?[0-9A-Z]{0,4}$/i, cpt: /^\d{4}[0-9A-Z]$/i, rxnorm: /^\d{1,8}$/ };
+const WRITTEN = { icd10: /^(?!D\d{4}$)[A-Z]\d[0-9AB]\.?[0-9A-Z]{0,4}$/i, cpt: /^\d{4}[0-9A-Z]$/i, rxnorm: /^\d{1,7}$/ };
 // "" when nobody can tell the system: the code is then sent in words only, never under another system's name.
 function oidOf(item, usual) {
   const said = String(item.system || "").trim().toLowerCase();
