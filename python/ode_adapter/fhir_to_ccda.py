@@ -84,14 +84,14 @@ def _is_dental(coding: dict) -> bool:
 
 def build_consultation_note(*, patient: dict | None, result_resources: list[dict],
                             interim: bool = False,
-                            attachments: list | None = None
+                            attachments: list | None = None, server: str = ""
                             ) -> tuple[str, list[str]]:
     """Return (cda_xml, loss_notes).
 
     `loss_notes` lists dental-origin items that could only be carried as narrative.
     `attachments` (attachments.OutboundAttachment) are rendered as a "Key images"
     section: embedded ones as base64 `observationMedia`, large ones as a capability
-    link in the narrative.
+    link in the narrative. `server` is the address of the FHIR server that the results are from.
     """
     sections: list[str] = []
     loss_notes: list[str] = []
@@ -103,12 +103,13 @@ def build_consultation_note(*, patient: dict | None, result_resources: list[dict
     results, book = answer_text.everything(result_resources)
     # A drug alone does not say whether it is taken. Where a request names it, it stands there.
     asked = {answer_text.address_of(r["medicationReference"].get("reference", "")) for r in results if r.get("medicationReference")}
-    asked |= {answer_text.address_of(a) for r in results if answer_text.is_medication_list(r) for a in answer_text.listed(r)}
     asked = {id(book[a]) for a in asked if a in book}
+    by_lists = answer_text.said_by_lists(results, book, server)
+    asked |= {one for one, said in by_lists.items() if said.get("listed")}
     for res in results:
         kind = res.get("resourceType", "")
         if answer_text.is_medication_list(res):
-            said, lost = answer_text.describe_list(res, book)
+            said, lost = answer_text.describe_list(res, book, server)
             lines += said
             loss_notes += lost
             continue
@@ -116,7 +117,15 @@ def build_consultation_note(*, patient: dict | None, result_resources: list[dict
             around.append(kind)
         if kind in answer_text.AROUND | answer_text.ELSEWHERE:
             continue
-        line, lost = answer_text.describe(answer_text.named(res, book))
+        by_list, res = by_lists.get(id(res), {}), answer_text.named(res, book)
+        drug = res.get("medicationReference")
+        if by_list.get("name") and isinstance(drug, dict) and not drug.get("display"):
+            res["medicationReference"] = drug | {"display": by_list["name"]}
+        line, lost = answer_text.describe(res)
+        if line and by_list.get("titles"):
+            line += " | on the list " + ", ".join(f"'{t}'" for t in dict.fromkeys(by_list["titles"]))
+        if line and by_list.get("mark"):
+            line = line.replace(": ", f": {by_list['mark']}: ", 1)
         loss_notes += lost
         if line:
             dental = answer_text.is_perio(res) or kind == "Procedure" and answer_text.is_cdt(res)

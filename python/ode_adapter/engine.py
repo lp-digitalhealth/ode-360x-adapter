@@ -504,7 +504,7 @@ class Adapter:
             loss_notes += _about_the_same_patient(patient, on_record, result_resources or [])
             cda, cda_notes = fhir_to_ccda.build_consultation_note(
                 patient=(patient or {}) | {k: v for k, v in on_record.items() if v}, result_resources=result_resources or [],
-                interim=interim, attachments=prepared.attachments)
+                interim=interim, attachments=prepared.attachments, server=self.fhir.fhir_address)
             loss_notes = loss_notes + cda_notes + prepared.loss_notes
             documents.append(XdmDocument(id=f"{referral_id}-{tx}", mime_type="text/xml",
                                          content=cda))

@@ -71,7 +71,7 @@ def test_a_server_that_fails_is_asked_once_and_the_answer_still_goes(monkeypatch
 def test_another_server_or_another_resource_is_not_read(monkeypatch):
     asked = with_server(monkeypatch, WARFARIN)
     text, _, _ = answer(a_list("https://other.example.org/fhir/MedicationStatement/w", "Condition/c", "MedicationStatement/../Patient"))
-    assert not asked and "Warfarin" not in text and "3 MORE" in text
+    assert not asked and "Warfarin" not in text and "2 MORE" in text
     monkeypatch.setattr("ode_adapter.plugins.fhir.generic_r4.GenericR4Backend.read", lambda self, address: WARFARIN)
     assert "Warfarin" not in answer(a_list("MedicationStatement/x"))[0]
 
@@ -92,8 +92,8 @@ def test_what_the_list_says_about_a_medicine(monkeypatch):
     asked = with_server(monkeypatch, WARFARIN, OLD, DRUG)
     text, loss, _ = answer(a_list({"item": {"reference": "MedicationRequest/o", "display": "Ibuprofen"}, "deleted": True, "flag": concept("Ceased")},
                                   {"item": {"reference": "MedicationStatement/w"}, "flag": concept("Dose changed")}, mode="changes", note=[{"text": "From the pharmacy"}]))
-    assert asked == ["MedicationStatement/w"]
-    assert "REMOVED FROM THE LIST: Ibuprofen | Ceased" in text and "Medication list: Warfarin 5 mg | Dose changed" in text
+    assert asked == ["MedicationRequest/o", "Medication/m", "MedicationStatement/w"]
+    assert "REMOVED FROM THE LIST: Clopidogrel 75 mg | Ceased" in text and "REMOVED FROM THE LIST: STOPPED: Clopidogrel" in text and "Medication list: Warfarin 5 mg | Dose changed" in text
     assert "ONLY WHAT CHANGED" in text and "From the pharmacy" in text
 
 
@@ -108,6 +108,78 @@ def test_a_list_not_in_use_or_in_error_is_not_followed(monkeypatch):
     with_server(monkeypatch, WARFARIN | {"status": "entered-in-error"})
     text, loss, _ = answer(a_list({"item": {"reference": "MedicationStatement/w", "display": "Warfarin"}, "flag": concept("New")}))
     assert "Warfarin" not in text and "entered in error" in loss
+
+
+@pytest.mark.parametrize("more, shown", [({"code": concept("Medicines to avoid")}, False), ({"title": "Medicines to avoid"}, True), ({"title": "Do NOT take", "code": None}, True)])
+def test_medicines_to_avoid_never_read_as_taken(more, shown):
+    text, loss, _ = answer(a_list("Medication/m", {"item": {"display": "Aspirin", "type": "Medication"}}, **more), DRUG)
+    if shown:
+        title = more["title"]
+        assert f"Medication: Clopidogrel 75 mg | on the list '{title}'" in text and f"Medication: Aspirin | on the list '{title}'" in text
+    else:
+        assert "Clopidogrel" not in text and "Not carried in the answer: List, Medication" in loss
+
+
+def test_the_title_of_the_list_stands_beside_the_medicine():
+    text = answer(a_list("MedicationStatement/w", title="Stop before surgery"), WARFARIN)[0]
+    assert "Medication: Warfarin 5 mg | dose: 1 daily | on the list 'Stop before surgery'" in text and text.count("Warfarin") == 1
+
+
+def test_an_allergy_on_the_list_is_no_medication():
+    text, loss, _ = answer(a_list({"item": {"reference": "AllergyIntolerance/1", "display": "Penicillin"}}, "MedicationStatement/w"), WARFARIN)
+    assert "Penicillin" not in text and "AllergyIntolerance 'Penicillin' is no medication" in loss and "Warfarin" in text
+
+
+def test_the_same_number_on_another_server_is_another_medicine(monkeypatch):
+    with_server(monkeypatch, WARFARIN)
+    text, _, _ = answer(a_list("MedicationStatement/w", {"item": {"reference": "https://pharmacy.example.org/fhir/MedicationStatement/w", "display": "Apixaban"}}))
+    assert "Medication: Warfarin 5 mg" in text and "Medication: Apixaban | only the name" in text
+    there = {"resourceType": "Bundle", "type": "collection", "entry": [{"fullUrl": "https://pharmacy.example.org/fhir/MedicationStatement/w", "resource": WARFARIN}]}
+    assert "COULD NOT" not in answer(a_list("https://pharmacy.example.org/fhir/MedicationStatement/w"), there)[0]
+
+
+def test_a_drug_that_is_held_back_is_said():
+    text, loss, _ = answer(a_list("Medication/m"), DRUG | {"status": "entered-in-error"})
+    assert "Clopidogrel" not in text and "Medication 'Clopidogrel 75 mg' was entered in error" in loss
+    text, loss, _ = answer(a_list("Medication/m"), DRUG | {"modifierExtension": [{"url": "http://x.example.org/not"}]})
+    assert "Clopidogrel" not in text and "1 ON THE LIST NOT CERTAIN" in text and "changes its meaning" in loss
+
+
+BROKEN = [{"code": {"coding": None}}, {"code": {"coding": [None]}}, {"code": "x"}, {"code": []}, {"entry": [None]}, {"entry": {}}, {"entry": {"item": 1}}, {"entry": [{"item": "x"}]},
+          {"entry": [{"item": {"reference": 7}}]}, {"status": 7}, {"note": 7}, {"emptyReason": "x"}, {"entry": [{"item": {"type": 7}}]}]
+
+
+@pytest.mark.parametrize("wrong", BROKEN, ids=str)
+def test_a_list_that_is_not_right_does_not_stop_the_answer(wrong):
+    assert "Medication: Warfarin 5 mg" in answer(WARFARIN, a_list() | wrong)[0]
+
+
+@pytest.mark.parametrize("wrong", [{"medicationReference": "x"}, {"medicationReference": []}, {"contained": None}, {"dosage": 7}, {"status": 7}, {"note": [None]}], ids=str)
+def test_a_medicine_that_is_not_right_does_not_stop_the_answer(monkeypatch, wrong):
+    with_server(monkeypatch, WARFARIN | wrong)
+    assert "Medication" in answer(a_list("MedicationStatement/w"))[0]
+
+
+def test_the_two_lines_about_one_medicine_agree():
+    unknown = [{"url": "http://x.example.org/not", "valueBoolean": True}]
+    text = answer(a_list({"item": {"reference": "MedicationStatement/w"}, "deleted": True}), WARFARIN)[0]
+    assert "Medication: Warfarin" not in text and text.count("REMOVED FROM THE LIST: Warfarin 5 mg") == 2
+    assert "UNCERTAIN, ASK THE DENTAL OFFICE: Warfarin 5 mg" in answer(a_list({"item": {"reference": "#w"}, "modifierExtension": unknown}, contained=[WARFARIN]))[0]
+    assert "ON A LIST THAT IS NOT IN USE: Warfarin 5 mg" in answer(a_list("#w", contained=[WARFARIN], status="retired"))[0]
+    both = answer(a_list({"item": {"reference": "MedicationStatement/w"}, "deleted": True}), a_list("MedicationStatement/w", id="l2"), WARFARIN)[0]
+    assert "Medication: Warfarin 5 mg" in both
+
+
+def test_the_name_of_the_drug_is_found(monkeypatch):
+    with_server(monkeypatch, OLD | {"status": "active"})
+    assert "Medication: Ibuprofen 400" in answer(a_list({"item": {"reference": "MedicationRequest/o", "display": "Ibuprofen 400"}}))[0]
+    asked = with_server(monkeypatch, DRUG)
+    assert "Medication: STOPPED: Clopidogrel 75 mg" in answer(a_list("MedicationRequest/o"), OLD)[0] and asked == ["Medication/m"]
+
+
+def test_nil_known_is_said_as_it_is():
+    text = answer(a_list(emptyReason={"coding": [{"code": "nilknown", "display": "Nil Known"}]}))[0]
+    assert "the dental side knows of no medication" in text and "This alone" not in text
 
 
 def test_other_lists_stay_as_they_were(monkeypatch):
