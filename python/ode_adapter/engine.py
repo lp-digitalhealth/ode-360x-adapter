@@ -15,6 +15,7 @@ import functools
 import logging
 import re
 import threading
+import unicodedata
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -904,6 +905,17 @@ def _task_status_reason(task: dict) -> str | None:
     return ": ".join(dict.fromkeys(x for x in (*coded, reason.get("text")) if x)) or None
 
 
+# Words that say "the patient", or what a number is, and name nobody: "Patient of record", "MRN 1234".
+NOT_A_NAME = {"patient", "the", "this", "of", "record", "self", "unknown", "unnamed", "dental", "test",
+              "mrn", "id", "no", "nr", "number", "chart", "account", "room",
+              "dob", "born", "male", "female", "years", "old", "yo"}
+
+
+def _plain(name: str) -> str:
+    """Without accents and capitals: many systems write "Jose Munoz" for "José Muñoz"."""
+    return "".join(c for c in unicodedata.normalize("NFKD", name) if not unicodedata.combining(c)).casefold()
+
+
 def _about_the_same_patient(patient: dict | None, on_record: dict, results: list[dict]) -> list[str]:
     """The answer goes into this patient's record at the doctor's: another patient's result is refused. Where the
     bridge can not compare, it says so."""
@@ -911,7 +923,7 @@ def _about_the_same_patient(patient: dict | None, on_record: dict, results: list
     what, loss = "the answer and the referral", []
     for p in ([patient] if patient else []) + [r for r in everything if r.get("resourceType") == "Patient"]:
         loss += request_to_fhir.same_patient(p, on_record, what)
-    family = ((on_record.get("name") or [{}])[0].get("family") or "").casefold()
+    family = _plain((on_record.get("name") or [{}])[0].get("family") or "")
     mine, seen = f"Patient/{patient['id']}" if patient and patient.get("id") else "", {}
     for r in everything:
         subject = r.get("subject") or r.get("patient")
@@ -926,9 +938,13 @@ def _about_the_same_patient(patient: dict | None, on_record: dict, results: list
             continue
         number = subject.get("identifier") or {}
         fits = mine and address == mine or any((i["system"], i["value"]) == (number.get("system"), number.get("value")) for i in on_record.get("identifier", []))
-        name = (subject.get("display") or "").casefold()
-        if len(name.split()) > 1 and not re.search(r"\d", name) and name not in ("dental patient", "the patient", "test patient") and family and family not in name:
-            if not fits and not any(g.casefold() in name for g in on_record["name"][0].get("given", [])):
+        name = _plain(subject.get("display") or "")
+        # A part with a digit is a number, also "A12B7": no name.
+        parts = [x for x in re.split(r"[\s,;^|/_()]+", name) if not re.search(r"\d", x)]
+        words = set(re.findall(r"[^\W\d_]+", " ".join(parts))) - NOT_A_NAME
+        if words and family and family not in name:
+            # One word may be a nickname or a user's name: a person checks it. A whole name of somebody else is refused.
+            if len(words) > 1 and not fits and not any(_plain(g) in name for g in on_record["name"][0].get("given", [])):
                 raise ValueError(f"{what} are about different patients: a {r['resourceType']} is about somebody with another name")
             loss.append(f"Check the patient: a result ({r['resourceType']}) gives another name than the referral.")
         if not address or book.get(address, {}).get("resourceType") == "Patient":

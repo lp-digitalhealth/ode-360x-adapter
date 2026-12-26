@@ -246,6 +246,16 @@ def test_another_display_name_does_not_stop_a_result_that_fits():
     for name in ("Wilma Miller", "Wilma S.", "Al Smith"):
         assert "gives another name" in answer(finding({"reference": "Patient/p1", "display": name}), patient=me)[1]
     assert "another name" not in answer(finding({"reference": "Patient/p1", "display": "Dental patient"}), patient=me)[1]
+    for nobody in ("Patient of record", "Patient (self)", "Unknown patient"):
+        assert "another name" not in answer(finding({"display": nobody}))[1]
+    with pytest.raises(ValueError, match="different patients"):
+        answer(finding({"display": "Patient John Miller"}))
+    for somebody in ("Miller,John", "John Miller DOB 1950-01-02", "MILLER^JOHN"):
+        with pytest.raises(ValueError, match="different patients"):
+            answer(finding({"display": somebody}))
+    assert "gives another name" in answer(finding({"display": "Miller"}))[1]
+    for number in ("MRN 12345", "Chart no. 55", "12345", "NHC-A12B7", "Chart NHC-A12B7", "KHC-0061142 / NHC-22", "Female, 58 years old"):
+        assert "another name" not in answer(finding({"display": number}))[1]
     assert "about a Device" in answer(finding({"reference": "Device/1", "display": "Autoclave Two"}), patient=me)[1]
     with pytest.raises(ValueError, match="another name"):
         answer(finding({"display": "Al Smith"}), patient=me)
@@ -260,3 +270,10 @@ def test_the_doctor_reads_what_a_result_is_about():
 def test_a_second_file_of_a_document_is_told():
     file = {"attachment": {"contentType": "image/png", "data": "iVBORw0KGgo=", "title": "Bitewing"}}
     assert "has 2 files. Only the first is sent" in answer({"resourceType": "DocumentReference", "status": "current", "content": [file, file]})[1]
+
+
+@pytest.mark.parametrize("display", ["Jose Munoz", "MUÑOZ, JOSÉ", "Jose Munoz 1970"])
+def test_a_name_without_its_accents_is_the_same_name(display):
+    from ode_adapter.engine import _about_the_same_patient
+    on_record = {"name": [{"family": "Muñoz", "given": ["José"]}]}
+    assert "another name" not in " ".join(_about_the_same_patient(None, on_record, [PERIO | {"valueInteger": 1, "subject": {"display": display}}]))

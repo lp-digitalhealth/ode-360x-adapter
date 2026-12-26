@@ -31,10 +31,11 @@ For the referral order of 360X (`OMG^O19`, `PCC-55`). The guide is HL7's *v2-to-
 | PID-15 | Language | `Patient.communication.language` | the same, if the note has none | Same |
 | PID-19 | Social security number | `Patient.identifier` | not carried. A loss note says that the field was filled, without the number | **Differs:** a dentist does not need it for a referral |
 | PID-22 | Ethnicity | nothing | US Core ethnicity, as PID-10 | **Differs:** as PID-10 |
-| IN1-2 | Plan | `Coverage.identifier` | `Coverage.class`, type plan | **Differs:** 360X sends the plan's name here |
+| IN1-2 | Plan | `Coverage.identifier` | `Coverage.class`, type plan: the number as `value`, the name as `name`. Without a number, the name is in both, because FHIR wants a `value` | **Differs:** 360X sends the plan's name here |
 | IN1-3 | Payer's number | nothing | `Organization.identifier` of the payer | **Differs:** without it the payer is only a name |
 | IN1-4 | Payer | `Coverage.payor` | the same, an Organization | Same |
-| IN1-8 | Group number | nothing | `Coverage.class`, type group | **Differs:** US Core has a place |
+| IN1-8 | Group number | nothing | `Coverage.class`, type group, `value` | **Differs:** US Core has a place |
+| IN1-9 | Group name | nothing | the same class, `name` | **Differs:** US Core has a place |
 | IN1-12 | Start of coverage | `Coverage.period.start` | the same | Same |
 | IN1-13 | End of coverage | `Coverage.period.end` | the same | Same |
 | IN1-16 | Insured person | `Coverage.subscriber` | the same: a RelatedPerson, or the patient | Same |

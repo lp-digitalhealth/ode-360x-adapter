@@ -77,7 +77,7 @@ FACTS = (*CLINICAL, "Coverage", "RelatedPerson")
 # What can differ between two notes that say the same about a problem, a drug or an allergy.
 BESIDE_THE_FACT = ("identifier", "note", "recorder", "recordedDate", "requester", "authoredOn")
 # The fields that the bridge reads. Whatever else stands in these segments is told to a person, word for word.
-READ_FIELDS = {"PID": {1, 3, 5, 7, 8, 10, 11, 13, 15, 22}, "IN1": {1, 2, 3, 4, 8, 12, 13, 16, 17, 18, 36, 49}, "ORC": {1, 2, 9, 12},
+READ_FIELDS = {"PID": {1, 3, 5, 7, 8, 10, 11, 13, 15, 22}, "IN1": {1, 2, 3, 4, 8, 9, 12, 13, 16, 17, 18, 36, 49}, "ORC": {1, 2, 9, 12},
                "TQ1": {1, 6, 7, 8, 9, 10, 11, 14}, "OBR": {1, 2, 4, 16, 31}, "NTE": {1, 3}, "DG1": {1, 2, 3, 4}, "AL1": {1, 3, 5}}
 NUMBERS_OF_A_PERSON = {("PID", n) for n in (2, 4, 18, 19, 20, 21)}     # social security, driver's license: not repeated
 ONLY_THE_FIRST = {("ORC", 12): "ordering person", ("PID", 5): "name", ("PID", 11): "address", ("PID", 13): "phone number"}
@@ -373,6 +373,10 @@ class _Request:
                    "meta": {"profile": [US_CORE + "organization"]}, "active": True, "name": org["name"]}
             if org["oid"]:
                 res["identifier"] = [{"system": "urn:ietf:rfc:3986", "value": oid_system(org["oid"])}]
+            if org.get("npi") and is_npi(org["npi"]):
+                res.setdefault("identifier", []).append({"system": config.SYS_NPI, "value": org["npi"]})
+            elif org.get("npi"):
+                self.loss.append(f"{org['npi']} is not a valid NPI (its check digit is wrong): not carried.")
             org_url = self.add(res | org["contact"])
         npi, name = who["npi"] or (xcn.npi if xcn else ""), who["name"]
         if npi and not is_npi(npi):
@@ -416,7 +420,11 @@ class _Request:
     def _coverage(self) -> None:
         """From the order (IN1), where it is structured. The note's own text is a fallback."""
         for n, row in enumerate(self.v2.segments.get("IN1", []) if self.v2 else [], 1):
-            get = lambda f, c=1: _part(row, f, c)
+            get = lambda f, c=1: _part(row, f, c).replace('""', "")      # HL7's mark for "empty"
+            left = [f"IN1-{f}: {_all_of(row[f])}" for f, read in ((2, (1, 2, 3)), (9, (1,))) if len(row) > f
+                    and any(_all_of(x) for c, x in enumerate(first_of(row[f]).split("^"), 1) if c not in read)]
+            if left:
+                self.loss.append(f"Insurance {n}: the order says more than is carried ({'; '.join(left)}).")
             payer_id = {}
             if get(3):
                 authority = get(3, 4).split("&")
@@ -435,8 +443,8 @@ class _Request:
                     row = [*row[:f], "", *row[f + 1:]]
                     self.loss.append(f"Insurance {n}: the member's number is a social security number: not carried.")
             subscriber = self._insured(row, own, relation, said, n)
-            self._add_coverage(n, payer=get(4), payer_id=payer_id, plan=get(2, 2) or get(2),
-                               member=get(36) or get(49), group=get(8), start=self._covered("start", get(12), n),
+            self._add_coverage(n, payer=get(4), payer_id=payer_id, plan=get(2, 2), plan_number=get(2),
+                               member=get(36) or get(49), group=get(8), group_name=get(9), start=self._covered("start", get(12), n),
                                end=self._covered("end", get(13), n), relationship="self" if own else PATIENT_IS.get(relation),
                                relationship_text=said, subscriber=subscriber)
 
@@ -490,8 +498,8 @@ class _Request:
         return next((url for url, r in self.by_url.items() if r["resourceType"] == "RelatedPerson" and facts(r) == facts(person)),
                     None) or self.add(person)
 
-    def _add_coverage(self, n: int, *, payer="", payer_id=None, plan="", member="", group="", start=None,
-                      end=None, relationship=None, relationship_text="", subscriber=None) -> None:
+    def _add_coverage(self, n: int, *, payer="", payer_id=None, plan="", plan_number="", member="", group="", group_name="",
+                      start=None, end=None, relationship=None, relationship_text="", subscriber=None) -> None:
         if not payer or not member:
             self.loss.append(f"Insurance {n} names no {'member number' if payer else 'payer'}: "
                              "not carried as a Coverage; see the original document.")
@@ -517,8 +525,10 @@ class _Request:
         period = {k: v for k, v in (("start", start), ("end", end)) if v}
         if period:
             cov["period"] = period
-        classes = [{"type": {"coding": [{"system": TERMS + "coverage-class", "code": kind}]},
-                    "value": value, "name": value} for kind, value in (("group", group), ("plan", plan)) if value]
+        # FHIR wants a value: the number, or the name if there is no number. A number is not repeated as a name.
+        classes = [{"type": {"coding": [{"system": TERMS + "coverage-class", "code": kind}]}, "value": number or name}
+                   | ({"name": name} if name else {})
+                   for kind, number, name in (("group", group, group_name), ("plan", plan_number, plan)) if number or name]
         if classes:
             cov["class"] = classes
         self.insurance.append(_ref(self.add(cov)))
@@ -672,7 +682,7 @@ class _Request:
             el = self.parents.get(el)
         return el if el is not None and el.tag == _q("act") else None
 
-    def _recorded(self, res: dict, entry, words: "_Narrative", name: str) -> None:
+    def _recorded(self, res: dict, entry, words: "_Narrative", name: str, read: set | None = None) -> None:
         """The entry's own number, its comments, who recorded it (the last author) and when (the first time)."""
         ids = [{"system": oid_system(i.get("root")), "value": i.get("extension")} if i.get("extension") else
                {"system": "urn:ietf:rfc:3986", "value": oid_system(i.get("root"))}
@@ -706,6 +716,24 @@ class _Request:
                 res["recorder"] = _ref(who)
             if first:
                 res.setdefault("note", []).append({"text": f"Recorded by the sender on {first}."})
+            self._prescribed(res, entry, set() if read is None else read)
+
+    def _prescribed(self, res: dict, entry, read: set) -> None:
+        """Who prescribed a drug on a list, and when: the author of the supply order inside the entry. Several orders, or
+        a prescriber without an NPI and a name, are told in a loss note instead."""
+        orders = entry.findall("v3:entryRelationship/v3:supply[@moodCode='INT']", NS)
+        state = orders[0].find("v3:statusCode", NS) if len(orders) == 1 and not _negated(orders[0]) else None
+        if state is None or state.get("code") not in ("active", "completed") or len(orders[0].findall("v3:author", NS)) != 1:
+            return
+        who = self._recorder(orders[0].find("v3:author/v3:assignedAuthor", NS))
+        if not who or not self._resource(who).get("meta"):
+            return
+        res["requester"] = _ref(who)
+        day = _date(orders[0].find("v3:author/v3:time", NS))
+        if day:
+            res["authoredOn"] = day
+        if {x.tag.split("}")[-1] for x in orders[0]} <= {"templateId", "id", "statusCode", "author"}:
+            read.add(orders[0])             # else the rest of the order is told in a loss note
 
     def _resource(self, url: str) -> dict:
         return self.by_url[url]
@@ -857,13 +885,13 @@ class _Request:
                 self.loss.append(f"{code['text']}: the sender's record is marked \"completed\", " + (
                     f"and the drug is to be taken until {until}. Shown as active." if until else
                     "without an end date. Shown as finished, and not on the list of current medications.") + " Check with the sender.")
-            how = self._dosage(sa, code["text"])
+            how = self._dosage(sa, code["text"], words.peek(sa) or code["text"])
             read = self._told(sa, words, how, res)
             if how:
                 res["dosageInstruction"] = [how]
         url = self.add(_mark(res, code))
         if sa is not None:
-            self._recorded(self.entries[-1]["resource"], sa, words, code["text"])
+            self._recorded(self.entries[-1]["resource"], sa, words, code["text"], read)
             self._unread(sa, code["text"], read, words)
         if res["status"] in ("active", "on-hold", "unknown"):
             self.medications.append(url)
@@ -912,7 +940,8 @@ class _Request:
             how["asNeededBoolean"] = True
         return read
 
-    def _dosage(self, sa, name: str) -> dict:
+    def _dosage(self, sa, name: str, line: str) -> dict:
+        """`line` is all that the sender wrote about the drug: it stands beside a dose, for a person to read."""
         how: dict = {}
         repeat: dict = {}
         times = _times(sa)
@@ -953,7 +982,7 @@ class _Request:
             if amount is None:
                 self.loss.append(f"{name}: the dose \"{dose.get('value')}\" is not a number; see the original document.")
             else:
-                how["text"] = name
+                how["text"] = line
                 how["doseAndRate"] = [{"doseQuantity": _amount(dose)}]
         low, high = (sa.find(f"v3:doseQuantity/v3:{t}", NS) for t in ("low", "high"))
         for x in (low, high):
@@ -961,7 +990,7 @@ class _Request:
                 self.loss.append(f"{name}: the dose \"{x.get('value')}\" is not a number; see the original document.")
         limits = {k: _amount(x) for k, x in (("low", low), ("high", high)) if x is not None and _number(x.get("value")) is not None}
         if limits:
-            how["text"] = name
+            how["text"] = line
             how["doseAndRate"] = [{"doseRange": limits}]
         return how
 
@@ -1167,14 +1196,17 @@ class _Request:
 
     def _join_the_same(self) -> None:
         """A fact that two notes give in exactly the same way is carried once, and says that it is in both.
-        One difference, in a status, a date or a comment, and both stay."""
+        One difference, in a status, a date, a comment or the prescriber, and both stay."""
         seen: dict[tuple, str] = {}
         gone: dict[str, str] = {}
         for url, title in list(self.source.items()):
             res = self.by_url[url]
             beside = [n["text"] for n in res.get("note", []) if n["text"] not in (f"From {title}.", NOT_CODED)
                       and not n["text"].startswith("Recorded by the sender on ")]
-            fact = json.dumps([{k: v for k, v in res.items() if k not in BESIDE_THE_FACT}, beside], sort_keys=True)
+            by = self._resource(res["requester"]["reference"]) if res.get("requester") else {}
+            by = self._resource(by["practitioner"]["reference"]) if "practitioner" in by else by
+            prescribed = [res.get("authoredOn"), by.get("identifier") or by.get("name")]
+            fact = json.dumps([{k: v for k, v in res.items() if k not in BESIDE_THE_FACT}, beside, prescribed], sort_keys=True)
             first = seen.setdefault(fact, url)
             if self.source[first] == title:
                 continue                    # the first one, or twice in one note: that is the sender's
@@ -1740,7 +1772,8 @@ def _read_person(el, person: str, organization: str) -> dict:
     org = el.find(f"v3:{organization}", NS)
     if org is not None:
         number = next((i.get("root") for i in org.findall("v3:id", NS) if i.get("root") and not i.get("extension")), "")
-        out["org"] = {"name": _text(org.find("v3:name", NS)), "oid": number, "contact": _contact(org)}
+        npi = next((i.get("extension") for i in org.findall("v3:id", NS) if i.get("root") == NPI_OID and i.get("extension")), "")
+        out["org"] = {"name": _text(org.find("v3:name", NS)), "oid": number, "npi": npi, "contact": _contact(org)}
     return out
 
 

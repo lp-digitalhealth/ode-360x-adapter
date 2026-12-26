@@ -5,6 +5,7 @@ two patients in one file. The reference messages (test_request_to_fhir.py) have 
 """
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import re
@@ -152,6 +153,55 @@ def test_who_wrote_a_list_is_not_called_the_prescriber():
     assert "requester" not in m and "authoredOn" not in m and "2024-01-05" in json.dumps(m["note"]) and m["recorder"]
     m = one(drug(author("2199999915", "Prescriber"), attributes='moodCode="INT"')[0], "MedicationRequest")
     assert m["requester"] and m["authoredOn"] == "2024-01-05" and "recorder" not in m
+
+
+def supply(*authors: str, more: str = "", state: str = "completed", mood: str = "INT") -> str:
+    return (f'<entryRelationship typeCode="REFR"><supply classCode="SPLY" moodCode="{mood}"><id root="2.999.6"/><statusCode code="{state}"/>'
+            f'{more}{"".join(authors)}</supply></entryRelationship>')
+
+
+def test_the_prescriber_of_a_drug_on_a_list_is_carried():
+    lister, wrote = author("2199999915", "Lister"), author("2199999907", "Prescriber", "20230101")
+    b, loss = drug(lister + supply(wrote))
+    m = one(b, "MedicationRequest")
+    assert person(b, m["requester"])["name"][0]["family"] == "Prescriber" and m["authoredOn"] == "2023-01-01"
+    assert person(b, m["recorder"])["name"][0]["family"] == "Lister" and "does not read" not in " ".join(loss)
+    # The rest of the order is still told.
+    b, loss = drug(lister + supply(wrote, more='<repeatNumber value="2"/>'))
+    assert one(b, "MedicationRequest")["requester"] and "times 2" in " ".join(loss)
+
+
+@pytest.mark.parametrize("orders", [
+    supply(author("2199999907", "One", "20230101")) + supply(author("2199999915", "Two", "20240101")),
+    supply(author("2199999907", "One"), state="nullified"), supply(author("2199999907", "One"), state="aborted"),
+    supply(author("2199999907", "One"), mood="EVN"), supply(author(name="No Number", number="9")),
+    supply(author("2199999907", "One"), author("2199999915", "Two"))])
+def test_a_prescriber_in_doubt_is_told_and_not_carried(orders):
+    b, loss = drug(orders)
+    assert "requester" not in one(b, "MedicationRequest") and "authoredOn" not in one(b, "MedicationRequest")
+    assert "does not read (supply" in " ".join(loss)
+
+
+@pytest.mark.parametrize("npi, carried", [("2900000219", True), ("2900000218", False)])
+def test_the_own_npi_of_the_practice(npi, carried):
+    """Beside its other number, on the author of a referral."""
+    need_messages()
+    env = envelope("01-request-coded")
+    cda = base64.b64decode(env["documents"][0]["content"]).decode()
+    cda, n = re.subn(r"(<representedOrganization><id root=[^>]*/>)(<id [^>]*/>)?", rf'\1<id root="2.16.840.1.113883.4.6" extension="{npi}"/>', cda)
+    assert n
+    env["documents"][0]["content"] = base64.b64encode(cda.encode()).decode()
+    result = adapter().handle_inbound(env)
+    found = [i["value"] for o in every(result["bundle"], "Organization") for i in o.get("identifier", []) if i["system"].endswith("us-npi")]
+    assert set(found) == ({npi} if carried else set())
+    assert (f"{npi} is not a valid NPI" in " ".join(result["loss_notes"])) != carried
+
+
+def test_a_dose_has_the_senders_whole_line_beside_it():
+    b, _ = drug('<doseQuantity value="5" unit="mg"/>', text='<list><item ID="m1"><content ID="n1">Warfarin</content> (dose 5 mg)</item></list>',
+                product='<code code="11289" codeSystem="2.16.840.1.113883.6.88"><originalText><reference value="#n1"/></originalText></code>')
+    m = one(b, "MedicationRequest")
+    assert m["medicationCodeableConcept"]["text"] == "Warfarin" and m["dosageInstruction"][0]["text"] == "Warfarin (dose 5 mg)"
 
 
 def test_an_author_given_only_by_number_is_found_by_it():
@@ -1157,6 +1207,16 @@ def test_the_same_fact_in_two_notes_is_carried_once(sent):
     assert first["entry"] == second["entry"] and "stands in more than one note" not in loss
     urls = {e["fullUrl"] for e in b["entry"]}
     assert all(r in urls for r in re.findall(r'"reference": "(urn:uuid:[^"]+)"', json.dumps(b)))
+
+
+@pytest.mark.parametrize("old", ["", supply(author("2199999915", "Other", "20250101")), supply(author("2199999907", "First", "20250101"))])
+def test_two_prescribers_of_one_drug_both_stay(sent, old):
+    drug_by = lambda order: taken("Warfarin", "11289").replace("</consumable>", "</consumable>" + order)
+    first = supply(author("2199999907", "First", "20230101"))
+    b, loss = read(sent, paper("New", "20270202", "Voss", drug_by(first)), paper("Old", "20260110", "Heart", drug_by(old)))
+    assert len(every(b, "MedicationRequest")) == 2 and "Warfarin stands in more than one note" in loss
+    b, _ = read(sent, paper("New", "20270202", "Voss", drug_by(first)), paper("Old", "20260110", "Heart", drug_by(first)))
+    assert person(b, one(b, "MedicationRequest")["requester"])["name"][0]["family"] == "First"
 
 
 def test_what_an_older_note_lists_is_not_shown_as_todays(sent):

@@ -114,6 +114,8 @@ The order, field by field, beside HL7's guide: [v2-to-fhir.md](v2-to-fhir.md).
 | A detail that is negated | not carried, and reported as denied |
 | Who recorded it, and when | `recorder` (the last author) and `recordedDate` (the first time) |
 | The same, on a drug | On a prescription (`moodCode="INT"`): `requester` and `authoredOn`. On a list of what the patient takes: `recorder` and a `note`. **Here we differ from the guide on purpose:** who wrote a list need not have prescribed the drug |
+| The author of the one supply order inside a drug on a list | `requester` and `authoredOn`: here the sender does say who prescribed it. Needs an NPI and a name. Several orders, or one that was stopped or withdrawn: a loss note |
+| The practice's own NPI, on the author's organization | `Organization.identifier`. A wrong check digit: a loss note |
 | Anything else inside an entry | in the original only, and named in the loss notes |
 
 **When the bridge refuses (422)**
