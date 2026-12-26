@@ -2,6 +2,7 @@
 
 ## Unreleased — the license (#39)
 - The license is Apache 2.0. The `LICENSE` file said CC0, while the README and the packages said Apache 2.0.
+
 ## Unreleased — what an order says about time and language (#37)
 - **Changed, Python:** the date to be seen by tells how urgent a referral is, as 360X says. A priority flag in the
   order (`TQ1-9`) is passed on as written, and is no longer turned into a FHIR priority.
