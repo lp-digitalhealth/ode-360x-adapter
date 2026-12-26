@@ -125,8 +125,8 @@ world the *receiving clinician* acts and bills in.**
 | Direction | `ServiceRequest.meta.profile` | Must-support coding |
 |---|---|---|
 | **medical → dental** | `…/ode-medical-to-dental-referral` | ICD-10-CM `reasonCode` + CPT/HCPCS `code`; **no CDT** (tooth *should*) |
-| **dental → dental** | `…/ode-dental-to-dental-referral` | CDT `code` + tooth `bodySite`; SNODENT *should*; medical codes not required |
-| **dental → medical** | `…/ode-dental-to-medical-referral` | ICD-10-CM `reasonCode` + CPT/HCPCS `code`; **no CDT**; SNODENT *should*; screening result in `supportingInfo` |
+| **dental → dental** | `…/ode-dental-to-dental-referral` | CDT `code` + tooth `bodySite`; reason as text, SNOMED CT optional; medical codes not required |
+| **dental → medical** | `…/ode-dental-to-medical-referral` | CPT/HCPCS `code` when one applies; **no CDT**; reason as text, SNOMED CT and ICD-10-CM optional; screening result in `supportingInfo` |
 
 Canonical profile base: `http://hl7.org/fhir/us/ode/StructureDefinition/…`.
 The workflow object is `ODEReferralTask` (`…/ode-referral-task`, base FHIR `Task`) and the
