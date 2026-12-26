@@ -1,9 +1,11 @@
 # Changelog
 
 ## Unreleased — what an order says about time and language (#37)
-- **Fixed, Python:** an order marked "U" or "Urgent" was read as if no priority was given. With only a letter or a
-  form attached, nothing else said so.
-- **Python:** the time of the order (`ORC-9`) and the language (`PID-15`) are read. A flag that is not known is named.
+- **Changed, Python:** the date to be seen by tells how urgent a referral is, as 360X says. A priority flag in the
+  order (`TQ1-9`) is passed on as written, and is no longer turned into a FHIR priority.
+- **Changed, Python:** the loss notes say when an order has no date to be seen by, not when it has no priority.
+- **Python:** the time of the order (`ORC-9`) and the language (`PID-15`) are read.
+- **Fixed, Python:** a time that does not exist, such as 25:60, is no longer written.
 
 ## Unreleased — the insured person (#35)
 - **Fixed, Python:** a child on a parent's insurance was written as the parent. `IN1-17` and FHIR's

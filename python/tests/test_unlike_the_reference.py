@@ -863,33 +863,27 @@ SEEN_BY = "TQ1||||||||20270216"
 
 
 @pytest.mark.parametrize("attached", ["letter", "form", "scan"])
-@pytest.mark.parametrize("flag, want", [("U", "urgent"), ("Urgent", "urgent"), ("^urgent", "urgent"), ("UR^Urgent", "urgent"),
-                                        ("S", "stat"), ("A^ASAP^HL70485", "asap"), ("R", "routine")])
-def test_an_order_with_a_flag_and_no_note(sent, attached, flag, want):
+@pytest.mark.parametrize("flag, words", [("U", "U"), ("Urgent", "Urgent"), ("S^STAT^HL70485", "S STAT"), ("R^Rush", "R Rush"), ("A~U", "A, U")])
+def test_a_flag_is_passed_on_and_the_date_counts(sent, attached, flag, words):
     sr, _, loss = order_only(sent, (SEEN_BY, f"{SEEN_BY}|{flag}"), attached=attached)
-    assert sr["priority"] == want and "no priority" not in loss and "does not know" not in loss
-    assert sr["occurrencePeriod"] == {"end": "2027-02-16"}
+    assert "priority" not in sr and sr["occurrencePeriod"] == {"end": "2027-02-16"}
+    assert f'priority flag: "{words}"' in loss and words in " ".join(n["text"] for n in sr["note"])
 
 
-@pytest.mark.parametrize("flag", ["TD14", "P^Preop", "5", "S^Routine"])
-def test_a_flag_that_is_not_known_is_named(sent, flag):
-    sr, _, loss = order_only(sent, (SEEN_BY, f"{SEEN_BY}|{flag}"))
-    assert "priority" not in sr and f'does not know: "{flag.replace("^", " ")}"' in loss
-
-
-def test_the_most_pressing_of_two_priorities(sent):
-    """The note says urgent."""
-    for flag, want in (("R", "urgent"), ("S", "stat")):
-        result = adapter().handle_inbound(change(sent, SEEN_BY, f"{SEEN_BY}|{flag}"))
-        assert one(result["bundle"], "ServiceRequest")["priority"] == want
-        assert "different priorities" in " ".join(result["loss_notes"])
-    assert order_only(sent, (SEEN_BY, f"{SEEN_BY}|R~U"))[0]["priority"] == "urgent"
+def test_only_a_missing_date_is_reported(sent):
+    assert "no date to be seen by" not in order_only(sent)[2]
+    sr, _, loss = order_only(sent, (SEEN_BY + "\r", ""))
+    assert "no date to be seen by" in loss and "occurrencePeriod" not in sr and "priority" not in sr
 
 
 @pytest.mark.parametrize("value, zone, want, said", [
     ("20270201093000-0500", "+0000", "2027-02-01T09:30:00-05:00", ""), ("202702010930", "-0500", "2027-02-01T09:30:00-05:00", ""),
-    ("20270201", "+0000", "2027-02-01", ""), ("202702010930", "", "2027-02-01", "no time zone"),
-    ("yesterday", "+0000", "2027-02-02T16:00:00Z", "not a time"), ("20270231", "+0000", "2027-02-02T16:00:00Z", "not a time")])
+    ("20270201", "+0000", "2027-02-01", ""), ("202702010930", "", "2027-02-01", 'no time zone: "202702010930"'),
+    ("20270201256000-0500", "+0000", "2027-02-01", "can not be read"), ("20270201240000+0000", "+0000", "2027-02-01", "can not be read"),
+    ("20270201093000+1500", "+0000", "2027-02-01", "can not be read"), ("2027020109-0500", "+0000", "2027-02-01", "not precise enough"),
+    ("2027020109", "+0000", "2027-02-01", 'precise enough: "2027020109"'),
+    ("2027-02-01T09:30:00-05:00", "+0000", "2027-02-02T16:00:00Z", 'can not be read: "2027-02-01T09:30:00-05:00"'),
+    ("yesterday", "+0000", "2027-02-02T16:00:00Z", "can not be read"), ("20270231", "+0000", "2027-02-02T16:00:00Z", "can not be read")])
 def test_the_time_of_the_order(sent, value, zone, want, said):
     sr, _, loss = order_only(sent, ("20270202160000+0000", f"20270202160000{zone}"), ("^ISO||||||||||2100000241", f"^ISO|||||||{value}|||2100000241"))
     assert sr["authoredOn"] == want and said in loss
@@ -907,9 +901,24 @@ PHONE = "^PRN^PH^^1^513^5550142"
 
 @pytest.mark.parametrize("value, want, said", [
     ("en^English^ISO639", {"text": "English", "coding": [{"system": "urn:ietf:bcp:47", "code": "en"}]}, ""),
-    ("SP^Spanish", {"text": "Spanish"}, "without a code"), ("CH", {"text": "CH"}, "without a code")])
+    ("SP^Spanish", {"text": "Spanish"}, "without a code"), ("SP^Spanish^ISO639", {"text": "Spanish"}, "without a code"),
+    ("en^Spanish^ISO639", {"text": "Spanish"}, "without a code"), ("CH", {"text": "CH"}, "without a code")])
 def test_the_language_in_the_order(sent, value, want, said):
     _, patient, loss = order_only(sent, (PHONE, f"{PHONE}||{value}"))
     assert patient["communication"] == [{"language": want}] and said in loss
     note = one(adapter().handle_inbound(change(sent, PHONE, f"{PHONE}||{value}"))["bundle"], "Patient")
     assert note["communication"][0]["language"]["coding"][0]["code"] == "en"      # the note's own comes first
+
+
+@pytest.mark.parametrize("value, differs", [("es^Spanish^ISO639", True), ("SP^Spanish", True), ("en^English^ISO639", False),
+                                            ("EN", False), ("1^English", False)])
+def test_another_language_than_the_note(sent, value, differs):
+    """It can decide whether an interpreter is booked."""
+    result = adapter().handle_inbound(change(sent, PHONE, f"{PHONE}||{value}"))
+    assert ("another language than the note" in " ".join(result["loss_notes"])) is differs
+
+
+def test_a_second_language_or_timing_is_not_dropped_in_silence(sent):
+    assert "more than one language" in order_only(sent, (PHONE, f"{PHONE}||en^English^ISO639~es^Spanish^ISO639"))[2]
+    sr, _, loss = order_only(sent, (SEEN_BY, f"{SEEN_BY}|R\rTQ1||||||||20270210|S"))
+    assert sr["occurrencePeriod"] == {"end": "2027-02-16"} and "more than one timing segment" in loss
