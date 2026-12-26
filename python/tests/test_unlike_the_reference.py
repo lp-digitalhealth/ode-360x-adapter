@@ -807,13 +807,13 @@ def test_an_emptied_field_says_nothing(sent):
     assert "subscriber" not in got["coverage"] and "relationship" not in got["coverage"] and '""' not in got["loss"]
 
 
-@pytest.mark.parametrize("born", ["1948-11-03", "194813", "19481332", "194"])
+@pytest.mark.parametrize("born", ["194813", "19481332", "194"])
 def test_a_date_of_birth_that_can_not_be_read(sent, born):
     got = insured(sent, "PAR^Parent^HL70063", born=born)
     assert "birthDate" not in got["person"] and f'not a date: "{born}"' in got["loss"]
 
 
-@pytest.mark.parametrize("born, want", [("1948", "1948"), ("194811", "1948-11"), ("19481103120000-0500", "1948-11-03")])
+@pytest.mark.parametrize("born, want", [("1948", "1948"), ("1948-11-03", "1948-11-03"), ("194811", "1948-11"), ("19481103120000-0500", "1948-11-03")])
 def test_a_date_of_birth_can_be_short_or_long(sent, born, want):
     assert insured(sent, "PAR^Parent^HL70063", born=born)["person"]["birthDate"] == want
 
@@ -883,7 +883,7 @@ def test_only_a_missing_date_is_reported(sent):
 @pytest.mark.parametrize("timing, said", [
     ("TQ1||||||||ASAP", 'by "ASAP"'),
     ("TQ1||||||||2027-02-16T12:00", 'by "2027-02-16T12:00"'), ("TQ1||||||||2027-02-16Tmorning", 'by "2027-02-16Tmorning"'),
-    ("TQ1||||||||ASAP~20270210", 'by "ASAP, 20270210"'), ("TQ1||||||||within 2 weeks", 'by "within 2 weeks"'), ("TQ1||||||||20270231", 'by "2027-02-31"'), ("TQ1|||||||||S^STAT", '"S STAT"')])
+    ("TQ1||||||||ASAP~20270210", 'by "ASAP, 20270210"'), ("TQ1||||||||within 2 weeks", 'by "within 2 weeks"'), ("TQ1||||||||20270231", 'by "20270231"'), ("TQ1||||||||1850-01-01", 'by "1850-01-01"'), ("TQ1|||||||||S^STAT", '"S STAT"')])
 def test_a_timing_that_can_not_be_read_is_not_called_no_urgency(sent, timing, said):
     sr, _, loss = order_only(sent, (SEEN_BY, timing))
     assert said in loss and "ask the sender how soon" in loss and "no special urgency" not in loss and "occurrencePeriod" not in sr
@@ -974,7 +974,8 @@ US_DATES = [("12-25-2026", "2026-12-25"), ("1-5-2027", "2027-01-05"), ("12/25/20
             ("01/05/2027", "2027-01-05"), ("12-25-26", "2026-12-25"), ("12/25/26", "2026-12-25"), ("1/5/27", "2027-01-05"),
             ("Friday, December 25, 2026", "2026-12-25"), ("Fri, Dec 25, 2026", "2026-12-25"), ("Dec, 26, 2026", "2026-12-26"),
             ("Dec. 26, 2026", "2026-12-26"), ("Dec 26 2026", "2026-12-26"), ("December 26, 2026", "2026-12-26"),
-            ("DECEMBER 26TH, 2026", "2026-12-26"), ("Sept 1, 2027", "2027-09-01"), ("May 3, 2027", "2027-05-03"), ("2/29/2028", "2028-02-29")]
+            ("DECEMBER 26TH, 2026", "2026-12-26"), ("Sept 1, 2027", "2027-09-01"), ("May 3, 2027", "2027-05-03"), ("2/29/2028", "2028-02-29"),
+            ("Dec 25,2026", "2026-12-25"), ("Friday,December 25, 2026", "2026-12-25"), ("Dec.25, 2026", "2026-12-25")]
 
 
 @pytest.mark.parametrize("said, day", US_DATES)
@@ -985,7 +986,7 @@ def test_a_us_date_is_read_with_the_month_first(sent, said, day):
 
 
 @pytest.mark.parametrize("said", ["25/12/2026", "2/29/2027", "13-01-2027", "12/2026", "12/25", "Decem 25, 2026", "December 32, 2026",
-                                  "12/25-2026", "before 12/25/2026", "12/25/202", "1/5/27 or 1/6/27"])
+                                  "12/25-2026", "before 12/25/2026", "12/25/0026", "12/25/2206", "12252026", "01052027", "2027", "12/25/202", "1/5/27 or 1/6/27"])
 def test_what_is_no_us_date_is_quoted_and_never_guessed(sent, said):
     sr, _, loss = order_only(sent, (SEEN_BY, f"TQ1||||||||{said}"))
     assert "occurrencePeriod" not in sr and f'by "{said}"' in loss and "ask the sender how soon" in loss
@@ -999,7 +1000,8 @@ def test_a_weekday_that_does_not_fit_the_date_is_reported(sent):
 
 
 @pytest.mark.parametrize("said, born", [("09/12/1968", "1968-09-12"), ("9-12-1968", "1968-09-12"), ("September 12, 1968", "1968-09-12"),
-                                        ("9/12/68", None), ("12.9.1968", None)])
+                                        ("9/12/68", None), ("12.9.1968", None),
+                                        ("19680912garbage", None)])
 def test_a_date_of_birth_as_written_in_the_us(sent, said, born):
     """Two digits do not tell the century of a birth."""
     _, patient, loss = order_only(sent, ("|19680912|", f"|{said}|"))
@@ -1013,8 +1015,23 @@ def test_two_patients_are_told_apart_by_a_us_date_of_birth(sent):
         adapter().handle_inbound(change(sent, "|19680912|", "|09/13/1968|"))
 
 
-@pytest.mark.parametrize("said, start", [("01/01/2027", "2027-01-01"), ("January 1, 2027", "2027-01-01"), ("soon", None)])
+@pytest.mark.parametrize("said, start", [("01/01/2027", "2027-01-01"), ("January 1, 2027", "2027-01-01"), ("soon", None),
+                                         ("2027", "2027"), ("202701", "2027-01"), ("2027-01-01", "2027-01-01"),
+                                         ("20270101120000-0500", "2027-01-01"), ("20270101-20271231", None)])
 def test_other_us_dates_in_the_order(sent, said, start):
     result = adapter().handle_inbound(change(change(sent, "|20270101|", f"|{said}|"), "^ISO||||||||||2100000241", "^ISO|||||||2/1/2027|||2100000241"))
     assert {c.get("period", {}).get("start") for c in every(result["bundle"], "Coverage")} == {start}
     assert one(result["bundle"], "ServiceRequest")["authoredOn"] == "2027-02-01"
+
+
+@pytest.mark.parametrize("said, born", [("1968", "1968"), ("196809", "1968-09"), ("1968-09-12", "1968-09-12"), ("196809120830", "1968-09-12")])
+def test_a_date_of_birth_in_hl7s_form_can_be_less_precise(sent, said, born):
+    _, patient, loss = order_only(sent, ("|19680912|", f"|{said}|"))
+    assert patient["birthDate"] == born and "date of birth" not in loss
+    assert one(adapter().handle_inbound(change(sent, "|19680912|", f"|{said}|"))["bundle"], "Patient")["birthDate"] == "1968-09-12"
+
+
+@pytest.mark.parametrize("said", ["1969", "196810", "1968-09-13", "9/13/1968"])
+def test_another_date_of_birth_is_another_patient_however_it_is_written(sent, said):
+    with pytest.raises(ValueError, match="different patients: birth date"):
+        adapter().handle_inbound(change(sent, "|19680912|", f"|{said}|"))

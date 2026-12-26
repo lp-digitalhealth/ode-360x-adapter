@@ -110,26 +110,57 @@ def to_iso(value: str | None) -> str | None:
 
 MONTHS = ("january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december")
 WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
-_WEEKDAY = r"(?:(?P<weekday>mon|tues?|wed(?:nes)?|thu(?:rs?)?|fri|sat(?:ur)?|sun)(?:day)?\.?,?\s+)?"
-_NUMBERS = re.compile(_WEEKDAY + r"(?P<month>\d{1,2})(?P<sep>[/-])(?P<day>\d{1,2})(?P=sep)(?P<year>\d{4}|\d\d)", re.I)
-_WORDS = re.compile(_WEEKDAY + r"(?P<month>[a-z]{3,9})\.?,?\s+(?P<day>\d{1,2})(?:st|nd|rd|th)?,?\s+(?P<year>\d{4})", re.I)
+_AND = r"(?:\s*,\s*|\s+)"
+_DOT = r"(?:\.\s*,?\s*|\s*,\s*|\s+)"
+_WEEKDAY = r"(?:(?P<weekday>mon|tues?|wed(?:nes)?|thu(?:rs?)?|fri|sat(?:ur)?|sun)(?:day)?" + _DOT + ")?"
+_US = [re.compile(_WEEKDAY + x, re.I) for x in (
+    r"(?P<month>\d{1,2})(?P<sep>[/-])(?P<day>\d{1,2})(?P=sep)(?P<year>\d{4}|\d\d)",
+    r"(?P<month>[a-z]{3,9})" + _DOT + r"(?P<day>\d{1,2})(?:st|nd|rd|th)?" + _AND + r"(?P<year>\d{4})")]
+_HL7 = re.compile(r"(\d{4})(?:(\d\d)(?:(\d\d)((?:\d{2,6}(?:\.\d+)?)?(?:[+-]\d{4})?))?)?")
+_ISO = re.compile(r"(\d{4})-(\d\d)(?:-(\d\d))?()")
 
 
-def us_date(text: str, *, short_year: bool = True) -> tuple[str, bool] | None:
-    """A date as people in the US write it, with the month first: 12/25/2026, 1-5-27, Friday, December 25, 2026.
+@dataclass
+class Day:
+    """A date as read: the day as ISO-8601 (with `partial`, also a year or a month)."""
+    iso: str
+    us: bool = False                     # written as people in the US do, not in HL7's form
+    weekday_fits: bool = True            # if a weekday is named
+    more: bool = False                   # a time or a zone came with it
 
-    The day as ISO-8601, and whether the weekday, if one is named, is right. A year of two digits is in this century, so
-    it is no use for a date of birth (`short_year=False`)."""
-    m = _NUMBERS.fullmatch(text.strip()) or _WORDS.fullmatch(text.strip())
-    if not m or len(m["year"]) == 2 and not short_year:
-        return None
-    name = m["month"].lower()
-    months = [int(name)] if name.isdigit() else [n for n, x in enumerate(MONTHS, 1) if name in (x, x[:3]) or name == "sept" and n == 9]
+
+def read_date(text: str, *, partial: bool = False, birth: bool = False) -> Day | None:
+    """A date in HL7's form (20261225), in ISO's (2026-12-25), or as people in the US write it, with the month first:
+    12/25/2026, 1-5-27, Friday, December 25, 2026. Anything else is None: a date is never guessed.
+
+    A year of two digits is in this century, so it is no use for a date of `birth`."""
+    text = text.strip()
+    m = _HL7.fullmatch(text) or _ISO.fullmatch(text)
+    if m:
+        parts = [x for x in m.groups()[:3] if x]
+        if len(parts) < 3 and not partial:
+            return None
+        found, number = Day("-".join(parts), more=bool(m[4])), [int(x) for x in parts] + [1, 1]
+    else:
+        m = next((x for x in (r.fullmatch(text) for r in _US) if x), None)
+        if not m or len(m["year"]) == 2 and birth:
+            return None
+        name = m["month"].lower()
+        months = [int(name)] if name.isdigit() else [
+            n for n, x in enumerate(MONTHS, 1) if name in (x, x[:3]) or name == "sept" and n == 9]
+        if not months:
+            return None
+        number = [int(m["year"]) + (2000 if len(m["year"]) == 2 else 0), months[0], int(m["day"])]
+        found = Day("{:04}-{:02}-{:02}".format(*number), us=True)
     try:
-        day = date(int(m["year"]) + (2000 if len(m["year"]) == 2 else 0), months[0], int(m["day"]))
-    except (ValueError, IndexError):
+        day = date(*number[:3])
+    except ValueError:
         return None
-    return day.isoformat(), not m["weekday"] or WEEKDAYS[day.weekday()].startswith(m["weekday"].lower())
+    if not 1900 <= day.year <= 2100:
+        return None
+    if found.us and m["weekday"]:
+        found.weekday_fits = WEEKDAYS[day.weekday()].startswith(m["weekday"].lower())
+    return found
 
 
 @dataclass
@@ -293,10 +324,8 @@ class V2Message:
     def seen_by(self) -> str | None:
         """TQ1-8 of a request: the day the patient should be seen by, or what stands there if it is not a day."""
         value = next((x for x in (v.strip().replace('""', "") for v in self.get("TQ1", 8).split("~")) if x), "")
-        if re.match(r"\d{8}(\d{2,6}(\.\d+)?)?([+-]\d{4})?$", value):
-            return to_iso(value[:8])
-        written = us_date(value)
-        return written[0] if written else value or None
+        day = read_date(value)
+        return day.iso if day else value or None
 
     @property
     def appointment_id(self) -> tuple[str, str] | None:

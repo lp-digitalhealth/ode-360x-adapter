@@ -49,7 +49,7 @@ Python: `python/ode_adapter/request_to_fhir.py`. Tested with the reference messa
 | Requested service, no code sent | `ServiceRequest.code.text` |
 | Reason for referral | `ServiceRequest.reasonCode` |
 | "Seen by" date (TQ1-8) | `ServiceRequest.occurrencePeriod.end` |
-| A date that is not in HL7's form (TQ1-8, ORC-9, PID-7, IN1-12, 13, 18) | Read as people in the US write it, month first: `12-25-2026`, `1/5/2027`, `12/25/26`, `Friday, December 25, 2026`, `Dec. 25, 2026`. A loss note shows both forms, and says so if the weekday does not fit. A date of birth needs a year of four digits. What is still no date is quoted, never guessed |
+| A date that is not in HL7's form (TQ1-8, ORC-9, PID-7, IN1-12, 13, 18) | ISO's form (`2026-12-25`), or as people in the US write it, month first: `12-25-2026`, `1/5/2027`, `12/25/26`, `Friday, December 25, 2026`, `Dec. 25, 2026`. A loss note shows both forms, and says so if the weekday does not fit. A date of birth needs a year of four digits. A date of birth or of coverage can be a year or a month, as in HL7 v2. What is still no date is quoted, never guessed |
 | Priority flag in the order (TQ1-9) | `ServiceRequest.note`, as written, and a loss note. Never a priority: in 360X the date tells how urgent it is |
 | First date, condition or instruction in the order (TQ1-7, 10, 11) | `ServiceRequest.note`, as written, and a loss note |
 | Priority in the note | `ServiceRequest.priority`, from a code, or from a line that says only "Priority: urgent" (or routine, asap, stat) |

@@ -24,7 +24,7 @@ from . import config, cow
 from .attachments import InboundAttachmentHandler
 from .ccda_to_fhir import (NS, _build_patient, _build_provenance, _entry, _q, _text, _urn,
                            extract_observation_media, oid_system, parse_cda)
-from .hl7v2 import NPI_OID, Party, Provider, V2Message, _component, is_npi, to_iso, unescape, us_date
+from .hl7v2 import NPI_OID, Day, Party, Provider, V2Message, _component, is_npi, to_iso, read_date, unescape
 from .xdm import XdmDocument
 
 US_CORE = "http://hl7.org/fhir/us/core/StructureDefinition/us-core-"
@@ -163,7 +163,7 @@ class _Request:
             if flag:
                 self._note("Priority flag in the order", flag)
                 self.loss.append(f"The order has a priority flag: \"{flag}\". It is passed on as written, not read as a priority.")
-            self._written("The date to be seen by", next((x for x in date.split("~") if x.strip(' "')), ""))
+            self._day("The date to be seen by", next((x for x in date.split("~") if x.strip(' "')), ""), report=False)
             if self._see_by() and ("~" in date or len(date.strip()) > 8 and re.match(r"\s*\d{8}\d", date)):
                 self.loss.append(f"The date to be seen by is \"{field(row, 8)}\" in the order. Only the first day is carried.")
             for n, what in ((6, "how long it is valid"), (7, "a first date"), (10, "a condition"), (11, "an instruction"),
@@ -175,21 +175,23 @@ class _Request:
             said = "; ".join(x for x in (field(row, n) for n in (6, 7, 8, 9, 10, 11, 14)) if x)
             self.loss.append(f"The order has more than one timing segment (TQ1). 360X allows one, so this one is not read: \"{said}\".")
 
-    def _written(self, what: str, said: str, *, short_year: bool = True) -> str | None:
-        """A date that is not in HL7's form, but as people in the US write it. It is carried, and shown to a person."""
-        found = us_date(said, short_year=short_year)
-        if not found:
-            return None
-        self.loss.append(f"{what} is written \"{said.strip()}\", not in HL7's form. It is read as {found[0]}, with the month first.")
-        if not found[1]:
-            self.loss.append(f"{what}: the weekday does not fit the date \"{said.strip()}\". Check the day with the sender.")
-            self._note(what, f"{said.strip()} (the weekday does not fit the date)")
-        return found[0]
+    def _day(self, what: str, said: str, *, partial: bool = False, birth: bool = False, report: bool = True) -> Day | None:
+        """A date of the order. A person is told how it was read, unless it is in HL7's form or ISO's."""
+        said = said.strip().replace('""', "")
+        day = read_date(said, partial=partial, birth=birth)
+        if day and day.us:
+            self.loss.append(f"{what} is written \"{said}\", not in HL7's form. It is read as {day.iso}, with the month first.")
+        if day and not day.weekday_fits:
+            self.loss.append(f"{what}: the weekday does not fit the date \"{said}\". Check the day with the sender.")
+            self._note(what, f"{said} (the weekday does not fit the date)")
+        if said and not day and report:
+            self.loss.append(f"{what} can not be read: \"{said}\".")
+        return day
 
     def _see_by(self) -> str | None:
         """The day to be seen by, if the order has one that exists."""
-        day = self.v2.seen_by if self.v2 else None
-        return day if day and re.fullmatch(r"\d{4}-\d\d-\d\d", day) and _real(day) else None
+        day = read_date(self.v2.seen_by or "") if self.v2 else None
+        return day.iso if day else None
 
     def _ordered(self) -> str | None:
         """ORC-9: when the order was placed. Without a zone of its own it has that of the message (360X's field guide)."""
@@ -200,17 +202,11 @@ class _Request:
         when = _stamp(said if own or not message else said + message[0])
         if when:
             return when
-        written = self._written("The time of the order", said)
-        if written:
-            return written
-        day = to_iso(said[:8]) if re.match(r"\d{8}(?!\d*-\d\d-)", said) else None
-        if not day or not _real(day):
-            self.loss.append(f"The time of the order can not be read: \"{said}\".")
-            return None
-        if len(said) > 8:
+        day = self._day("The time of the order", said)
+        if day and day.more:
             why = "can not be read, or is not precise enough" if own or message else "has no time zone"
             self.loss.append(f"The time of the order {why}: \"{said}\". Only the day is carried.")
-        return day
+        return day.iso if day else None
 
     def add(self, resource: dict) -> str:
         self.entries.append(_entry("POST", resource["resourceType"], resource))
@@ -226,10 +222,7 @@ class _Request:
         if self.v2 and "PID" in self.v2.segments:
             order = _patient_from_pid(self.v2)
             self._language(order, patient)
-            born = self.v2.get("PID", 7, 1).strip().replace('""', "")
-            if born and not re.match(r"\d{8}", born) and not self._written("The patient's date of birth", born, short_year=False) \
-                    or born and "birthDate" not in order:
-                self.loss.append(f"The patient's date of birth in the order can not be read: \"{born}\".")
+            self._day("The patient's date of birth in the order", self.v2.get("PID", 7, 1), partial=True, birth=True)
             self.loss += _same_patient(patient, order, "the order and the document")
             known = {i["system"] for i in patient.get("identifier", [])}
             patient.setdefault("identifier", []).extend(
@@ -370,20 +363,17 @@ class _Request:
 
     def _covered(self, which: str, said: str, n: int) -> str | None:
         """The first or last day of the coverage (IN1-12, 13)."""
-        said = said.strip().replace('""', "")
-        day = to_iso(said[:8]) if re.match(r"\d{8}", said) else None
-        day = day if day and _real(day) else self._written(f"Insurance {n}: the {which} of the coverage", said)
-        if said and not day:
-            self.loss.append(f"Insurance {n}: the {which} of the coverage can not be read: \"{said}\".")
-        return day
+        what = f"Insurance {n}: the {which} of the coverage"
+        day = self._day(what, said, partial=True)
+        if day and day.more:
+            self.loss.append(f"{what} has a time: \"{said}\". Only the day is carried.")
+        return day.iso if day else None
 
     def _insured(self, row: list[str], own: bool, relation: str, said: str, n: int) -> dict | None:
         """The insured person (IN1-16, 18), if that is not the patient. HL7 v2 to FHIR: `subscriber(RelatedPerson)`."""
         name, when = _name_from_v2(row, 16), _part(row, 18, 1).replace('""', "")
-        day = re.match(r"(\d{4})(?:(\d\d)(\d\d)?)?(?!\d|-)|(\d{4})(\d\d)(\d\d)\d", when)        # HL7 v2 allows a year only
-        born = "-".join(x for x in day.groups() if x) if day else None
-        born = born if born and _real((born + "-01-01")[:10]) else None
-        born = born or self._written(f"Insurance {n}: the insured person's date of birth", when, short_year=False)
+        day = self._day(f"Insurance {n}: the insured person's date of birth", when, partial=True, birth=True, report=False)
+        born = day.iso if day else None
         patient = self.by_url[self.patient]
         same_name = not name or _is_named(patient, name)
         known = patient.get("birthDate")
@@ -1503,10 +1493,9 @@ def _patient_from_pid(v2: V2Message) -> dict:
     family, given = v2.get("PID", 5, 1), v2.get("PID", 5, 2)
     if family:
         out["name"] = [{"family": family} | ({"given": [given]} if given else {})]
-    said = v2.get("PID", 7, 1).strip()
-    birth = to_iso(said[:8]) if re.match(r"\d{8}", said) else (us_date(said, short_year=False) or (None,))[0]
-    if birth and _real(birth):
-        out["birthDate"] = birth
+    birth = read_date(v2.get("PID", 7, 1), partial=True, birth=True)
+    if birth:
+        out["birthDate"] = birth.iso
     sex = {"M": "male", "F": "female", "O": "other", "U": "unknown"}.get(v2.get("PID", 8))
     if sex:
         out["gender"] = sex
@@ -1523,13 +1512,19 @@ def _patient_from_pid(v2: V2Message) -> dict:
     return out
 
 
+def _same_day(a: str, b: str) -> bool:
+    """As far as both go: 1968 and 1968-09-12 can be one day, 1969 and 1968-09-12 can not."""
+    n = min(len(a), len(b))
+    return a[:n] == b[:n]
+
+
 def _same_patient(document: dict, order: dict, what: str) -> list[str]:
     """Both must be about one person: anything else is refused. A name or a sex can differ for one
     person: with the same patient number that is reported, and without one it is refused."""
     numbers = {i["system"]: i["value"] for i in document.get("identifier", [])}
     differs = [f"patient number under {i['system']}" for i in order.get("identifier", [])
                if numbers.get(i["system"], i["value"]) != i["value"]]
-    if document.get("birthDate") and order.get("birthDate") and document["birthDate"] != order["birthDate"]:
+    if document.get("birthDate") and order.get("birthDate") and not _same_day(document["birthDate"], order["birthDate"]):
         differs.append("birth date")
     family = lambda p: (p.get("name") or [{}])[0].get("family", "").casefold()
     softer = [] if family(document) in (family(order), "") or not family(order) else ["family name"]
