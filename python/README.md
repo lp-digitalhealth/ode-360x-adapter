@@ -38,7 +38,7 @@ To run the HTTP service:
 ```bash
 pip install -e ".[server,fhir]"
 export ODE_ADAPTER_INBOUND_TOKEN=$(openssl rand -hex 32)   # without it every push is refused
-export ODE_ADAPTER_STORE_KEEP_DAYS=90   # days to keep a referral's record after it closes: your choice
+export ODE_ADAPTER_STORE_KEEP_DAYS=90   # days to keep the record of a closed referral: your choice
 uvicorn ode_adapter.app:app --reload
 curl -s -X POST localhost:8000/360x/inbound \
      -H "Authorization: Bearer $ODE_ADAPTER_INBOUND_TOKEN" \

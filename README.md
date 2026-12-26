@@ -31,7 +31,7 @@ python python/samples/demo.py
 
 # Everything in containers (FHIR server + adapter + demo UI):
 export ODE_ADAPTER_INBOUND_TOKEN=$(openssl rand -hex 32)
-export ODE_ADAPTER_STORE_KEEP_DAYS=90   # days to keep a referral's record after it closes: your choice
+export ODE_ADAPTER_STORE_KEEP_DAYS=90   # days to keep the record of a closed referral: your choice
 docker compose -f docker/docker-compose.yml up --build
 ```
 
