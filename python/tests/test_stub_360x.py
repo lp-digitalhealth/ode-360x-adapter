@@ -34,7 +34,7 @@ def _task(status, referral="REF-1001"):
     return {"resourceType": "Task", "status": status,
             "identifier": [{"system": "urn:ohia:referral-id", "value": referral}]}
 
-PATIENT = {"name": [{"given": ["John"], "family": "Smith"}]}
+PATIENT = {"name": [{"given": ["Wilma"], "family": "Stonewright"}]}
 RESULTS = [{"resourceType": "ClinicalImpression", "summary": "no active oral infection"}]
 
 def _outbound(status, **kw):

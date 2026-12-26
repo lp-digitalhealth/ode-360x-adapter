@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased — answers that go back to the doctor (#48)
+- **Fixed, Python:** a procedure that was not done, or was entered in error, was sent as if it was done.
+- **Fixed, Python:** problems, medications, allergies, reports, orders and most findings were left out of the answer
+  without a word. Every result is now one line of text with its status, date, notes and other details.
+- **Fixed, Python:** a finding such as "no" or "absent" lost its value.
+- **Python:** an answer about another patient than the referral's is refused. The document names the patient that the
+  bridge has on record.
+- **Python:** a referral that is declined without a reason gives a loss note. A code and its explanation are both sent.
+- **Python:** no appointment can be booked on a cancelled or declined referral, or end before it starts.
+
 ## Unreleased — what an order says about time and language (#37)
 - **Changed, Python:** the date to be seen by tells how urgent a referral is, as 360X says. A priority flag in the
   order (`TQ1-9`) is passed on as written, and is no longer turned into a FHIR priority.

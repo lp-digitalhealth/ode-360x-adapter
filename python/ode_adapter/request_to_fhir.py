@@ -1531,6 +1531,18 @@ def _whole(when: str) -> bool:
     return bool(re.fullmatch(r"\d{4}(-\d\d(-\d\d)?)?", when)) and _real(when)
 
 
+def patient_of(pid: str) -> dict:
+    """The patient of a referral on record, from its own PID segment."""
+    return _patient_from_pid(V2Message("", "", {"PID": [pid.split("|")]}))
+
+
+def same_patient(theirs: dict, on_record: dict, what: str) -> list[str]:
+    """As for a request: another number or birth date is refused. A number may stand under a bare OID."""
+    ids = [i | {"system": oid_system(i["system"]) if re.fullmatch(r"[0-2](\.\d+)+", i["system"]) else i["system"]}
+           for i in theirs.get("identifier", []) if i.get("system") and i.get("value")]
+    return _same_patient(theirs | {"identifier": ids}, on_record, what)
+
+
 def _same_patient(document: dict, order: dict, what: str) -> list[str]:
     """Both must be about one person: anything else is refused. A name or a sex can differ for one
     person: with the same patient number that is reported, and without one it is refused."""

@@ -475,6 +475,11 @@ class Adapter:
         notes, loss_notes = _reply_notes(task)
         if event in ("decline", "cancel-request"):
             reason = _task_status_reason(task)
+            if not reason:
+                what = "declined" if event == "decline" else "cancelled"
+                loss_notes.append(f"The referral is {what} without a reason: the doctor is not told why.")
+        elif _task_status_reason(task):
+            notes.append(f"Reason: {_task_status_reason(task)}")
         v2 = hl7v2.build_status(event, context, reason=reason, notes=notes)
 
         tx = state_machine.transaction(event, accepted=ep.accepted)
@@ -484,8 +489,10 @@ class Adapter:
             prepared = attachments.prepare_outbound(
                 result_resources or [], cfg=self.config, fetcher=self.fetcher,
                 links=self.links)
+            on_record = request_to_fhir.patient_of(context.patient)
+            loss_notes += _about_the_same_patient(patient, on_record, attachments.flatten(result_resources or []))
             cda, cda_notes = fhir_to_ccda.build_consultation_note(
-                patient=patient, result_resources=result_resources or [],
+                patient=(patient or {}) | {k: v for k, v in on_record.items() if v}, result_resources=result_resources or [],
                 interim=interim, attachments=prepared.attachments)
             loss_notes = loss_notes + cda_notes + prepared.loss_notes
             documents.append(XdmDocument(id=f"{referral_id}-{tx}", mime_type="text/xml",
@@ -669,6 +676,9 @@ class Adapter:
         if ep.initiated_by == "dental":
             raise ValueError("the practice that receives the referral books the appointment; "
                              f"referral {referral_id} was placed by the dental side")
+        # "closing": the cancellation is confirmed, and still has to reach the FHIR server.
+        if ep.cancellation in ("confirmed", "closing") or ep.business_status in ("cancelled", "declined"):
+            raise ValueError(f"referral {referral_id} is closed: no appointment can be booked or changed")
         booked = ep.appointment or {}
         if name != "appointment-booked" and not booked:
             raise ValueError(f"no appointment was booked for referral {referral_id}")
@@ -678,7 +688,11 @@ class Adapter:
         end = appointment_end if moved else appointment_end or booked.get("end")
         if not start:
             raise ValueError("the appointment time is missing")
-        who = hl7v2.Provider.read(provider) if provider else booked.get("provider")
+        if end and hl7v2.to_utc(end) < hl7v2.to_utc(start):
+            raise ValueError("the appointment ends before it starts")
+        # A name in words is a name, not a number: "Dr. Samuel Okafor, DDS".
+        plain = provider and "^" not in provider and not provider.strip().isdigit()
+        who = hl7v2.Provider(family=provider.strip()) if plain else hl7v2.Provider.read(provider) if provider else booked.get("provider")
         if name == "appointment-booked":
             booked = {"id": uuid.uuid4().hex, "authority": f"{self.config.organization_oid}.3"}
         notes = [n for n in (
@@ -856,7 +870,7 @@ def _reason_text(service_request: dict | None) -> str | None:
 def _reply_notes(task: dict) -> tuple[list[str], list[str]]:
     """What the dental side said on the Task that 360X has no field for. It is sent as
     comments (NTE), and reported."""
-    notes = [n["text"] for n in task.get("note") or [] if n.get("text")]
+    notes = list(dict.fromkeys(n["text"] for n in task.get("note") or [] if n.get("text")))
     loss = []
     if task.get("status") in ("accepted", "in-progress"):
         owner = (task.get("owner") or {}).get("display")
@@ -872,8 +886,15 @@ def _reply_notes(task: dict) -> tuple[list[str], list[str]]:
 def _task_status_reason(task: dict) -> str | None:
     """The reason in words: 360X carries it as text (ORC-16)."""
     reason = task.get("statusReason") or {}
-    for coding in reason.get("coding", []):
-        words = DECLINE_REASONS.get(coding.get("code")) or coding.get("display")
-        if words:
-            return words
-    return reason.get("text")
+    coded = [DECLINE_REASONS.get(c.get("code")) or c.get("display") or f"code {c['code']}" for c in reason.get("coding", []) if c.get("code") or c.get("display")]
+    return ": ".join(dict.fromkeys(x for x in (*coded, reason.get("text")) if x)) or None
+
+
+def _about_the_same_patient(patient: dict | None, on_record: dict, results: list[dict]) -> list[str]:
+    """The answer goes into this patient's record at the doctor's: another patient's result is refused."""
+    whose = {"/".join(str(ref).rsplit("/", 2)[-2:]) for ref in (((r.get("subject") or r.get("patient")) or {}).get("reference") for r in results) if ref}
+    if len(whose) > 1:
+        raise ValueError("the results are about more than one patient")
+    said = [patient] if patient else []
+    said += [r for r in results if r.get("resourceType") == "Patient"]
+    return [n for p in said for n in request_to_fhir.same_patient(p, on_record, "the answer and the referral")]

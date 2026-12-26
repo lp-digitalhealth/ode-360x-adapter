@@ -15,5 +15,21 @@ never dropped. This asymmetry is the argument for ODE Native end-to-end.
 | Coverage and inextricable linkage (`ODEInextricableLinkage`) | Coverage, extension | **does not travel in 360X v2**; loss-noted outbound, lossless on FHIR |
 | Claims (`Claim`, `$submit`) | ODE claims profiles | **not bridged**: 837 generation is a separate translator, not 360X |
 
+## What the doctor reads
+
+The answer (PCC-57, PCC-59) is text. Every result becomes one line, and these rules hold:
+
+| The dental side sends | The doctor reads |
+|---|---|
+| A procedure that was not done, is planned, not finished or stopped | The same line with `NOT DONE:`, `PLANNED, NOT DONE YET:`, `STARTED, NOT FINISHED:` or `STOPPED BEFORE THE END:` in front, and the reason |
+| A problem that is over or ruled out | `RESOLVED:` or `RULED OUT:` in front. The same for a stopped drug and a withdrawn plan |
+| A finding that is "no" or "absent" | `Suppuration = no`. Without a value: `no value given`, and a loss note |
+| Date, tooth, outcome, dose, reaction, notes | On the same line |
+| Anything marked "entered in error" | Nothing. A loss note says so |
+| A modifier extension | Nothing of that resource, and a loss note: the bridge cannot know what it changes |
+| Another extension, or a reference without a name | A loss note names it |
+| No result at all | "Referral completed." or "The referral is still open.", and a loss note |
+| A result about another patient than the referral's | Refused: nothing is sent |
+
 Conformance: an implementation MUST record untranslatable dental content as
 narrative/attachment and emit a loss note; dropping it is non-conformant.

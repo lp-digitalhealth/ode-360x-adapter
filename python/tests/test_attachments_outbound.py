@@ -61,7 +61,7 @@ class Rig:
             self.adapter.handle_inbound(build_referral_request(ref))
         return self.adapter.handle_task_event(
             task, result_resources=resources if resources is not None else self.resources(),
-            patient={"name": [{"given": ["A"], "family": "B"}]})
+            patient={"name": [{"given": ["Wilma"], "family": "Stonewright"}]})
 
 
 def cda_of(out) -> ET.Element:

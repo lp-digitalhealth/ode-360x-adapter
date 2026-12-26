@@ -257,6 +257,10 @@ def prepare_outbound(result_resources: list[dict], *, cfg: Settings,
             out.findings.append({"code": "ENTRY_NOT_IN_A_MANIFEST", "message": d.get("id")})
             out.loss_notes.append(f"Attachment '{title}' is an ARex content entry that no "
                                   "manifest lists (ENTRY_NOT_IN_A_MANIFEST); not pulled.")
+        else:
+            out.loss_notes.append(f"Attachment '{title}' has no file that the bridge can send: not carried.")
+    out.loss_notes += [f"{r['resourceType']} '{r.get('id') or 'without a number'}' is not carried: send a file as a DocumentReference."
+                       for r in res if r.get("resourceType") in ("Media", "Binary")]
     return out
 
 
