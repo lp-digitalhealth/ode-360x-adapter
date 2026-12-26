@@ -222,3 +222,30 @@ def test_an_appointment_is_cancelled_with_a_new_time():
     event = lambda **kw: a.handle_appointment_event(referral_id="REF-1001", **kw)
     event(event="booked", appointment_start="2027-02-16T09:00:00-05:00", appointment_end="2027-02-16T10:00:00-05:00")
     assert event(event="cancelled", appointment_start="2027-02-17T09:00:00-05:00")["event"] == "appointment-cancelled"
+
+
+@pytest.mark.parametrize("wrong", [{"status": "entered-in-error"}, {"status": "final", "modifierExtension": [{"url": "http://x.example.org/not"}]},
+                                   {"status": "current", "docStatus": "entered-in-error"}])
+def test_a_file_is_held_back_like_its_text(wrong):
+    file = {"contentType": "application/pdf", "data": "JVBERi0xLjQK", "title": "Wrong scan"}
+    for resource in ({"resourceType": "DiagnosticReport", "code": concept("Wrong scan"), "presentedForm": [file]}, {"resourceType": "DocumentReference", "content": [{"attachment": file}]}):
+        if "docStatus" in wrong and resource["resourceType"] == "DiagnosticReport":
+            continue
+        text, loss, _ = answer(resource | wrong)
+        assert "JVBER" not in text and "Wrong scan" not in text and "not sent" in loss
+
+
+def test_a_replaced_document_is_marked():
+    text, loss, _ = answer({"resourceType": "DocumentReference", "status": "superseded", "content": [{"attachment": {"contentType": "image/png", "data": "iVBORw0KGgo=", "title": "Bitewing"}}]})
+    assert "REPLACED BY A NEWER ONE: Bitewing" in text and "newer one" in loss
+
+
+def test_another_display_name_does_not_stop_a_result_that_fits():
+    me = {"id": "p1", "name": [{"family": "Stonewright", "given": ["Wilma"]}]}
+    finding = lambda subject: PERIO | {"valueInteger": 1, "subject": subject}
+    for name in ("Wilma Miller", "Wilma S.", "Al Smith"):
+        assert "gives another name" in answer(finding({"reference": "Patient/p1", "display": name}), patient=me)[1]
+    assert "another name" not in answer(finding({"reference": "Patient/p1", "display": "Dental patient"}), patient=me)[1]
+    assert "about a Device" in answer(finding({"reference": "Device/1", "display": "Autoclave Two"}), patient=me)[1]
+    with pytest.raises(ValueError, match="another name"):
+        answer(finding({"display": "Al Smith"}), patient=me)

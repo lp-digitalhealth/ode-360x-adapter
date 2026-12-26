@@ -218,6 +218,10 @@ def has_modifier(value) -> bool:
     return isinstance(value, dict) and (bool(value.get("modifierExtension")) or any(has_modifier(v) for k, v in value.items() if k != "contained"))
 
 
+def is_held_back(res: dict) -> bool:
+    return marks_of(res) == ["ENTERED IN ERROR"] or has_modifier(res)
+
+
 def describe(res: dict) -> tuple[str, list[str]]:
     """(the line for the doctor, or "" if none is sent; the loss notes)."""
     kind, loss, used = res.get("resourceType", ""), [], set()

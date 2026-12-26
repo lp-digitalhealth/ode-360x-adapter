@@ -906,10 +906,18 @@ def _about_the_same_patient(patient: dict | None, on_record: dict, results: list
             continue
         if subject.get("identifier"):
             loss += request_to_fhir.same_patient({"identifier": [subject["identifier"]]}, on_record, what)
-        name = subject.get("display") or ""
-        if family and len(name.split()) > 1 and not re.search(r"\d", name) and family not in name.casefold():
-            raise ValueError(f"{what} are about different patients: a {r['resourceType']} is about somebody with another name")
         address = answer_text.address_of(subject.get("reference") or "")
+        kind = subject.get("type") or (address.split("/")[0] if "/" in address else "")
+        if kind not in ("", "Patient"):
+            loss.append(f"A result ({r['resourceType']}) is about a {kind}, not about the patient.")
+            continue
+        number = subject.get("identifier") or {}
+        fits = mine and address == mine or any((i["system"], i["value"]) == (number.get("system"), number.get("value")) for i in on_record.get("identifier", []))
+        name = (subject.get("display") or "").casefold()
+        if len(name.split()) > 1 and not re.search(r"\d|patient", name) and family and family not in name:
+            if not fits and not any(g.casefold() in name for g in on_record["name"][0].get("given", [])):
+                raise ValueError(f"{what} are about different patients: a {r['resourceType']} is about somebody with another name")
+            loss.append(f"Check the patient: a result ({r['resourceType']}) gives another name than the referral.")
         if not address or book.get(address, {}).get("resourceType") == "Patient":
             continue                            # that Patient was compared above
         if mine and address.startswith("Patient/") and address != mine:
