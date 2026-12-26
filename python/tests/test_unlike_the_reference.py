@@ -197,6 +197,13 @@ def test_the_own_npi_of_the_practice(npi, carried):
     assert (f"{npi} is not a valid NPI" in " ".join(result["loss_notes"])) != carried
 
 
+def test_a_dose_has_the_senders_whole_line_beside_it():
+    b, _ = drug('<doseQuantity value="5" unit="mg"/>', text='<list><item ID="m1"><content ID="n1">Warfarin</content> (dose 5 mg)</item></list>',
+                product='<code code="11289" codeSystem="2.16.840.1.113883.6.88"><originalText><reference value="#n1"/></originalText></code>')
+    m = one(b, "MedicationRequest")
+    assert m["medicationCodeableConcept"]["text"] == "Warfarin" and m["dosageInstruction"][0]["text"] == "Warfarin (dose 5 mg)"
+
+
 def test_an_author_given_only_by_number_is_found_by_it():
     b, loss = problem(inner=author(number="9", time="20230101") + inner("act", "1", more=author(name="Elsewhere", number="9")))
     assert person(b, one(b, "Condition")["recorder"])["name"][0]["family"] == "Elsewhere"

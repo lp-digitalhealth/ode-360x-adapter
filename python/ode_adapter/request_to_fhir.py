@@ -885,7 +885,7 @@ class _Request:
                 self.loss.append(f"{code['text']}: the sender's record is marked \"completed\", " + (
                     f"and the drug is to be taken until {until}. Shown as active." if until else
                     "without an end date. Shown as finished, and not on the list of current medications.") + " Check with the sender.")
-            how = self._dosage(sa, code["text"])
+            how = self._dosage(sa, code["text"], words.peek(sa) or code["text"])
             read = self._told(sa, words, how, res)
             if how:
                 res["dosageInstruction"] = [how]
@@ -940,7 +940,8 @@ class _Request:
             how["asNeededBoolean"] = True
         return read
 
-    def _dosage(self, sa, name: str) -> dict:
+    def _dosage(self, sa, name: str, line: str) -> dict:
+        """`line` is all that the sender wrote about the drug: it stands beside a dose, for a person to read."""
         how: dict = {}
         repeat: dict = {}
         times = _times(sa)
@@ -981,7 +982,7 @@ class _Request:
             if amount is None:
                 self.loss.append(f"{name}: the dose \"{dose.get('value')}\" is not a number; see the original document.")
             else:
-                how["text"] = name
+                how["text"] = line
                 how["doseAndRate"] = [{"doseQuantity": _amount(dose)}]
         low, high = (sa.find(f"v3:doseQuantity/v3:{t}", NS) for t in ("low", "high"))
         for x in (low, high):
@@ -989,7 +990,7 @@ class _Request:
                 self.loss.append(f"{name}: the dose \"{x.get('value')}\" is not a number; see the original document.")
         limits = {k: _amount(x) for k, x in (("low", low), ("high", high)) if x is not None and _number(x.get("value")) is not None}
         if limits:
-            how["text"] = name
+            how["text"] = line
             how["doseAndRate"] = [{"doseRange": limits}]
         return how
 

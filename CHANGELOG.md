@@ -5,6 +5,8 @@
 - **Python:** the name of an insurance group and the number of a plan are carried.
 - **Fixed, Python:** the number of an insurance group was also given as its name.
 - **Fixed, Python:** an answer about "Patient of record" or "Unknown patient" was refused as if it named another person.
+- **Fixed, Python:** an answer that names its patient only as "Miller,John" or "John Miller DOB 1950-01-02" was not compared with the
+  referral's patient, and was sent. It is refused now. One other word gives a loss note.
 - **Build:** tests against `ohia-test-data` with the practices' NPIs.
 
 ## Unreleased — answers that go back to the doctor (#48)

@@ -250,6 +250,12 @@ def test_another_display_name_does_not_stop_a_result_that_fits():
         assert "another name" not in answer(finding({"display": nobody}))[1]
     with pytest.raises(ValueError, match="different patients"):
         answer(finding({"display": "Patient John Miller"}))
+    for somebody in ("Miller,John", "John Miller DOB 1950-01-02", "MILLER^JOHN"):
+        with pytest.raises(ValueError, match="different patients"):
+            answer(finding({"display": somebody}))
+    assert "gives another name" in answer(finding({"display": "Miller"}))[1]
+    for number in ("MRN 12345", "Chart no. 55", "12345"):
+        assert "another name" not in answer(finding({"display": number}))[1]
     assert "about a Device" in answer(finding({"reference": "Device/1", "display": "Autoclave Two"}), patient=me)[1]
     with pytest.raises(ValueError, match="another name"):
         answer(finding({"display": "Al Smith"}), patient=me)
