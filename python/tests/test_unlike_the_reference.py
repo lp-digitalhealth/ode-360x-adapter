@@ -1202,6 +1202,16 @@ def test_the_same_fact_in_two_notes_is_carried_once(sent):
     assert all(r in urls for r in re.findall(r'"reference": "(urn:uuid:[^"]+)"', json.dumps(b)))
 
 
+@pytest.mark.parametrize("old", ["", supply(author("2199999915", "Other", "20250101")), supply(author("2199999907", "First", "20250101"))])
+def test_two_prescribers_of_one_drug_both_stay(sent, old):
+    drug_by = lambda order: taken("Warfarin", "11289").replace("</consumable>", "</consumable>" + order)
+    first = supply(author("2199999907", "First", "20230101"))
+    b, loss = read(sent, paper("New", "20270202", "Voss", drug_by(first)), paper("Old", "20260110", "Heart", drug_by(old)))
+    assert len(every(b, "MedicationRequest")) == 2 and "Warfarin stands in more than one note" in loss
+    b, _ = read(sent, paper("New", "20270202", "Voss", drug_by(first)), paper("Old", "20260110", "Heart", drug_by(first)))
+    assert person(b, one(b, "MedicationRequest")["requester"])["name"][0]["family"] == "First"
+
+
 def test_what_an_older_note_lists_is_not_shown_as_todays(sent):
     ended = taken("Warfarin", "11289").replace("<consumable>", '<effectiveTime xsi:type="IVL_TS"><low value="20200101"/><high value="20200630"/></effectiveTime><consumable>')
     b, loss = read(sent, paper("New", "20270202", "Voss", section("11450-4", "Problems", "<list><item>Gout</item></list>")),

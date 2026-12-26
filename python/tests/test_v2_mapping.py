@@ -203,10 +203,16 @@ ROWS = {
 
 
 @pytest.mark.parametrize("sent, want", [("P-9^Gold Plan", {"value": "P-9", "name": "Gold Plan"}), ("P-9", {"value": "P-9"}),
-                                        ("^Gold Plan", {"value": "Gold Plan", "name": "Gold Plan"})])
+                                        ("^Gold Plan", {"value": "Gold Plan", "name": "Gold Plan"}), ('""^Gold Plan', {"value": "Gold Plan", "name": "Gold Plan"})])
 def test_a_plan_has_its_number_and_its_name(sent, want):
     b, loss = order({"IN1-2": sent})
     named_class("plan", want)(b, loss)
+
+
+@pytest.mark.parametrize("changes, said", [({"IN1-9": "Acme staff^L^77001"}, "77001"), ({"IN1-9": "^^^^^^^^^77001"}, "77001"), ({"IN1-2": "P-9^Gold^L^ALT-1"}, "ALT-1")])
+def test_a_part_of_an_insurance_field_that_is_not_carried_is_told(changes, said):
+    b, loss = order(changes)
+    assert said in loss and said not in str(every(b, "Coverage"))
 
 
 def test_every_row_of_the_table_has_a_test():

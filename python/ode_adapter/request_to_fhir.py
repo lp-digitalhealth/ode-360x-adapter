@@ -420,7 +420,11 @@ class _Request:
     def _coverage(self) -> None:
         """From the order (IN1), where it is structured. The note's own text is a fallback."""
         for n, row in enumerate(self.v2.segments.get("IN1", []) if self.v2 else [], 1):
-            get = lambda f, c=1: _part(row, f, c)
+            get = lambda f, c=1: _part(row, f, c).replace('""', "")      # HL7's mark for "empty"
+            left = [f"IN1-{f}: {_all_of(row[f])}" for f, read in ((2, (1, 2, 3)), (9, (1,))) if len(row) > f
+                    and any(_all_of(x) for c, x in enumerate(first_of(row[f]).split("^"), 1) if c not in read)]
+            if left:
+                self.loss.append(f"Insurance {n}: the order says more than is carried ({'; '.join(left)}).")
             payer_id = {}
             if get(3):
                 authority = get(3, 4).split("&")
@@ -1191,14 +1195,17 @@ class _Request:
 
     def _join_the_same(self) -> None:
         """A fact that two notes give in exactly the same way is carried once, and says that it is in both.
-        One difference, in a status, a date or a comment, and both stay."""
+        One difference, in a status, a date, a comment or the prescriber, and both stay."""
         seen: dict[tuple, str] = {}
         gone: dict[str, str] = {}
         for url, title in list(self.source.items()):
             res = self.by_url[url]
             beside = [n["text"] for n in res.get("note", []) if n["text"] not in (f"From {title}.", NOT_CODED)
                       and not n["text"].startswith("Recorded by the sender on ")]
-            fact = json.dumps([{k: v for k, v in res.items() if k not in BESIDE_THE_FACT}, beside], sort_keys=True)
+            by = self._resource(res["requester"]["reference"]) if res.get("requester") else {}
+            by = self._resource(by["practitioner"]["reference"]) if "practitioner" in by else by
+            prescribed = [res.get("authoredOn"), by.get("identifier") or by.get("name")]
+            fact = json.dumps([{k: v for k, v in res.items() if k not in BESIDE_THE_FACT}, beside, prescribed], sort_keys=True)
             first = seen.setdefault(fact, url)
             if self.source[first] == title:
                 continue                    # the first one, or twice in one note: that is the sender's
