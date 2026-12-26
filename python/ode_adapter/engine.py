@@ -18,7 +18,7 @@ import re
 import threading
 import uuid
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 from urllib.parse import quote
 
@@ -420,7 +420,11 @@ class Adapter:
                              "a new referral needs a new number")
         if ep and _another_practice(ep.context.recipient, context.recipient):
             raise ValueError(f"referral {referral_id} went to {ep.context.recipient.name or ep.context.recipient.oid}, which "
-                             "still has it: cancel it, and give the referral to another practice a new number")
+                             "still has it. For another practice: cancel it, and use a new number. For the same one: write its name as before")
+        if ep:                                  # what was said before about the same practice stays known
+            context.recipient = hl7v2.Party(context.recipient.name or ep.context.recipient.name,
+                                            context.recipient.oid or ep.context.recipient.oid)
+        oid_was = ep.context.recipient.oid if ep else ""
         seen_by = (rich or {}).get("needed_by")
         v2 = hl7v2.build_request(
             context, seen_by=seen_by,
@@ -447,7 +451,13 @@ class Adapter:
         loss_notes = loss_notes + how_soon + _missing_oids(parsed, "give the OID of the doctor's practice in "
                                                                "rendering_provider.organization_oid")
         if ep:
+            changed = _what_changed(ep.context.patient, parsed)
+            if {"date of birth", "family name", "first name"} <= changed:
+                raise ValueError(f"referral {referral_id} was about somebody else: different patients. Cancel it, and use a new number")
             loss_notes += _same_patient_as_before(ep.context.patient, parsed)
+            if (recipient or EXAMPLE_RECIPIENT) != ep.recipient_direct_address and not (oid_was and oid_was == context.recipient.oid):
+                loss_notes.append(f"This referral went to {ep.recipient_direct_address} before. Check that it is the same practice: "
+                                  "the first one still has it, and is not told.")
         no_address = [who for who, address in (("the doctor (recipient)", recipient), ("the dentist (sender)", sender)) if not address]
         if rich is not None and no_address:
             loss_notes.append(f"No secure email address was given for {' and '.join(no_address)}. The message names an "
@@ -460,7 +470,7 @@ class Adapter:
         env = OutboundEnvelope(
             transaction="PCC-55",
             sender_direct_address=sender or "intake@dentalgroup.direct.example.org",
-            recipient_direct_address=recipient or "referrals@oncology.direct.example.org",
+            recipient_direct_address=recipient or EXAMPLE_RECIPIENT,
             hl7v2=v2, documents=documents)
         packaged = self.codec.pack(env)
         self.outbound.check()
@@ -473,7 +483,8 @@ class Adapter:
         self._send_package(env, packaged, context.authority)
 
         if ep:                                  # sent again, corrected: later messages repeat what was sent last
-            if ep.context.patient != context.patient and ep.context.patient not in ep.earlier_patients:
+            # Only a birth date needs this: another name with the same number is told, not refused.
+            if changed == {"date of birth"} and ep.context.patient not in ep.earlier_patients:
                 ep.earlier_patients.append(ep.context.patient)
             ep.context, ep.service_request_id = context, sr_id
             ep.sender_direct_address, ep.recipient_direct_address = env.sender_direct_address, env.recipient_direct_address
@@ -860,18 +871,20 @@ def _sr_id(resources: list[dict]) -> str | None:
 def _same_patient_as_the_request(ep: Episode | None, v2: hl7v2.V2Message, documents: list[XdmDocument] = (), *,
                                  read_first: bool = False) -> list[str]:
     """As `_compare_patient`. The dentist can have corrected the patient while the answer was under way: then it still
-    names the patient as the dentist wrote it before. That is told, and not refused."""
+    has the birth date that the dentist wrote before. That is told, and not refused, until an answer has the new one."""
     if not ep or not ep.context:
         return _compare_patient(None, v2, documents, read_first=read_first)
     try:
-        return _compare_patient(ep.context.patient, v2, documents, read_first=read_first)
+        told = _compare_patient(ep.context.patient, v2, documents, read_first=read_first)
+        ep.earlier_patients.clear()
+        return told
     except ValueError:
         for earlier in ep.earlier_patients:
             try:
                 told = _compare_patient(earlier, v2, documents, read_first=read_first)
             except ValueError:
                 continue
-            return ["Check the patient: the message has the patient as this referral named them before it was corrected."] + told
+            return ["Check the patient: the message has another date of birth, the one that this referral gave before it was corrected."] + told
         raise
 
 
@@ -929,6 +942,7 @@ def _same_patient_as_before(patient: str, v2: hl7v2.V2Message) -> list[str]:
 
 
 BRIDGE = "360X bridge"
+EXAMPLE_RECIPIENT = "referrals@oncology.direct.example.org"
 
 
 def _new_checks(ep: Episode, told: list[str], env: InboundEnvelope, v2: hl7v2.V2Message) -> bool:
@@ -1076,7 +1090,19 @@ def _another_practice(before: hl7v2.Party, now: hl7v2.Party) -> bool:
     """By OID. If one of the two has none, by name: a missing OID can be added later."""
     if before.oid and now.oid:
         return before.oid != now.oid
-    return bool(before.name and now.name and request_to_fhir.plain(before.name) != request_to_fhir.plain(now.name))
+    letters = lambda name: re.sub(r"[\W_]", "", request_to_fhir.plain(name))
+    return bool(before.name and now.name and letters(before.name) != letters(now.name))
+
+
+def _what_changed(patient: str, now: hl7v2.V2Message) -> set[str]:
+    """What a corrected referral says differently about the patient."""
+    before = request_to_fhir.patient_to_compare(patient)
+    after = request_to_fhir.patient_to_compare(now)
+    name = lambda p: (p.get("name") or [{}])[0]
+    return {what for what, read in (
+        ("date of birth", lambda p: p.get("birthDate")), ("sex", lambda p: p.get("gender")),
+        ("family name", lambda p: request_to_fhir.plain(name(p).get("family") or "")),
+        ("first name", lambda p: request_to_fhir.plain(" ".join(name(p).get("given") or [])))) if read(before) != read(after)}
 
 
 NOT_SOON = {"", "routine", "normal", "non-urgent", "nonurgent", "not urgent", "elective", "standard", "r"}
@@ -1089,14 +1115,14 @@ def _how_soon(rich: dict | None) -> tuple[dict | None, list[str]]:
         return None, []
     rich, date, word = dict(rich), str(rich.get("needed_by") or "").strip(), str(rich.get("priority") or "").strip()
     rich.pop("priority", None)
-    day = hl7v2.read_date(re.sub(r"^(\d{4}-\d\d-\d\d)T[\d:.]+(Z|[+-]\d\d:?\d\d)?$", r"\1", date)) if date else None
+    day = hl7v2.read_date(re.sub(r"^(\d{4}-\d\d-\d\d)[T ][\d:.]+(Z|[+-]\d\d:?\d\d)?$", r"\1", date)) if date else None
     if date and not (day and day.weekday_fits):
         raise ValueError(f"needed_by is not a date, or its weekday does not fit: {date}. Write it as YYYY-MM-DD")
     rich["needed_by"] = day.iso if day else None
     told = []
     if day and date not in (day.iso, day.iso.replace("-", "")):
         told.append(f"The date to be seen by was written \"{date}\". It is sent as {day.iso}.")
-    if day and day.iso < datetime.now(timezone.utc).date().isoformat():
+    if day and day.iso < (datetime.now(timezone.utc).date() - timedelta(days=1)).isoformat():     # west of UTC it can still be today
         told.append(f"The date to be seen by, {day.iso}, is in the past. Check it.")
     if word.lower() in ("", "routine"):
         return rich, told

@@ -246,3 +246,51 @@ def test_a_date_in_the_past_is_told_and_a_wrong_weekday_refused():
 @pytest.mark.parametrize("word", ["normal", "elective", "Non-Urgent", "R"])
 def test_a_word_that_asks_for_no_hurry_needs_no_date(word):
     assert any(f'"{word}"' in n for n in place(bridge(), priority=word, needed_by=None)["loss_notes"])
+
+
+def answer(a, referral_context, event="accept"):
+    return a.handle_inbound({"direct_message_id": "<r@x>", "submission_set_id": "s", "sender_direct_address": "m@x",
+                             "recipient_direct_address": "d@y", "hl7v2": hl7v2.build_status(event, referral_context), "documents": []})
+
+
+def test_the_old_birth_date_is_good_only_until_an_answer_has_the_new_one():
+    a = bridge("json-envelope")
+    place(a)
+    first = a.store.get("R-1").context
+    place(a, patient=RICH["patient"] | {"birthDate": "1961-08-25"})
+    answer(a, a.store.get("R-1").context)
+    with pytest.raises(ValueError, match="birth date"):
+        answer(a, first, "interim")
+
+
+def test_a_correction_that_makes_it_somebody_else_is_refused():
+    a = bridge("json-envelope")
+    place(a)
+    with pytest.raises(ValueError, match="somebody else"):
+        place(a, patient=RICH["patient"] | {"given": "Quinn", "family": "Zed", "birthDate": "1990-01-01", "gender": "female"})
+    # two things corrected: allowed, but an answer with the first ones is not taken for this patient
+    first = a.store.get("R-1").context
+    place(a, patient=RICH["patient"] | {"given": "Quinn", "birthDate": "1990-01-01"})
+    with pytest.raises(ValueError, match="birth date"):
+        answer(a, first)
+
+
+def test_the_same_practice_can_be_written_a_little_differently_and_its_oid_stays_known():
+    a = bridge()
+    place(a)
+    place(a, rendering_provider={"name": "B Doctor", "organization": "CLINIC. "})
+    assert a.store.get("R-1").context.recipient.oid == "2.999.2"
+    with pytest.raises(ValueError, match="write its name as before"):
+        place(a, rendering_provider={"name": "B Doctor", "organization": "Hospital"})
+
+
+def test_another_address_is_told_if_no_oid_shows_that_it_is_the_same_practice():
+    a, b = bridge("json-envelope"), bridge("json-envelope")
+    place(a, **without_oid())
+    assert any("went to doctor@clinic" in n for n in place(a, **without_oid(), recipient="other@z.org")["loss_notes"])
+    place(b)
+    assert not [n for n in place(b, recipient="other@z.org")["loss_notes"] if "went to" in n]
+    c = bridge("json-envelope")
+    for _ in range(2):
+        out = place(c, **without_oid(), recipient=None)
+    assert not [n for n in out["loss_notes"] if "went to" in n]
