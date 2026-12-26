@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased — every note in a package, and the order field by field (#43)
+- **Python:** every C-CDA in a package is read, not only the first. Each problem, medication and allergy says which
+  note it is from. Nothing is merged; a loss note says where two notes do not agree.
+- **Changed, Python:** a word such as "urgent" in a note is no longer turned into a FHIR priority. It is carried as text.
+- **Python:** race, ethnicity and birth sex are carried when the sender gives them.
+- **Python:** whatever an order says that the bridge does not read is in the loss notes, word for word. The number of
+  a social security card or driver's license is not repeated.
+- **Fixed, Python:** a second name, address or phone number in the order ran into the first ("Angela~Smith").
+- **Spec:** `spec/mapping/v2-to-fhir.md` shows, for each field of the order, what HL7's guide says and what we do.
+- **Build:** tests against `ohia-test-data` `84ce0df`, where no referral says "urgent".
+
 ## Unreleased — what an order says about time and language (#37)
 - **Changed, Python:** the date to be seen by tells how urgent a referral is, as 360X says. A priority flag in the
   order (`TQ1-9`) is passed on as written, and is no longer turned into a FHIR priority.

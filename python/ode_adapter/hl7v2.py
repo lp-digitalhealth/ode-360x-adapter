@@ -194,8 +194,9 @@ class Provider:
 
     @classmethod
     def read(cls, xcn: str) -> "Provider | None":
-        p = cls(*(_component(xcn, n) for n in (1, 2, 3, 6)), raw=xcn)
-        authority, kind = _component(xcn, 9), _component(xcn, 13)
+        first = xcn.split("~")[0]
+        p = cls(*(_component(first, n) for n in (1, 2, 3, 6)), raw=xcn)
+        authority, kind = _component(first, 9), _component(first, 13)
         named = NPI_OID in authority or kind == "NPI"
         if p.npi and not (named or not authority and not kind and is_npi(p.npi)):
             p.npi, p.other_id = "", p.npi
@@ -258,7 +259,7 @@ class V2Message:
     def get(self, name: str, n: int, component: int | None = None) -> str:
         row = self.segments.get(name, [[]])[0]
         value = row[n] if n < len(row) else ""
-        return value if component is None else _component(value, component)
+        return value if component is None else _component(value.split("~")[0], component)     # the first, if it repeats
 
     @property
     def event(self) -> str:
@@ -323,7 +324,8 @@ class V2Message:
     @property
     def order_text(self) -> str:
         """OBR-31: what a request asks for, in words."""
-        return self.get("OBR", 31, 2) or self.get("OBR", 31, 1)
+        said = [_component(x, 2) or _component(x, 1) for x in self.get("OBR", 31).split("~")]
+        return "; ".join(x for x in said if x)
 
     @property
     def seen_by(self) -> str | None:

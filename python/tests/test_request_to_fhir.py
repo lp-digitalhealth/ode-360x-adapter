@@ -198,7 +198,7 @@ def test_the_referral_itself(folder):
     assert task["businessStatus"]["coding"][0]["code"] == "referral-sent"
     assert set(sr["code"]) == {"text"}                          # 360X carries no code for it
     assert sr["occurrencePeriod"] == {"end": "2027-02-16"}
-    assert sr.get("priority") == (None if folder.startswith("03") else "urgent")    # said only in the letter
+    assert "priority" not in sr and "priority" not in task      # the date tells how urgent it is
     assert "owner" not in task
     urls = {e["fullUrl"]: e["resource"] for e in b["entry"]}
     asker = urls[urls[sr["requester"]["reference"]]["practitioner"]["reference"]]
