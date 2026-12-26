@@ -7,6 +7,9 @@
 - **Fixed, Python:** what stands in the date field but is no date ("within 2 weeks") is quoted whole, not cut to 8
   characters. The rest of the timing (`TQ1-7`, `10`, `11`) is passed on as text.
 - **Python:** the time of the order (`ORC-9`) and the language (`PID-15`) are read.
+- **Python:** dates in an order are also read as people in the US write them, with the month first (`12/25/2026`,
+  `1-5-27`, `Friday, December 25, 2026`). A loss note shows how each was read.
+- **Fixed, Python:** a date of birth that was not in HL7's form was dropped without a word.
 - **Fixed, Python:** a time that does not exist, such as 25:60, is no longer written.
 
 ## Unreleased — the insured person (#35)

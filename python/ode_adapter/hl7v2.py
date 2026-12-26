@@ -18,7 +18,7 @@ from __future__ import annotations
 import re
 import uuid
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 
 NPI_OID = "2.16.840.1.113883.4.6"
 LOINC_OID = "2.16.840.1.113883.6.1"
@@ -106,6 +106,30 @@ def to_iso(value: str | None) -> str | None:
         if m[7]:
             out += "Z" if m[7] in ("+0000", "-0000") else f"{m[7][:3]}:{m[7][3:]}"
     return out
+
+
+MONTHS = ("january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december")
+WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+_WEEKDAY = r"(?:(?P<weekday>mon|tues?|wed(?:nes)?|thu(?:rs?)?|fri|sat(?:ur)?|sun)(?:day)?\.?,?\s+)?"
+_NUMBERS = re.compile(_WEEKDAY + r"(?P<month>\d{1,2})(?P<sep>[/-])(?P<day>\d{1,2})(?P=sep)(?P<year>\d{4}|\d\d)", re.I)
+_WORDS = re.compile(_WEEKDAY + r"(?P<month>[a-z]{3,9})\.?,?\s+(?P<day>\d{1,2})(?:st|nd|rd|th)?,?\s+(?P<year>\d{4})", re.I)
+
+
+def us_date(text: str, *, short_year: bool = True) -> tuple[str, bool] | None:
+    """A date as people in the US write it, with the month first: 12/25/2026, 1-5-27, Friday, December 25, 2026.
+
+    The day as ISO-8601, and whether the weekday, if one is named, is right. A year of two digits is in this century, so
+    it is no use for a date of birth (`short_year=False`)."""
+    m = _NUMBERS.fullmatch(text.strip()) or _WORDS.fullmatch(text.strip())
+    if not m or len(m["year"]) == 2 and not short_year:
+        return None
+    name = m["month"].lower()
+    months = [int(name)] if name.isdigit() else [n for n, x in enumerate(MONTHS, 1) if name in (x, x[:3]) or name == "sept" and n == 9]
+    try:
+        day = date(int(m["year"]) + (2000 if len(m["year"]) == 2 else 0), months[0], int(m["day"]))
+    except (ValueError, IndexError):
+        return None
+    return day.isoformat(), not m["weekday"] or WEEKDAYS[day.weekday()].startswith(m["weekday"].lower())
 
 
 @dataclass
@@ -269,7 +293,10 @@ class V2Message:
     def seen_by(self) -> str | None:
         """TQ1-8 of a request: the day the patient should be seen by, or what stands there if it is not a day."""
         value = next((x for x in (v.strip().replace('""', "") for v in self.get("TQ1", 8).split("~")) if x), "")
-        return to_iso(value[:8]) if re.match(r"\d{8}(\d{2,6}(\.\d+)?)?([+-]\d{4})?$", value) else value or None
+        if re.match(r"\d{8}(\d{2,6}(\.\d+)?)?([+-]\d{4})?$", value):
+            return to_iso(value[:8])
+        written = us_date(value)
+        return written[0] if written else value or None
 
     @property
     def appointment_id(self) -> tuple[str, str] | None:

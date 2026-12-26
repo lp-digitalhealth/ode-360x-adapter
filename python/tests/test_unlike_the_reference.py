@@ -881,7 +881,7 @@ def test_only_a_missing_date_is_reported(sent):
 
 
 @pytest.mark.parametrize("timing, said", [
-    ("TQ1||||||||ASAP", 'by "ASAP"'), ("TQ1||||||||02/16/2027", 'by "02/16/2027"'),
+    ("TQ1||||||||ASAP", 'by "ASAP"'),
     ("TQ1||||||||2027-02-16T12:00", 'by "2027-02-16T12:00"'), ("TQ1||||||||2027-02-16Tmorning", 'by "2027-02-16Tmorning"'),
     ("TQ1||||||||ASAP~20270210", 'by "ASAP, 20270210"'), ("TQ1||||||||within 2 weeks", 'by "within 2 weeks"'), ("TQ1||||||||20270231", 'by "2027-02-31"'), ("TQ1|||||||||S^STAT", '"S STAT"')])
 def test_a_timing_that_can_not_be_read_is_not_called_no_urgency(sent, timing, said):
@@ -967,3 +967,54 @@ def test_a_priority_that_fhir_does_not_have_is_still_an_urgency(sent):
     env = change(sent, SEEN_BY + "\r", "") | {"documents": [doc | {"content": base64.b64encode(text.encode()).decode()}]}
     loss = " ".join(adapter().handle_inbound(env)["loss_notes"])
     assert '"next week"' in loss and "ask the sender how soon" in loss and "no special urgency" not in loss
+
+
+# ------------------------------------------------ dates as people in the US write them
+US_DATES = [("12-25-2026", "2026-12-25"), ("1-5-2027", "2027-01-05"), ("12/25/2026", "2026-12-25"), ("1/5/2027", "2027-01-05"),
+            ("01/05/2027", "2027-01-05"), ("12-25-26", "2026-12-25"), ("12/25/26", "2026-12-25"), ("1/5/27", "2027-01-05"),
+            ("Friday, December 25, 2026", "2026-12-25"), ("Fri, Dec 25, 2026", "2026-12-25"), ("Dec, 26, 2026", "2026-12-26"),
+            ("Dec. 26, 2026", "2026-12-26"), ("Dec 26 2026", "2026-12-26"), ("December 26, 2026", "2026-12-26"),
+            ("DECEMBER 26TH, 2026", "2026-12-26"), ("Sept 1, 2027", "2027-09-01"), ("May 3, 2027", "2027-05-03"), ("2/29/2028", "2028-02-29")]
+
+
+@pytest.mark.parametrize("said, day", US_DATES)
+def test_a_us_date_is_read_with_the_month_first(sent, said, day):
+    sr, _, loss = order_only(sent, (SEEN_BY, f"TQ1||||||||{said}"))
+    assert sr["occurrencePeriod"] == {"end": day}
+    assert f'"{said}"' in loss and f"read as {day}" in loss and "weekday" not in loss and "can be read" not in loss
+
+
+@pytest.mark.parametrize("said", ["25/12/2026", "2/29/2027", "13-01-2027", "12/2026", "12/25", "Decem 25, 2026", "December 32, 2026",
+                                  "12/25-2026", "before 12/25/2026", "12/25/202", "1/5/27 or 1/6/27"])
+def test_what_is_no_us_date_is_quoted_and_never_guessed(sent, said):
+    sr, _, loss = order_only(sent, (SEEN_BY, f"TQ1||||||||{said}"))
+    assert "occurrencePeriod" not in sr and f'by "{said}"' in loss and "ask the sender how soon" in loss
+
+
+def test_a_weekday_that_does_not_fit_the_date_is_reported(sent):
+    """December 25, 2026 is a Friday."""
+    sr, _, loss = order_only(sent, (SEEN_BY, "TQ1||||||||Thursday, December 25, 2026"))
+    assert sr["occurrencePeriod"] == {"end": "2026-12-25"} and "weekday does not fit" in loss
+    assert "Thursday, December 25, 2026" in " ".join(n["text"] for n in sr["note"])
+
+
+@pytest.mark.parametrize("said, born", [("09/12/1968", "1968-09-12"), ("9-12-1968", "1968-09-12"), ("September 12, 1968", "1968-09-12"),
+                                        ("9/12/68", None), ("12.9.1968", None)])
+def test_a_date_of_birth_as_written_in_the_us(sent, said, born):
+    """Two digits do not tell the century of a birth."""
+    _, patient, loss = order_only(sent, ("|19680912|", f"|{said}|"))
+    assert patient.get("birthDate") == born and f'"{said}"' in loss
+    assert ("can not be read" in loss) is (born is None)
+
+
+def test_two_patients_are_told_apart_by_a_us_date_of_birth(sent):
+    adapter().handle_inbound(change(sent, "|19680912|", "|09/12/1968|"))
+    with pytest.raises(ValueError):
+        adapter().handle_inbound(change(sent, "|19680912|", "|09/13/1968|"))
+
+
+@pytest.mark.parametrize("said, start", [("01/01/2027", "2027-01-01"), ("January 1, 2027", "2027-01-01"), ("soon", None)])
+def test_other_us_dates_in_the_order(sent, said, start):
+    result = adapter().handle_inbound(change(change(sent, "|20270101|", f"|{said}|"), "^ISO||||||||||2100000241", "^ISO|||||||2/1/2027|||2100000241"))
+    assert {c.get("period", {}).get("start") for c in every(result["bundle"], "Coverage")} == {start}
+    assert one(result["bundle"], "ServiceRequest")["authoredOn"] == "2027-02-01"
