@@ -2,9 +2,9 @@
 
 ## Unreleased — whose message is this? (#64)
 - **Fixed:** an answer is compared with its own document, and an answer or a later message with the referral: number, date of
-  birth, name and sex, by the same rule as a referral. Before, only the number was compared.
+  birth, name and sex. Before, only the number was compared. A corrected referral can not replace one about somebody else.
 - **New:** "Check the patient" notes, where the receiver reads them, for what the bridge can not compare: a letter, a PDF, an
-  image, an unknown referral, another first name.
+  image, an unknown referral, another first name. Also a line for each answer with a document that is not carried over.
 - **Fixed:** if two practices use the same referral number, the one that is meant can be answered: by the Task's identifier with
   the practice's OID, or by `practice` in `/ode/appointment-event`. A Task that names another practice is refused.
 

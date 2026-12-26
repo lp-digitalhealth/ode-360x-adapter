@@ -120,14 +120,22 @@ The order, field by field, beside HL7's guide: [v2-to-fhir.md](v2-to-fhir.md).
 
 **When a person has to compare.** A note that begins with "Check the patient" is written on the Task, the Appointment (`comment`),
 the Communication or the DocumentReference (`description`): for a letter, a PDF, an image or another file; another first name;
-another family name or sex with the same number; an answer to an unknown referral; no number and no date of birth to compare.
+another family name or sex that is not refused; an answer to an unknown referral; no number in common, and no name or date of
+birth to compare; a corrected referral with another date of birth and the same number. Also there: a document in an answer that
+is not carried over. If a message writes nothing else, a Communication is written for it. These notes have the author
+`360X bridge`, and are not sent on to the doctor.
 
 **When the bridge refuses (422)**
 
 - Two patients in one message; an order, a document, an answer or a later message about a different patient. Different means:
   another date of birth, or another number from the same authority; or another family name or sex, if no number is the same.
+  In an answer or a later message these two are told and not refused, if date of birth and first name agree.
+  A number that the message gives beside the referral's own is the same patient's. A social security number is compared by its
+  digits, and only if it is whole.
   Accents and capitals do not count. An answer's document is compared with its message and with the referral.
-- An answer from the dental side that names another practice than the one that sent the referral, or none if two use the same number.
+- A corrected referral with the same referral number and another patient number.
+- An answer from the dental side that names another practice than the one that sent the referral, or none if two use the same
+  number. A practice is named by its OID, one above or below it, or by its name. An OID of the dental side itself names nobody.
 - A new request for a referral that is already accepted or being cancelled. The same message again
   is answered with `already_received`, and nothing is written.
 

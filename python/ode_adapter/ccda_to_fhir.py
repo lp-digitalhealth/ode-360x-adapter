@@ -185,8 +185,11 @@ def transform_consultation_note(cda_xml: str | bytes, *, referral_id: str,
 # Resource builders
 # --------------------------------------------------------------------------- #
 def patient_of(root) -> dict:
-    """The patient that a document names."""
-    return _build_patient(root.find(".//v3:recordTarget/v3:patientRole", NS))
+    """The patient that a document names, only to compare. A birth date that can not be read is left out."""
+    patient = _build_patient(root.find(".//v3:recordTarget/v3:patientRole", NS))
+    if not re.fullmatch(r"\d{4}(-\d\d(-\d\d)?)?", patient.get("birthDate", "")):
+        patient.pop("birthDate", None)
+    return patient
 
 
 def _build_patient(role, *, demographics: bool = True) -> dict:
@@ -241,6 +244,8 @@ def _build_patient(role, *, demographics: bool = True) -> dict:
         res["gender"] = {"M": "male", "F": "female"}.get(gender.get("code"), "unknown")
     birth = role.find("v3:patient/v3:birthTime", NS)
     v = (birth.get("value") or "") if birth is not None else ""
+    if re.match(r"\d{4}-\d\d-\d\d", v):               # not C-CDA's form, and clear all the same
+        v = v[:10].replace("-", "")
     if v:
         res["birthDate"] = "-".join(x for x in (v[:4], v[4:6], v[6:8]) if x)
     languages = [{"language": {"coding": [{"system": "urn:ietf:bcp:47", "code": c.get("code")}]}}

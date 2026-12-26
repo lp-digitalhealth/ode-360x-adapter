@@ -406,18 +406,20 @@ A referral may be only a letter or a PDF. Then there are no conditions, medicine
 
 ### Check the patient
 
-The bridge compares the message with its C-CDA note, and an answer or a later message with the referral. Another date of birth, or another number from the same practice, is refused. So is another family name or sex, if no patient number is the same.
+The bridge compares the message with its C-CDA note, and an answer or a later message with the referral. Another date of birth, or another number from the same practice, is refused. So is another family name or sex, if no patient number is the same. In an answer or a later message, a new family name is only told if the date of birth and the first name agree: people marry.
 
 **What it can not compare, it says.** Look for lines that begin with **"Check the patient"**:
 
 | It says | Why |
 |---|---|
 | It can not tell whose name is in the letter, the PDF, the image or the file | Only a person can read it |
-| The name or the sex is different | The patient's number is the same, or only the first name differs. It can be a new name, a nickname, or a twin |
+| The name or the sex is different | Something else agrees, for example the number. It can be a new name, a nickname, a mistake, or a twin |
+| The date of birth differs from the referral that it replaces | The doctor sent the referral again with a correction. The number is the same |
 | It does not know this referral | An answer came to a referral that is not on its records |
-| There is no number and no date of birth that can be compared | The sender left them out |
+| There is no patient number in common, and the name or the date of birth can not be compared | The sender left it out |
+| A document in this message was not carried over | An answer has one note. The bridge does not pass on a second file |
 
-They stand in the note of the `Task`, in the comment of an `Appointment`, or in the description of the `DocumentReference`. The sender gets them too, in `loss_notes`. With files, an accept or a decline from a doctor writes no file, so its line is only in `loss_notes`.
+They stand in the note of the `Task`, in the comment of an `Appointment`, or in the description of the `DocumentReference`. If the message writes none of these, for example an accept, they come as a `Communication` of their own. In an answer or a later message, the note has the author `360X bridge`. The bridge does not send such a note on to the doctor. The sender gets the lines too, in `loss_notes`.
 
 **So a person checks the patient before they act:**
 

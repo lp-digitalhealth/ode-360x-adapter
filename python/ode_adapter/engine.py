@@ -148,7 +148,7 @@ class Adapter:
             if event == "request":
                 result = self._inbound_referral_request(env, v2)
             elif event == "cancel-request":
-                result = self._inbound_cancel_request(v2)
+                result = self._inbound_cancel_request(env, v2)
             else:
                 result = self._inbound_reply(env, v2, event)
             if env.transaction and result["transaction"] != env.transaction:
@@ -175,12 +175,13 @@ class Adapter:
         if known and (known.accepted or known.cancellation or known.status not in ("requested", "received")):
             raise ValueError(f"referral {referral_id} is already under way ({known.business_status or known.status}): "
                              "a new request with the same number would put it back to the start")
+        told = _same_patient_as_before(known.context.patient, v2) if known else []
         loss_notes: list[str] = []
         handler = attachments.InboundAttachmentHandler(
             self.config, self.publisher, getattr(self.publisher, "registry", None))
         bundle = request_to_fhir.transform_request(
             env.documents, referral_id=referral_id, v2=v2, media_handler=handler,
-            loss_notes=loss_notes)
+            loss_notes=loss_notes, told=told)
         _stamp_provenance(bundle)
 
         _say_whose(_produced(bundle), referral_id, v2.referral_authority)
@@ -209,17 +210,20 @@ class Adapter:
                 "loss_notes": loss_notes, "manifest_ids": list(handler.manifest_ids),
                 "receipt": receipt} | ({"file": written} if written else {})
 
-    def _inbound_cancel_request(self, v2: hl7v2.V2Message) -> dict:
+    def _inbound_cancel_request(self, env: InboundEnvelope, v2: hl7v2.V2Message) -> dict:
         """The sender asks to stop the referral. It is a request: the receiver confirms, or
         carries on. So the referral's Task and ServiceRequest are not touched here."""
         referral_id = v2.referral_id
         out = {"referral_id": referral_id, "transaction": "PCC-58", "event": "cancel-request"}
         ep = self.store.get(referral_id, v2.referral_authority)
-        told = _same_patient_as_the_request(ep, v2)
+        told = _same_patient_as_the_request(ep, v2, env.documents)
         if ep and ep.cancellation:              # the same request again: one Task is enough
-            told = "requested" if ep.cancellation == "requested" else "confirmed"
-            return {**out, "action": f"cancellation_already_{told}",
-                    "task_id": ep.task_id, "cancellation_task_id": ep.cancellation_task_id}
+            state = "requested" if ep.cancellation == "requested" else "confirmed"
+            if told:
+                self._write_checks(referral_id, ep, told, f"Task/{ep.task_id}" if ep.task_id else None)
+            return {**out, "action": f"cancellation_already_{state}",
+                    "task_id": ep.task_id, "cancellation_task_id": ep.cancellation_task_id} | (
+                        {"loss_notes": told} if told else {})
         orderer = v2.orderer
         task = cow.build_cancellation_task(
             referral_id, task_ref=f"Task/{ep.task_id}" if ep and ep.task_id else None,
@@ -251,7 +255,7 @@ class Adapter:
         ep = (self.store.get(referral_id, v2.referral_authority)
               or self._orphan_episode(env, v2))
         cda = env.primary_cda() if event in state_machine.WITH_DOCUMENT else None
-        told = _same_patient_as_the_request(ep, v2, cda)        # before anything is written
+        told = _same_patient_as_the_request(ep, v2, env.documents, read_first=bool(cda))    # before anything is written
         tx = state_machine.transaction(event, accepted=ep.accepted)
         decision = state_machine.REPLIES[event]
         note = v2.note
@@ -295,7 +299,8 @@ class Adapter:
             status_reason = cow.decline_reason_concept(v2.status_reason)
 
         outputs = cow.task_output(produced) or None
-        note = "\n".join(x for x in (note, *told) if x) or None
+        if told and not produced:                # no other resource can carry it
+            produced = [self._write_checks(referral_id, ep, told, task_ref)]
         if ep.task_id:
             task_snapshot = self._fhir("update_task_status", ep.task_id, decision.task_status, reason=f"{tx} received",
                 business_status=decision.business_status, outputs=outputs,
@@ -304,6 +309,9 @@ class Adapter:
             task_snapshot = cow.task_snapshot(
                 referral_id, None, decision.task_status, decision.business_status,
                 outputs=outputs, owner=owner, status_reason=status_reason, note=note)
+        if told:                                 # a copy for the answer: what is written says it already
+            task_snapshot = {**task_snapshot}
+            _tell_the_reader([task_snapshot], told)
         if decision.request_status != "active" and ep.service_request_id:
             self._fhir("update_request_status", ep.service_request_id, decision.request_status, reason=f"{tx} received")
 
@@ -323,6 +331,14 @@ class Adapter:
                 "request_status": decision.request_status,
                 "task": task_snapshot, "resources": produced,
                 "loss_notes": loss_notes + told, "task_id": ep.task_id}
+
+    def _write_checks(self, referral_id: str, ep: Episode, told: list[str], task_ref: str | None) -> dict:
+        """What a person has to check, if the message itself writes nothing that can carry it."""
+        said = cow.build_communication(referral_id, None, task_ref, reason="A 360X message about this referral needs a check.")
+        _say_whose([said], referral_id, ep.authority)
+        _tell_the_reader([said], told)
+        self._fhir("submit_referral_bundle", _wrap_bundle([said]))
+        return said
 
     @staticmethod
     def _appointment_from_v2(ep: Episode, v2: hl7v2.V2Message, event: str,
@@ -447,17 +463,19 @@ class Adapter:
 
     def _record_of(self, referral_id: str, practices: set[str]) -> Episode | None:
         """The record that the dental side means. Two practices can use one number: then it has to say which."""
-        found = [e for e in (self.store.get(referral_id, p) for p in practices) if e]
+        records = self.store.with_number(referral_id)
+        named = {_bare(p) for p in practices} - {""}
+        exact = [e for e in records if _bare(e.authority) in named]
+        found = exact or [e for e in records if any(_belongs_to(p, e) for p in named)]
         if len(found) == 1:
             return found[0]
-        try:
-            ep = self.store.get(referral_id)
-        except ValueError as exc:
-            raise ValueError(f"{exc}. Say which one: in the Task, the identifier with the practice's OID, as in the "
-                             "FHIR of the referral; for an appointment, `practice`") from exc
-        if ep and ep.authority and practices:
+        if len(records) > 1:
+            raise ValueError(f"referral id {referral_id} was used by more than one practice. Say which one: in the Task, the "
+                             "identifier with the practice's OID, as in the FHIR of the referral; for an appointment, `practice`")
+        ours = self.config.organization_oid         # the dental side's own number for its Task names nobody else
+        if records and records[0].authority and any(not _part_of(p, ours) for p in named):
             raise ValueError(f"referral {referral_id} on record is from another practice than the one that is named")
-        return ep
+        return records[0] if records else None
 
     # ----------------------------- OUTBOUND ------------------------------ #
     @audited("task-changed", lambda task, **_: {"referral_id": _referral_id_from_task(task), "status": _one_of(TASK_STATUSES, task.get("status"))})
@@ -709,7 +727,7 @@ class Adapter:
         name = APPOINTMENT_EVENTS.get(event or ("no-show" if no_show else "booked"))
         if not name:
             raise ValueError(f"unknown appointment event: {event}")
-        ep = self._record_of(referral_id, {practice.removeprefix("urn:oid:")} if practice else set())
+        ep = self._record_of(referral_id, {practice} if practice else set())
         context = _context_of(ep, referral_id)
         if ep.initiated_by == "dental":
             raise ValueError("the practice that receives the referral books the appointment; "
@@ -805,25 +823,57 @@ def _sr_id(resources: list[dict]) -> str | None:
     return None
 
 
-def _same_patient_as_the_request(ep: Episode | None, v2: hl7v2.V2Message, cda: str | bytes | None = None) -> list[str]:
-    """A later message, and the document in it, must be about the patient of the referral: the same rule as
-    for a request. Returns what a person has to check."""
+def _same_patient_as_the_request(ep: Episode | None, v2: hl7v2.V2Message, documents: list[XdmDocument] = (), *,
+                                 read_first: bool = False) -> list[str]:
+    """A later message, and each document in it, must be about the patient of the referral. Returns what a
+    person has to check. `read_first`: the first C-CDA is carried over. Nothing else in the package is."""
     now = request_to_fhir.patient_to_compare(v2)
     told, on_record = [], None
     if ep and ep.context:
         on_record = request_to_fhir.patient_to_compare(ep.context.patient)
-        told += request_to_fhir.check_patient(now, on_record, "the message and the referral")
+        told += request_to_fhir.check_patient(now, on_record, "the message and the referral", later=True)
+        if request_to_fhir.same_number(now, on_record):         # then each other number in them is this patient's too
+            now["identifier"] = on_record["identifier"] = now["identifier"] + on_record["identifier"]
     else:
         told.append("Check the patient: the bridge does not know this referral, so it could not compare the patient with it.")
-    if cda:
-        root = parse_cda(cda)
+    left = 0
+    for doc in documents:
+        carried, read_first = read_first and "xml" in doc.mime_type, read_first and "xml" not in doc.mime_type
+        left += not carried
+        try:
+            root = parse_cda(doc.content) if "xml" in doc.mime_type else None
+        except ValueError:
+            if carried:
+                raise
+            root = None
+        if root is None:
+            continue
         theirs = ccda_to_fhir.patient_of(root)
-        told += request_to_fhir.check_patient(theirs, now, "the message and its document")
+        told += request_to_fhir.check_patient(theirs, now, "the message and its document", later=True)
         if on_record:
-            told += request_to_fhir.check_patient(theirs, on_record, "the document and the referral")
-        if root.find("v3:component/v3:nonXMLBody", ccda_to_fhir.NS) is not None:
+            told += request_to_fhir.check_patient(theirs, on_record, "the document and the referral", later=True)
+        if carried and root.find("v3:component/v3:nonXMLBody", ccda_to_fhir.NS) is not None:
             told.append(request_to_fhir.whose_file("file inside the document"))
+    if left:
+        told.append(f"{left} document{'s' if left > 1 else ''} in this message {'were' if left > 1 else 'was'} not carried over. "
+                    "Ask the sender for it, or read the package itself.")
     return list(dict.fromkeys(told))
+
+
+def _same_patient_as_before(patient: str, v2: hl7v2.V2Message) -> list[str]:
+    """A corrected referral takes the place of the first. It may correct the patient's birth date or name,
+    but it can not be about somebody else."""
+    before, now = (request_to_fhir.patient_to_compare(x) for x in (patient, v2))
+    what = "this referral and the one that it replaces"
+    try:
+        return request_to_fhir.check_patient(now, before, what, later=True)
+    except ValueError as exc:
+        if not request_to_fhir.same_number(now, before):
+            raise
+        return [f"Check the patient: {exc}. The patient number is the same."]
+
+
+BRIDGE = "360X bridge"
 
 
 def _tell_the_reader(resources: list[dict], told: list[str]) -> None:
@@ -831,17 +881,33 @@ def _tell_the_reader(resources: list[dict], told: list[str]) -> None:
     words = "\n".join(told)
     for r in resources if told else ():
         kind = r["resourceType"]
-        if kind in ("Task", "Communication"):
-            r["note"] = r.get("note", []) + [{"text": words}]
+        if kind in ("Task", "Communication"):       # apart from the sender's own words
+            r["note"] = r.get("note", []) + [{"authorString": BRIDGE, "text": words}]
         elif kind in ("Appointment", "DocumentReference"):
             field = "comment" if kind == "Appointment" else "description"
             r[field] = "\n".join(x for x in (r.get(field), words) if x)
 
 
+def _bare(practice: str) -> str:
+    return practice.strip().removeprefix("urn:oid:")
+
+
+def _part_of(a: str, b: str) -> bool:
+    """One OID is the other, or stands under it: a practice numbers its referrals under its own OID."""
+    return bool(a and b) and (a + ".").startswith(b + ".")
+
+
+def _belongs_to(practice: str, ep: Episode) -> bool:
+    """Names this practice the one of the record? By its OID or its name in the message, not only as it numbers referrals."""
+    sender = ep.context.initiator if ep.context else hl7v2.Party()
+    return (any(_part_of(practice, x) or _part_of(x, practice) for x in (_bare(ep.authority), sender.oid))
+            or request_to_fhir.plain(practice) in {request_to_fhir.plain(x) for x in (ep.authority, sender.name) if x})
+
+
 def _practices_named(task: dict, referral_id: str) -> set[str]:
     """Who gave the referral's number, as the Task says it: an OID, or a name. As the bridge writes it (`_say_whose`)."""
     mine = [i for i in task.get("identifier", []) if i.get("value") == referral_id]
-    return {i["system"].removeprefix("urn:oid:") for i in mine if i.get("system", "").startswith("urn:oid:")} | {
+    return {i["system"] for i in mine if (i.get("system") or "").startswith("urn:oid:")} | {
         i["assigner"]["display"] for i in mine if i.get("system") == SYS_REFERRAL_ID and (i.get("assigner") or {}).get("display")}
 
 
@@ -938,7 +1004,8 @@ def _reason_text(service_request: dict | None) -> str | None:
 def _reply_notes(task: dict) -> tuple[list[str], list[str]]:
     """What the dental side said on the Task that 360X has no field for. It is sent as
     comments (NTE), and reported."""
-    notes = list(dict.fromkeys(n["text"] for n in task.get("note") or [] if n.get("text")))
+    # The bridge's own notes are for the dental side, and are not sent as the dentist's words.
+    notes = list(dict.fromkeys(n["text"] for n in task.get("note") or [] if n.get("text") and n.get("authorString") != BRIDGE))
     loss = []
     if task.get("status") in ("accepted", "in-progress"):
         owner = (task.get("owner") or {}).get("display")
