@@ -1052,3 +1052,27 @@ def test_a_damaged_date_of_birth_in_the_note_fits_nobody(sent, damaged):
 def test_the_more_exact_date_of_birth_is_carried(sent, shorter):
     env = change(sent, 'birthTime value="19680912"', f'birthTime value="{shorter}"', document=True)
     assert one(adapter().handle_inbound(env)["bundle"], "Patient")["birthDate"] == "1968-09-12"
+
+
+def package(sent, *births: str, name: str = "") -> dict:
+    """An order without a date of birth, and a note for each of `births`. The last note can be about another `name`."""
+    notes = [change(sent, 'birthTime value="19680912"', f'birthTime value="{b}"', document=True) for b in births]
+    if name:
+        notes[-1] = change(notes[-1], "<family>Brooks</family>", f"<family>{name}</family>", document=True)
+    return change(sent, "|19680912|", "||") | {"documents": [x["documents"][0] | {"id": str(n)} for n, x in enumerate(notes)]}
+
+
+@pytest.mark.parametrize("births", [("1968091", "19690912"), ("19", "19690912"), ("1968", "19680912", "19681231"),
+                                    ("196809", "19680912", "19680913"), ("", "19680912", "19690912")])
+def test_notes_with_different_dates_of_birth_are_refused(sent, births):
+    with pytest.raises(ValueError, match="two of the documents are about different patients: birth date"):
+        adapter().handle_inbound(package(sent, *births))
+
+
+def test_notes_whose_dates_of_birth_fit_are_accepted(sent):
+    assert adapter().handle_inbound(package(sent, "1968", "196809", "19680912"))["bundle"]
+
+
+def test_another_name_in_a_further_note_is_reported(sent):
+    loss = " ".join(adapter().handle_inbound(package(sent, "19680912", "19680912", name="Miller"))["loss_notes"])
+    assert "two of the documents have the same patient number, and a different family name" in loss

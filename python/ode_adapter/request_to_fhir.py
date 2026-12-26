@@ -242,6 +242,7 @@ class _Request:
                                     for t in ("raceCode", "ethnicGroupCode")):
             self.loss.append("What the sender records about race and ethnicity (or that it was not answered) is in the "
                              "original document only.")
+        self.born = patient.get("birthDate", "")      # as it came: further documents are compared with it
         if "birthDate" in patient and not _whole(patient["birthDate"]):
             self.loss.append(f"The patient's date of birth in the document can not be read: \"{patient.pop('birthDate')}\".")
         return patient
@@ -1002,8 +1003,9 @@ class _Request:
     # ------------------------------------------------------- the original note
     def other_document(self, tree, doc: XdmDocument) -> None:
         """A second C-CDA is attached, and must be about the same patient. Its sections are not read."""
-        _same_patient(_build_patient(tree.find(".//v3:recordTarget/v3:patientRole", NS)),
-                      self.entries[0]["resource"], "two of the documents")
+        other = _build_patient(tree.find(".//v3:recordTarget/v3:patientRole", NS))
+        self.loss += _same_patient(other, self.entries[0]["resource"] | {"birthDate": self.born}, "two of the documents")
+        self.born = max(self.born, other.get("birthDate", ""), key=len)
         self.loss.append(f"Only the first C-CDA is read. '{_text(tree.find('v3:title', NS)) or doc.id}' is attached as sent.")
 
     def attach(self, doc: XdmDocument, tree, *, main: bool) -> None:
