@@ -121,6 +121,8 @@ def everything(results: list[dict]) -> tuple[list[dict], dict[str, dict]]:
                 if e.get("resource"):
                     take(e["resource"], e.get("fullUrl", ""))
             return
+        if address.startswith("http") and is_medication_list(res):
+            res = _with_full_addresses(res, address)
         inside = {f"#{c.get('id')}": c for c in res.get("contained", [])}
         if inside:                              # "#1" is another resource in every resource: make the addresses one of a kind
             mark = f"#{len(book)}-"
@@ -255,6 +257,17 @@ def _points_to(entry: dict) -> str:
     return reference.split("/_history/")[0] if isinstance(reference, str) else ""
 
 
+def _with_full_addresses(res: dict, address: str) -> dict:
+    """The list at `address`, where "Medication/1" is the one on the list's own server."""
+    server = address.split("/_history/")[0].rsplit("/", 2)[0]
+
+    def full(entry: dict) -> dict:
+        if not re.fullmatch(r"[A-Z][A-Za-z]+/[A-Za-z0-9\-.]{1,64}", _points_to(entry)):
+            return entry
+        return entry | {"item": _item(entry) | {"reference": f"{server}/{_points_to(entry)}"}}
+    return res | {"entry": [full(e) for e in _entries(res)]}
+
+
 def _kind(entry: dict) -> str:
     """The kind of resource that an entry points to, or "" if it does not say so."""
     kind = _item(entry).get("type") or (address_of(_points_to(entry)).split("/")[0] if "/" in _points_to(entry) else "")
@@ -343,7 +356,7 @@ def with_listed(results: list[dict], read, server: str = "", check=None) -> list
     for listed in [r for r in found if is_medication_list(r) and _in_use(r)]:
         for entry in _entries(listed):
             reference = _points_to(entry)
-            if has_modifier(entry) or id(listed) in elsewhere and not reference.startswith("http"):
+            if has_modifier(entry):
                 continue
             medicine = get(reference)
             drug = medicine.get("medicationReference") if id(medicine) not in elsewhere else None
@@ -381,15 +394,16 @@ def said_by_lists(results: list[dict], book: dict[str, dict], server: str) -> di
             said[one]["mark"] = "REMOVED FROM ONE LIST, STILL ON ANOTHER"
         elif said[one].get("mark") != "UNCERTAIN, ASK THE DENTAL OFFICE":
             said[one].pop("mark", None)
-    known = [(r, said[id(r)]) for r in results if id(r) in said]
+    addresses = {id(r): f"{r['resourceType']}/{r['id']}" for r in results if r.get("id")}
+    addresses |= {id(r): a for a, r in book.items() if a.startswith("#") or _is_elsewhere(a, server)}
+    known = {addresses[one]: about for one, about in said.items() if one in addresses}
     for res in results:
-        for other, about in known:
-            if res is not other and res == other:           # the same medicine came twice
-                said.setdefault(id(res), about)
+        if addresses.get(id(res)) in known:                 # the same medicine came twice
+            said.setdefault(id(res), known[addresses[id(res)]])
         drug = res.get("medicationReference")
         there = _there(drug["reference"].split("/_history/")[0], book, server) if isinstance(drug, dict) and isinstance(drug.get("reference"), str) else None
         mark = said.get(id(there), {}).get("mark") if there else None
-        if mark:                                            # the list names the drug, and this is the order for it
+        if mark and not said.get(id(res), {}).get("listed"):                                            # the list names the drug, and this is the order for it
             said.setdefault(id(res), {}).setdefault("mark", mark)
     return said
 

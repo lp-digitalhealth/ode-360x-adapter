@@ -193,6 +193,29 @@ def test_the_mark_stands_at_the_right_one_of_two_with_the_same_number():
         assert "Medication: Apixaban" in text and "Medication: Warfarin" not in text and "REMOVED FROM THE LIST: Warfarin 5 mg" in text
 
 
+def test_an_order_that_is_still_on_the_list_is_not_removed():
+    order = OLD | {"status": "active"}
+    text = answer(a_list({"item": {"reference": "Medication/m"}, "deleted": True}, "MedicationRequest/o"), order, DRUG)[0]
+    assert text.count("Medication: Clopidogrel 75 mg") == 1
+
+
+def test_a_list_of_another_server_says_nothing_about_our_medicine():
+    other = WARFARIN | {"medicationCodeableConcept": concept("Apixaban")}
+    entry = {"item": {"reference": "MedicationStatement/w", "display": "Apixaban"}}
+    for there in ([], [other]):
+        text = answer(pharmacy(a_list(entry | {"deleted": True}), *there), WARFARIN)[0]
+        assert "Medication: Warfarin 5 mg" in text and "Medication: Apixaban" not in text and "REMOVED FROM THE LIST: Apixaban" in text
+    text = answer(pharmacy(a_list(entry)), WARFARIN)[0]
+    assert "Medication: Warfarin 5 mg" in text and "Medication: Apixaban" in text
+
+
+def test_a_newer_copy_of_a_removed_medicine_is_marked_too():
+    copy = WARFARIN | {"meta": {"versionId": "2"}}
+    assert "Medication: Warfarin" not in answer(a_list({"item": {"reference": "MedicationStatement/w"}, "deleted": True}), WARFARIN, copy)[0]
+    inside = {"resourceType": "Procedure", "status": "completed", "code": concept("Other"), "contained": [WARFARIN | {"medicationCodeableConcept": concept("Aspirin")}]}
+    assert "Medication: Aspirin" in answer(a_list({"item": {"reference": "MedicationStatement/w"}, "deleted": True}), WARFARIN, inside)[0]
+
+
 def test_nothing_on_the_list_goes_without_a_word():
     avoid = {"resourceType": "List", "id": "avoid", "status": "current", "code": concept("Medicines to avoid")}
     loss = answer(a_list("Device/d", "List/avoid"), {"resourceType": "Device", "id": "d"}, avoid)[1]
