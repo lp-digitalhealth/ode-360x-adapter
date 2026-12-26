@@ -20,10 +20,11 @@ import net.oralhealthalliance.ode.ports.PublishedManifest;
  * bridge_public_base_url, arex_client_id, arex_private_key (PKCS#8 PEM), arex_key_id,
  * arex_allow_insecure_targets, arex_manifest_ttl_days, request_timeout_seconds).
  * Built in: fhir {generic-r4, ohia-test-server}; content-fetcher {arex}; content-publisher {arex-server, none}.
- * Not built in Java yet: fhir onyx/medplum, codecs, transports.
+ * codec {json-envelope, xdm-zip}: both refuse every 360X message.
+ * Not built in Java yet: fhir onyx/medplum, transports.
  */
 public final class PluginRegistry {
-    public static final String FHIR = "fhir", FETCHER = "content-fetcher", PUBLISHER = "content-publisher";
+    public static final String FHIR = "fhir", FETCHER = "content-fetcher", PUBLISHER = "content-publisher", CODEC = "codec";
 
     private final Map<String, Map<String, Function<Map<String, String>, Object>>> reg = new TreeMap<>();
 
@@ -59,6 +60,7 @@ public final class PluginRegistry {
             c.get("ode_native_bearer_token"),
             OhiaTestServerBackend.Delivery.valueOf(c.getOrDefault("ode_delivery", "receive").toUpperCase()),
             c.getOrDefault("ode_use_case", "uc03"), bool(c, "dry_run"), timeout(c)));
+        for (String name : List.of("json-envelope", "xdm-zip")) r.register(CODEC, name, c -> new Refuse360xCodec());
         r.register(FETCHER, "arex", c -> {
             try {
                 String id = c.get("arex_client_id");

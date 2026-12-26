@@ -1,5 +1,9 @@
 # ODE Adapter — Java
 
+> **Do not use this for 360X.** It is not a working 360X bridge, and it refuses every 360X message. Use the Python
+> bridge in [`../python`](../python). This code converts nothing: what works
+> is the ARex part (sharing images) and the FHIR backends.
+
 Java implementation (ports, two FHIR backends and the ARex pieces; no mapping engine yet).
 Contract lives in `../spec/`. Build and test with Maven
 (`cd java && mvn -q test`; no output means success, drop `-q` for counts). Java 17 or later.

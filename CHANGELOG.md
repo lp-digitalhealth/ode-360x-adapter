@@ -1,5 +1,8 @@
 # Changelog
 
+## Unreleased — .NET and Java refuse 360X messages (#44)
+- **Changed, .NET and Java:** both refuse every 360X message with the reason, and their READMEs say so at the top.
+  The .NET host answers `501`. The Python bridge is the one to use.
 ## Unreleased — a cancellation that could not be finished (#32)
 - **Fixed, Python:** if the FHIR server fails after a cancellation is confirmed, the same answer can be given again.
   The bridge then closes the Task and the ServiceRequest, and sends no second 360X message.

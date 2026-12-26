@@ -24,7 +24,7 @@ Adapter NewAdapter()
 {
     BuiltinPlugins.RegisterAll();
     var fhir = Registry.CreateFhir("generic-r4", new FhirBackendOptions { DryRun = true });
-    return new Adapter(fhir, new JsonEnvelopeCodec(), new CaptureTransport());
+    return new Adapter(fhir, new JsonEnvelopeCodec(), new CaptureTransport()) { OnlyMadeUpMessages = true };
 }
 
 JsonObject Inbound55(string referralId = "REF-1001") => new()
@@ -219,6 +219,22 @@ Check("registry lists capture", Registry.Available("transport").Contains("captur
 {
     Environment.SetEnvironmentVariable("ODE_ADAPTER_FHIR_BACKEND", "onyx");
     var a = Adapter.FromConfig();
+    // As anyone would start it: every way in and out is refused, with the reason, and nothing is sent.
+    foreach (var (name, call) in new (string, Action)[]
+    {
+        ("a 360X message", () => a.HandleInbound(Inbound55())),
+        ("a real package (ZIP)", () => a.HandleInbound(new byte[] { 0x50, 0x4B, 3, 4 })),
+        ("a task event", () => a.HandleTaskEvent(Task("completed"))),
+        ("a new referral", () => a.HandleReferralInitiation("REF-9", new JsonObject())),
+        ("an appointment", () => a.HandleAppointmentEvent("REF-9")),
+    })
+    {
+        var said = "";
+        try { call(); } catch (Not360XException ex) { said = ex.Message; }
+        Check($"refuses {name}", said.Contains("does not read or write real 360X messages") && said.Contains("Python bridge"));
+    }
+    Check("refused: nothing sent", ((CaptureTransport)a.Outbound).Sent.Count == 0);
+    a.OnlyMadeUpMessages = true;
     Check("from_config selects onyx", a.Fhir.Name == "onyx");
     var r = a.HandleInbound(Inbound55());
     Check("onyx inbound creates referral", (string?)r["referral_id"] == "REF-1001");

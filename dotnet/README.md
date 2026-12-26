@@ -1,7 +1,11 @@
 # Ode.Adapter (.NET)
 
-A faithful C# port of the Python reference 360X⟷ODE adapter. Same ports-and-adapters
-design, same mapping behavior, dependency-free (`System.Text.Json` + `System.Xml.Linq`).
+> **Do not use this for 360X.** It is not a working 360X bridge, and it refuses every 360X message. Use the Python
+> bridge in [`../python`](../python). Tested in December 2026: this code
+> cannot open a 360X package, lost a problem without saying so, and showed a stopped drug as current. What works is
+> the ARex part (sharing images).
+
+An older C# port of the Python adapter, as it was before December 2026. Dependency-free (`System.Text.Json` + `System.Xml.Linq`).
 
 ## Layout
 ```
@@ -29,6 +33,9 @@ dotnet run --project samples/Ode.Adapter.Demo  # inbound PCC-55 + outbound PCC-5
 dotnet run --project tests/Ode.Adapter.Tests   # PASS/FAIL; exits non-zero on failure
 dotnet run --project src/Ode.Adapter.Host      # http://localhost:5000
 ```
+
+Every 360X endpoint of the host answers `501` with the reason. The demo and the tests use made-up messages, and say so in
+the code (`OnlyMadeUpMessages`).
 
 Host endpoints: `POST /360x/inbound`, `POST /ode/task-event`, `POST /ode/referral`
 (dental-initiated PCC-55), `POST /ode/appointment-event` (PCC-60/61), `GET /plugins`,
