@@ -15,7 +15,7 @@ container. *(Add the published IG URL here once available.)*
 | `spec/` | **the language-neutral contract** — ports, mappings, conformance, use cases (source of truth) |
 | `python/` | **the bridge** |
 | `java/` | out of scope since December 2026, kept as it was (`java/STATUS.md`) |
-| `dotnet/` | out of scope since December 2026, kept as it was; still sends the older messages (`dotnet/STATUS.md`) |
+| `dotnet/` | out of scope since December 2026, kept as it was; refuses every 360X message (`dotnet/STATUS.md`) |
 | `node/` | dual-persona browser demo UI that drives the bridge's HTTP API |
 | `docker/` | `docker compose up` — FHIR server + adapter + demo UI (Connectathon-in-a-box) |
 | `docs/` | FHIR server comparison and a HAPI/Firely run guide |

@@ -13,7 +13,7 @@ directions of travel and both roles — receiving a referral and *initiating* on
 and it ingests the peer's reply transactions back onto the COW `Task` state.
 
 > **Python only (owner decision, December 2026).** `dotnet/` and `java/` are out of scope: kept as they were and not
-> in step. .NET still builds the older messages, which are not correct 360X; Java builds none.
+> in step. Both refuse every 360X message.
 
 > **This is a software repository, not a FHIR IG.** It holds several *independent*
 > implementations of the same design — Python, .NET (C#), and Java scaffolds — each
