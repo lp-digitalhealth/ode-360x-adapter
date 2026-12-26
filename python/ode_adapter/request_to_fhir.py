@@ -1784,7 +1784,7 @@ def _social_security(field: str) -> bool:
 def _is_among(new: dict, known: list[dict]) -> bool:
     """The same phone, email, address or language, also if one of the two says less, such as no country."""
     def plain(x: dict) -> set[str]:
-        said = " ".join(_words_in(x)).casefold()
+        said = re.sub(r"\busa\b", "us", " ".join(_words_in(x)).casefold())        # HL7 v2 writes USA, a C-CDA US
         digits = re.sub(r"\D", "", said)
         return {digits[-10:]} if x.get("system") == "phone" and len(digits) >= 10 else set(re.findall(r"\w+", said))
     return any(plain(new) <= plain(x) or plain(x) <= plain(new) for x in known)
