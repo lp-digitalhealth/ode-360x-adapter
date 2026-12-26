@@ -258,7 +258,7 @@ class _Request:
                 if get(3, 5):
                     payer_id["type"] = {"coding": [{"system": TERMS + "v2-0203", "code": get(3, 5)}]}
             relation, said = get(17).strip().upper().replace('""', ""), (get(17, 2) or get(17)).strip().replace('""', "")
-            own = relation == "SEL" or said.casefold() == "self"
+            own = relation in ("SEL", "18") or said.casefold() == "self"
             if (relation or said) and not own and relation not in PATIENT_IS:
                 self.loss.append(f"Insurance {n}: the order gives the relationship as \"{said}\", without saying who is "
                                  "whose. Kept as the sender wrote it, without a code.")
@@ -271,23 +271,25 @@ class _Request:
     def _insured(self, row: list[str], own: bool, relation: str, said: str, n: int) -> dict | None:
         """The insured person (IN1-16, 18), if that is not the patient. HL7 v2 to FHIR: `subscriber(RelatedPerson)`."""
         name, when = _name_from_v2(row, 16), _part(row, 18, 1).replace('""', "")
-        born = to_iso(when[:8]) if re.match(r"\d{8}", when) else None
-        born = born if born and _real(born) else None
+        day = re.match(r"(\d{4})(?:(\d\d)(\d\d)?)?(?!\d|-)|(\d{4})(\d\d)(\d\d)\d", when)        # HL7 v2 allows a year only
+        born = "-".join(x for x in day.groups() if x) if day else None
+        born = born if born and _real((born + "-01-01")[:10]) else None
         patient = self.by_url[self.patient]
         same_name = not name or _is_named(patient, name)
-        same_day = not born or not patient.get("birthDate") or born == patient["birthDate"]
+        known = patient.get("birthDate")
+        same_day = bool(born and known and known.startswith(born))
         if own:
-            if not same_name or not same_day:
+            if not same_name or born and known and not same_day:
                 self.loss.append(f"Insurance {n} is the patient's own, and gives the insured person as "
                                  f"{' '.join(x for x in (name and name['text'], when) if x)}. Check this with the sender.")
             return None
         if when and not born:
             self.loss.append(f"Insurance {n}: the insured person's date of birth is not a date: \"{when}\".")
-        if name and same_name and born and same_day:
+        if name and same_name and same_day:
             self.loss.append(f"Insurance {n} names the patient as the insured person"
                              + (f", with the relationship \"{said}\"" if said else "") + ". Check this with the sender.")
             return None
-        left = [what for what, there in (("date of birth", born and not name), ("address", _part(row, 19, 1).replace('""', "")),
+        left = [what for what, there in (("date of birth", born and not (name and said)), ("address", _part(row, 19, 1).replace('""', "")),
                                          ("sex", _part(row, 43, 1).replace('""', ""))) if there]
         if left:
             self.loss.append(f"Insurance {n}: of the insured person, in the original order only: {', '.join(left)}.")
@@ -1357,7 +1359,8 @@ def _name_from_v2(row: list[str], field: int) -> dict | None:
 
 
 def _is_named(patient: dict, name: dict) -> bool:
-    fold = lambda n: (n.get("family", "").casefold(), (n.get("given") or [""])[0].casefold())
+    """The family name and the first given name: a second one is often left out, or in the same field."""
+    fold = lambda n: (n.get("family", "").casefold(), ((n.get("given") or [""])[0].split() or [""])[0].casefold())
     return any(fold(n) == fold(name) for n in patient.get("name", []))
 
 

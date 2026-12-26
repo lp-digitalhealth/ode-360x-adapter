@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import re
 import tempfile
@@ -19,6 +20,8 @@ from pathlib import Path
 from ... import config
 from ...registry import register
 from .generic_r4 import GenericR4Backend
+
+log = logging.getLogger("ode_adapter.file")
 
 
 @register("fhir", "file")
@@ -36,7 +39,7 @@ class FileBackend(GenericR4Backend):
         self.folder.mkdir(parents=True, exist_ok=True)
         holds = lambda resources: any(_number(r) == number for r in resources)
         files = self._files(name, "")
-        if (any(holds(found) and _practice(found) not in (whose, None) for _, found in files)       # another practice's
+        if (any(holds(found) and not _same_practice(found, whose) for _, found in files)            # another practice's
                 or request and any(f == f"{name}.json" and not holds(found) for f, found in files)):    # another number's
             name = f"{name}@{_safe(whose or 'other')}"          # "@": in no id's name
         path = self.folder / f"{name}.json"
@@ -102,16 +105,21 @@ def _authority(resource: dict | None) -> str | None:
                       if i.get("system") == config.SYS_REFERRAL_ID and i.get("assigner")), None))
 
 
-def _practice(resources: list[dict]) -> str | None:
-    """Whose file it is. Files of an earlier version say it in the request only, or not at all."""
-    return next((a for a in map(_authority, sorted(resources, key=lambda r: r.get("resourceType") != "ServiceRequest")) if a), None)
+def _same_practice(resources: list[dict], whose: str | None) -> bool:
+    """A file with a request can be replaced: its practice must be the same, also when it is not known. Another
+    file only gets a neighbor: one of an earlier version, which does not say whose it is, stays with the referral."""
+    request = next((r for r in resources if r.get("resourceType") == "ServiceRequest"), None)
+    if request:
+        return _authority(request) == whose
+    return next((a for a in map(_authority, resources) if a), whose) == whose
 
 
 def _resources(path: Path) -> list[dict]:
     try:
         return [e["resource"] for e in json.loads(path.read_text("utf-8"))["entry"]]
-    except (ValueError, KeyError, TypeError):
-        return []                           # not a file of ours
+    except (ValueError, KeyError, TypeError) as exc:
+        log.error("%s can not be read and is left out: %s", path.name, type(exc).__name__)
+        return []
 
 
 def _safe(text: str) -> str:

@@ -772,11 +772,11 @@ def test_child_is_said_both_ways(sent):
 def test_an_insured_person_without_a_relationship(sent):
     got = insured(sent, "")
     assert got["display"] == "Dana R Brooks" and got["person"] is None and "relationship" not in got["coverage"]
-    assert "Dana R Brooks" in got["loss"]
+    assert "Dana R Brooks" in got["loss"] and "original order only: date of birth." in got["loss"]
 
 
 @pytest.mark.parametrize("code, name, born", [("SEL^Self^HL70063", "", ""), ("sel^Self", "Brooks^Angela", "19680912"),
-                                              ("18^Self", "BROOKS^ANGELA", ""), (" SEL ", '""', '""')])
+                                              ("18", "BROOKS^ANGELA", ""), ("SEL", "Brooks^Angela Marie", "1968"), (" SEL ", '""', '""')])
 def test_the_patients_own_insurance(sent, code, name, born):
     got = insured(sent, code, name=name, born=born)
     assert got["person"]["resourceType"] == "Patient" and got["relationship"]["coding"][0]["code"] == "self"
@@ -784,7 +784,7 @@ def test_the_patients_own_insurance(sent, code, name, born):
 
 
 def test_a_patient_is_not_their_own_relative(sent):
-    got = insured(sent, "18", name="Brooks^Angela", born="19680912")
+    got = insured(sent, "OTH", name="Brooks^Angela", born="19680912")
     assert got["person"] is None and "names the patient as the insured person" in got["loss"]
 
 
@@ -807,10 +807,23 @@ def test_an_emptied_field_says_nothing(sent):
     assert "subscriber" not in got["coverage"] and "relationship" not in got["coverage"] and '""' not in got["loss"]
 
 
-@pytest.mark.parametrize("born", ["1948-11-03", "194811", "19481332"])
+@pytest.mark.parametrize("born", ["1948-11-03", "194813", "19481332", "194"])
 def test_a_date_of_birth_that_can_not_be_read(sent, born):
     got = insured(sent, "PAR^Parent^HL70063", born=born)
     assert "birthDate" not in got["person"] and f'not a date: "{born}"' in got["loss"]
+
+
+@pytest.mark.parametrize("born, want", [("1948", "1948"), ("194811", "1948-11"), ("19481103120000-0500", "1948-11-03")])
+def test_a_date_of_birth_can_be_short_or_long(sent, born, want):
+    assert insured(sent, "PAR^Parent^HL70063", born=born)["person"]["birthDate"] == want
+
+
+def test_a_parent_with_the_patients_name(sent):
+    """The patient has no date of birth here, so nothing shows that they are one person."""
+    order = change(sent, "|19680912|F|", "||F|")
+    order = change(order, 'birthTime value="19680912"', 'birthTime nullFlavor="UNK"', document=True) if order.get("documents") else order
+    got = insured(order, "MTH^Mother^HL70063", name="Brooks^Angela", born="19400101")
+    assert got["person"]["resourceType"] == "RelatedPerson" and got["person"]["birthDate"] == "1940-01-01"
 
 
 def test_a_relationship_in_words_only(sent):
