@@ -217,7 +217,8 @@ class Adapter:
         if ep:
             _same_patient_as_the_request(ep, v2)
         if ep and ep.cancellation:              # the same request again: one Task is enough
-            return {**out, "action": f"cancellation_already_{ep.cancellation}",
+            told = "requested" if ep.cancellation == "requested" else "confirmed"
+            return {**out, "action": f"cancellation_already_{told}",
                     "task_id": ep.task_id, "cancellation_task_id": ep.cancellation_task_id}
         orderer = v2.orderer
         task = cow.build_cancellation_task(
@@ -449,6 +450,13 @@ class Adapter:
         ep = self.store.get(referral_id)
         status = task.get("status", "")
         answers_cancellation = _task_code(task) == "abort"
+        if ep and ep.cancellation == "closing" and (status == "cancelled" if not answers_cancellation else
+                                                    state_machine.cancellation_task_event(status) == "cancel-confirmed"):
+            # The message went out the last time, and the FHIR server did not answer. Only that is done again.
+            self._close(ep)
+            return {"referral_id": referral_id, "action": "cancellation_closed", "event": "cancel-confirmed",
+                    "business_status": ep.business_status,
+                    "loss_notes": ["The other side was told earlier. No message was sent now; the FHIR was closed."]}
         if answers_cancellation:
             if not ep or ep.cancellation != "requested":
                 raise ValueError(f"no cancellation is waiting for an answer: {referral_id}")
@@ -458,7 +466,7 @@ class Adapter:
                 status, interim=interim, accepted=bool(ep and ep.accepted),
                 initiated_by=ep.initiated_by if ep else None,
                 cancel_requested=bool(ep and ep.cancellation == "requested"))
-            if ep and (ep.cancellation == "confirmed" or
+            if ep and (ep.cancellation in ("closing", "confirmed") or
                        (ep.initiated_by == "dental" and event != "cancel-request")):
                 # Already closed, or our own copy of an answer the other side sent.
                 event = None
@@ -508,21 +516,26 @@ class Adapter:
             self.store.save(ep)
             return self._outbound_result(ep, tx, event, packaged, loss_notes)
         if event == "cancel-confirmed":
-            ep.cancellation, status = "confirmed", "cancelled"
+            ep.cancellation, status = "closing", "cancelled"
         ep.status = status
         ep.business_status = state_machine.REPLIES[event].business_status
         ep.note(f"{tx} emitted ({event}); businessStatus={ep.business_status}")
         self.store.save(ep)             # the message is sent, whatever happens next
         if event == "cancel-confirmed":
-            # The bridge acts for the sender, who has no FHIR: it closes the sender's copy.
-            if answers_cancellation and ep.task_id:
-                self._fhir("update_task_status", ep.task_id, "cancelled",
-                                             reason="Cancelled at the sender's request",
-                                             business_status="cancelled")
-            if ep.service_request_id:
-                self._fhir("update_request_status", ep.service_request_id, "revoked",
-                                                reason="Cancelled at the sender's request")
+            self._close(ep, task=answers_cancellation)
         return self._outbound_result(ep, tx, event, packaged, loss_notes)
+
+    def _close(self, ep: Episode, *, task: bool = True) -> None:
+        """After a confirmed cancellation. The bridge acts for the sender, who has no FHIR: it closes the sender's
+        copy. Until both writes are done the episode stays `closing`, and the same answer can be given again."""
+        reason = "Cancelled at the sender's request"
+        if task and ep.task_id:             # otherwise the dental system closed the Task itself
+            self._fhir("update_task_status", ep.task_id, "cancelled", reason=reason, business_status="cancelled")
+        if ep.service_request_id:
+            self._fhir("update_request_status", ep.service_request_id, "revoked", reason=reason)
+        ep.cancellation = "confirmed"
+        ep.note("the referral is closed on the FHIR server")
+        self.store.save(ep)
 
     def _send(self, ep: Episode, tx: str, v2: str, documents: list[XdmDocument]) -> Any:
         """Send to the other side. The episode keeps the addresses as the referral had

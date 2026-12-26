@@ -15,7 +15,7 @@ container. *(Add the published IG URL here once available.)*
 | `spec/` | **the language-neutral contract** — ports, mappings, conformance, use cases (source of truth) |
 | `python/` | **the bridge** |
 | `java/` | out of scope since December 2026, kept as it was (`java/STATUS.md`) |
-| `dotnet/` | out of scope since December 2026, kept as it was; still sends the older messages (`dotnet/STATUS.md`) |
+| `dotnet/` | out of scope since December 2026, kept as it was; refuses every 360X message (`dotnet/STATUS.md`) |
 | `node/` | dual-persona browser demo UI that drives the bridge's HTTP API |
 | `docker/` | `docker compose up` — FHIR server + adapter + demo UI (Connectathon-in-a-box) |
 | `docs/` | FHIR server comparison and a HAPI/Firely run guide |
@@ -31,6 +31,7 @@ python python/samples/demo.py
 
 # Everything in containers (FHIR server + adapter + demo UI):
 export ODE_ADAPTER_INBOUND_TOKEN=$(openssl rand -hex 32)
+export ODE_ADAPTER_STORE_KEEP_DAYS=90   # days to keep the record of a closed referral: your choice
 docker compose -f docker/docker-compose.yml up --build
 ```
 
@@ -45,4 +46,4 @@ differs, `spec/` is right and the code is wrong. See `CONTRIBUTING.md`.
 
 ## License
 
-Apache-2.0 (confirm). See `LICENSE`.
+Apache License 2.0. See [`LICENSE`](LICENSE).

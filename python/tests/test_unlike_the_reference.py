@@ -533,13 +533,14 @@ def test_nested_sections_are_read():
     assert one(b, "Condition")["code"]["text"] == "Asthma"
 
 
-@pytest.mark.parametrize("line, kept, priority", [
-    ("Priority: urgent", False, "urgent"), ("Priority: urgent - uncontrolled bleeding since Monday", True, None),
-    ("Priority: High, within 48 hours", True, None)])
-def test_a_priority_line_keeps_what_else_it_says(line, kept, priority):
-    b, _ = note("42349-1", f"<paragraph>Please see.</paragraph><paragraph>{line}</paragraph>")
+@pytest.mark.parametrize("line, said", [
+    ("Priority: urgent", "urgent"), ("Priority: urgent - uncontrolled bleeding since Monday", "urgent - uncontrolled bleeding since Monday"),
+    ("Priority: High, within 48 hours", "High, within 48 hours")])
+def test_a_priority_line_is_kept_as_text_and_is_no_priority(line, said):
+    b, loss = note("42349-1", f"<paragraph>Please see.</paragraph><paragraph>{line}</paragraph>")
     sr = one(b, "ServiceRequest")
-    assert (line in sr["reasonCode"][0]["text"], sr.get("priority")) == (kept, priority)
+    assert line in sr["reasonCode"][0]["text"] and "priority" not in sr and "priority" not in one(b, "Task")
+    assert f'how soon in words: "{said}"' in " ".join(loss)
 
 
 # ---------------------------------------------------------------- who, and for whom
@@ -570,7 +571,7 @@ def test_a_second_document_about_somebody_else_is_refused(sent):
     with pytest.raises(ValueError, match="different patients"):
         adapter().handle_inbound(sent | {"documents": sent["documents"] + [other]})
     same = sent["documents"][0] | {"id": "2"}
-    assert "Only the first C-CDA is read" in " ".join(adapter().handle_inbound(sent | {"documents": sent["documents"] + [same]})["loss_notes"])
+    assert "The package has 2 notes. All are read." in " ".join(adapter().handle_inbound(sent | {"documents": sent["documents"] + [same]})["loss_notes"])
 
 
 def test_another_name_needs_the_same_patient_number(sent):
@@ -876,8 +877,8 @@ def test_only_a_missing_date_is_reported(sent):
     sr, _, loss = order_only(sent, (SEEN_BY + "\r", ""))
     assert "no special urgency" in loss and "occurrencePeriod" not in sr and "priority" not in sr
     result = adapter().handle_inbound(change(sent, SEEN_BY + "\r", ""))           # with the coded note
-    urgent = one(result["bundle"], "ServiceRequest").get("priority") == "urgent"
-    assert ("no special urgency" in " ".join(result["loss_notes"])) is not urgent
+    said = " ".join(result["loss_notes"])
+    assert ("no special urgency" in said) is not ("how soon in words" in said)
 
 
 @pytest.mark.parametrize("timing, said", [
@@ -899,12 +900,11 @@ def test_the_rest_of_the_timing_is_not_lost(sent, timing, date, said):
     assert sr["occurrencePeriod"] == {"end": date} and said in loss
 
 
-@pytest.mark.parametrize("code, name, said", [("EL", "elective", '"elective"'), ("CR", "", '"CR"'), ("ur", "", None)])
-def test_a_priority_in_the_note_that_fhir_does_not_have(code, name, said):
-    from ode_adapter.request_to_fhir import CDA_PRIORITY
+@pytest.mark.parametrize("code, name, said", [("EL", "elective", "elective"), ("CR", "", "CR"), ("ur", "", "urgent"), ("UR", "Urgent", "Urgent")])
+def test_a_priority_code_in_the_note_is_said_and_is_no_priority(code, name, said):
     b, loss = note("42349-1", "<paragraph>Please examine.</paragraph>",
                    f'<entry><act classCode="PCPR" moodCode="INT"><priorityCode code="{code}" codeSystem="2.16.840.1.113883.5.7" displayName="{name}"/></act></entry>')
-    assert (said in " ".join(loss)) if said else (one(b, "ServiceRequest")["priority"] == "urgent")
+    assert f'how soon in words: "{said}"' in " ".join(loss) and "priority" not in one(b, "ServiceRequest")
 
 
 @pytest.mark.parametrize("value, zone, want, said", [
@@ -1076,3 +1076,211 @@ def test_notes_whose_dates_of_birth_fit_are_accepted(sent):
 def test_another_name_in_a_further_note_is_reported(sent):
     loss = " ".join(adapter().handle_inbound(package(sent, "19680912", "19680912", name="Miller"))["loss_notes"])
     assert "two of the documents have the same patient number, and a different family name" in loss
+
+
+# ------------------------------------------------------------ more than one note in a package
+def section(code: str, title: str, text: str, entries: str = "") -> str:
+    return (f'<component><section><code code="{code}" codeSystem="2.16.840.1.113883.6.1"/><title>{title}</title>'
+            f"<text>{text}</text>{entries}</section></component>")
+
+
+def taken(name: str, code: str, status: str = "active") -> str:
+    return section("10160-0", "Medications", f'<list><item ID="m1">{name}</item></list>',
+                   f'<entry><substanceAdministration><text><reference value="#m1"/></text><statusCode code="{status}"/><consumable>'
+                   f'<manufacturedProduct><manufacturedMaterial><code code="{code}" codeSystem="2.16.840.1.113883.6.88"/>'
+                   "</manufacturedMaterial></manufacturedProduct></consumable></substanceAdministration></entry>")
+
+
+def reacts_to(text: str) -> str:
+    return section("48765-2", "Allergies", f"<list><item>{text}</item></list>")
+
+
+def paper(title: str, day: str, family: str, *sections: str) -> dict:
+    return {"id": f"{title}.xml", "mime_type": "text/xml", "content": (
+        f'<ClinicalDocument xmlns="urn:hl7-org:v3" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><title>{title}</title>'
+        f'<effectiveTime value="{day}"/><recordTarget><patientRole><patient><name><given>Angela</given><family>Brooks</family></name>'
+        f'<birthTime value="19680912"/></patient></patientRole></recordTarget><author><time value="{day}"/><assignedAuthor>'
+        f'<assignedPerson><name><given>A</given><family>{family}</family></name></assignedPerson></assignedAuthor></author>'
+        f"<component><structuredBody>{''.join(sections)}</structuredBody></component></ClinicalDocument>")}
+
+
+def read(sent, *documents: dict) -> tuple[dict, str]:
+    result = adapter().handle_inbound(sent | {"documents": list(documents)})
+    return result["bundle"], " ".join(result["loss_notes"])
+
+
+def told(resource: dict) -> str:
+    return " ".join(n["text"] for n in resource.get("note", []))
+
+
+def test_every_note_in_a_package_is_read_and_each_fact_says_its_note(sent):
+    b, loss = read(sent, paper("Referral note", "20270202", "Voss", section("42349-1", "Reason", "Oral evaluation"), taken("Warfarin", "11289")),
+                   paper("Cardiology note", "20260110", "Heart", section("42349-1", "Reason", "Chest pain"), taken("Clopidogrel", "32968"),
+                         section("11450-4", "Problems", "<list><item>Angina</item></list>"), section("8716-3", "Vital signs", "BP 150/90")))
+    drugs = {m["medicationCodeableConcept"]["text"]: m for m in every(b, "MedicationRequest")}
+    assert '"Referral note" of 2027-02-02 (note 1 of 2)' in told(drugs["Warfarin"])
+    assert '"Cardiology note" of 2026-01-10 (note 2 of 2)' in told(drugs["Clopidogrel"]) and "Cardiology" in told(one(b, "Condition"))
+    lists = every(b, "List")                    # each note keeps its own list, with its own date
+    assert [(len(x["entry"]), x["date"][:10], x["note"][0]["text"].split('"')[1]) for x in lists] == [
+        (1, "2027-02-02", "Referral note"), (1, "2026-01-10", "Cardiology note")]
+    sr = one(b, "ServiceRequest")
+    assert [r["text"] for r in sr["reasonCode"]] == ["Oral evaluation"]
+    notes = [n["text"] for n in sr["note"]]
+    assert any("Cardiology" in n and "Chest pain" in n for n in notes) and any("Cardiology" in n and "BP 150/90" in n for n in notes)
+    assert "The package has 2 notes" in loss and "Only the first" not in loss
+
+
+def test_who_wrote_each_note_is_told_apart(sent):
+    b, _ = read(sent, paper("Referral note", "202702021100-0500", "Voss", taken("Warfarin", "11289")), paper("Cardiology note", "202601101100-0500", "Heart", taken("Clopidogrel", "32968")))
+    urls = {e["fullUrl"]: e["resource"] for e in b["entry"]}
+    wrote = lambda url: urls[urls[url].get("practitioner", {}).get("reference", url)]["name"][0]["family"]
+    first, second = every(b, "DocumentReference")
+    assert (wrote(first["author"][0]["reference"]), wrote(second["author"][0]["reference"])) == ("Voss", "Heart")
+    assert (first["date"][:10], second["date"][:10]) == ("2027-02-02", "2026-01-10")
+    drug = next(u for u, r in urls.items() if r["resourceType"] == "MedicationRequest" and "Clopidogrel" in str(r["medicationCodeableConcept"]))
+    said = [p for p in every(b, "Provenance") if {"reference": drug} in p["target"]]
+    assert len(said) == 1 and "Heart" in [wrote(a["who"]["reference"]) for a in said[0]["agent"]
+                                          if a["type"]["coding"][0]["code"] == "author" and urls[a["who"]["reference"]]["resourceType"] != "Organization"]
+
+
+def test_two_notes_that_disagree_about_one_drug(sent):
+    b, loss = read(sent, paper("New", "20270202", "Voss", taken("Warfarin", "11289")), paper("Old", "20260110", "Heart", taken("Warfarin", "11289", "aborted")))
+    assert len(every(b, "MedicationRequest")) == 2 and "Warfarin stands in more than one note, and the notes do not say exactly the same" in loss
+
+
+def test_the_same_fact_in_two_notes_is_carried_once(sent):
+    same = taken("Warfarin", "11289"), section("11450-4", "Problems", "<list><item>Angina</item></list>"), reacts_to("Latex")
+    b, loss = read(sent, paper("New", "20270202", "Voss", *same), paper("Old", "20260110", "Heart", *same))
+    for kind in ("MedicationRequest", "Condition", "AllergyIntolerance"):
+        assert '"New"' in told(one(b, kind)) and 'The same in "Old"' in told(one(b, kind))
+    first, second = every(b, "List")
+    assert first["entry"] == second["entry"] and "stands in more than one note" not in loss
+    urls = {e["fullUrl"] for e in b["entry"]}
+    assert all(r in urls for r in re.findall(r'"reference": "(urn:uuid:[^"]+)"', json.dumps(b)))
+
+
+def test_what_an_older_note_lists_is_not_shown_as_todays(sent):
+    ended = taken("Warfarin", "11289").replace("<consumable>", '<effectiveTime xsi:type="IVL_TS"><low value="20200101"/><high value="20200630"/></effectiveTime><consumable>')
+    b, loss = read(sent, paper("New", "20270202", "Voss", section("11450-4", "Problems", "<list><item>Gout</item></list>")),
+                   paper("Old", "20200115", "Heart", ended, section("11450-4", "Problems", "<list><item>Angina</item></list>")))
+    assert one(b, "MedicationRequest")["status"] != "active" and not every(b, "List")
+    assert '"Old" of 2020-01-15 (note 2 of 2) is older than the newest note, which is of 2027-02-02. Only this note gives as current: Angina.' in loss
+    urls = {e["fullUrl"]: e["resource"] for e in b["entry"]}
+    assert [urls[x["reference"]]["code"]["text"] for x in one(b, "ServiceRequest")["reasonReference"]] == ["Gout"]
+
+
+def test_two_doses_of_one_drug_are_not_called_the_same(sent):
+    dose = lambda x: section("10160-0", "Medications", f"<list><item>Insulin glargine {x} units at night</item></list>")
+    _, loss = read(sent, paper("New", "20270202", "Voss", taken("Warfarin", "11289"), dose(10)), paper("Old", "20260110", "Heart", taken("Warfarin", "11289", "aborted"), dose(40)))
+    assert "same details" not in loss and "different comments" not in loss and "do not say exactly the same" in loss
+
+
+def test_each_author_acts_for_their_own_practice(sent):
+    where = lambda doc, name: doc | {"content": doc["content"].replace("</assignedPerson>", f"</assignedPerson><representedOrganization><name>{name}</name></representedOrganization>", 1)}
+    for second in ("Heart", "Voss"):            # another person, and the same name in another practice
+        b, _ = read(sent, where(paper("New", "20270202", "Voss", taken("Warfarin", "11289")), "Kidney Center"),
+                    where(paper("Old", "20260110", second, taken("Clopidogrel", "32968")), "City Hospital"))
+        urls = {e["fullUrl"]: e["resource"] for e in b["entry"]}
+        said = [urls[a.get("onBehalfOf", a["who"])["reference"]]["name"] for p in every(b, "Provenance") for a in p["agent"]
+                if a["type"]["coding"][0]["code"] == "author"]      # without an NPI, the practice itself is the author
+        assert said == ["Kidney Center", "City Hospital"], second
+
+
+def test_another_address_phone_or_language_in_a_further_note_is_told(sent):
+    new, old = paper("New", "20270202", "Voss"), paper("Old", "20260110", "Heart")
+    old["content"] = old["content"].replace("<patient>", '<addr><streetAddressLine>9 Elm St</streetAddressLine></addr><telecom value="tel:+1-617-555-0199"/><patient>', 1)
+    _, loss = read(sent, new, old)
+    assert "another address" in loss and "9 Elm St" in loss and "another phone or email" in loss and "555-0199" in loss
+
+
+def test_the_note_that_calls_itself_a_referral_note_is_the_referral_note(sent):
+    summary, referral = paper("Summary", "20250101", "Heart", section("42349-1", "Reason", "Chest pain")), paper("Referral", "20270202", "Voss")
+    referral["content"] = re.sub(r"<title>", '<code code="57133-1" codeSystem="2.16.840.1.113883.6.1"/><title>', re.sub(r"<code code=\"[^>]*/>(?=\s*<title>Referral)", "", referral["content"]), count=1)
+    b, _ = read(sent, summary, referral)
+    assert "Chest pain" not in str(one(b, "ServiceRequest").get("reasonCode")) and "Chest pain" in str(one(b, "ServiceRequest")["note"])
+    assert "note 1 of 2" in str([d for d in every(b, "DocumentReference")]) or 'From "Summary"' in str(one(b, "ServiceRequest")["note"])
+
+
+def test_of_two_referral_notes_the_newest_counts(sent):
+    a_note = lambda title, day, why: (lambda d: d | {"content": d["content"].replace("<title>", '<code code="57133-1" codeSystem="2.16.840.1.113883.6.1"/><title>', 1)})(
+        paper(title, day, "Voss", section("42349-1", "Reason", why)))
+    old, new = a_note("Old", "20200115", "Wisdom tooth"), a_note("New", "20270202", "Oral evaluation")
+    for order in ((old, new), (new, old)):
+        b, _ = read(sent, *order)
+        assert [r["text"] for r in one(b, "ServiceRequest")["reasonCode"]] == ["Oral evaluation"]
+
+
+def test_no_allergy_in_one_note_and_one_in_the_other(sent):
+    _, loss = read(sent, paper("New", "20270202", "Voss", reacts_to("No known allergies")), paper("Old", "20260110", "Heart", reacts_to("Penicillin")))
+    assert "do not agree about allergies" in loss and "No known allergies" in loss and "Penicillin" in loss
+    _, loss = read(sent, paper("New", "20270202", "Voss", reacts_to("Latex")), paper("Old", "20260110", "Heart", reacts_to("No allergy to eggs")))
+    assert "do not agree about allergies" not in loss
+
+
+def test_the_note_with_sections_is_the_referral_note(sent):
+    scan = {"id": "scan.xml", "mime_type": "text/xml", "content": paper("Scan", "20270101", "Heart")["content"].replace(
+        "<structuredBody></structuredBody>", '<nonXMLBody><text mediaType="application/pdf" representation="B64">JVBERi0xLjQ=</text></nonXMLBody>')}
+    b, loss = read(sent, scan, paper("Referral note", "20270202", "Voss", section("42349-1", "Reason", "Oral evaluation")))
+    assert one(b, "ServiceRequest")["reasonCode"][0]["text"] == "Oral evaluation" and "PDF is attached as sent" in loss
+    assert len(every(b, "DocumentReference")) == 2
+
+
+def test_a_letter_and_a_form_beside_the_note_stay_attached(sent):
+    letter = {"id": "letter.txt", "mime_type": "text/plain", "content": "She is anxious about needles."}
+    form = {"id": "form.png", "mime_type": "image/png", "encoding": "base64", "content": "iVBORw0KGgo="}
+    b, loss = read(sent, paper("Referral note", "20270202", "Voss", taken("Warfarin", "11289")), letter, form)
+    assert len(every(b, "DocumentReference")) == 3 and "anxious about needles" in str(one(b, "ServiceRequest")["note"])
+    assert "The image is attached as sent. The bridge did not read it." in loss and "notes. All are read" not in loss
+    assert "note 1 of" not in str(b)
+
+
+def test_one_note_reads_as_before(sent):
+    b, loss = read(sent, *sent["documents"])
+    assert "(note 1 of" not in str(b) + loss and len(every(b, "Provenance")) == 1
+
+
+# ---------------------------------------------------------- race, ethnicity and birth sex, when sent
+CDC = "2.16.840.1.113883.6.238"
+
+
+def about_her(sent, people: str = "", social: str = "", order: str = "") -> tuple[dict, str]:
+    doc = paper("Referral note", "20270202", "Voss", section("29762-2", "Social history", "Text", social))
+    doc["content"] = doc["content"].replace("</patient>", people + "</patient>").replace("<ClinicalDocument ", '<ClinicalDocument xmlns:sdtc="urn:hl7-org:sdtc" ')
+    env = sent
+    if order:
+        pid = next(x for x in sent["hl7v2"].split("\r") if x.startswith("PID"))
+        fields = (pid.split("|") + [""] * 30)[:31]
+        fields[10], fields[22] = order.split("|")
+        env = change(sent, pid, "|".join(fields).rstrip("|"))
+    b, loss = read(env, doc)
+    return {x["url"].rsplit("us-core-")[-1]: x for x in one(b, "Patient").get("extension", [])}, loss
+
+
+def picked(extension: dict) -> list[tuple]:
+    return [(x["url"], x["valueCoding"]["code"]) if "valueCoding" in x else ("text", x["valueString"]) for x in extension["extension"]]
+
+
+def test_race_ethnicity_and_birth_sex_are_carried(sent):
+    got, _ = about_her(sent, f'<raceCode code="2106-3" displayName="White" codeSystem="{CDC}"/><sdtc:raceCode code="2108-9" displayName="European" codeSystem="{CDC}"/>'
+                       f'<ethnicGroupCode code="2186-5" displayName="Not Hispanic or Latino" codeSystem="{CDC}"/>',
+                       f'<entry><observation><code code="76689-9" codeSystem="2.16.840.1.113883.6.1"/><value xsi:type="CD" code="F" codeSystem="2.16.840.1.113883.5.1"/></observation></entry>')
+    assert picked(got["race"]) == [("ombCategory", "2106-3"), ("detailed", "2108-9"), ("text", "White, European")]
+    assert picked(got["ethnicity"]) == [("ombCategory", "2186-5"), ("text", "Not Hispanic or Latino")] and got["birthsex"]["valueCode"] == "F"
+
+
+@pytest.mark.parametrize("race, want", [
+    ('nullFlavor="NI"', None), ('nullFlavor="ASKU"', [("ombCategory", "ASKU"), ("text", "Asked but unknown")]),
+    ('code="W" codeSystem="2.999.5" displayName="White"', [("text", "White")]),
+    (f'code="2131-1" codeSystem="{CDC}" displayName="Other Race"', [("text", "Other Race")])])
+def test_a_race_that_is_not_known_or_not_in_the_list(sent, race, want):
+    got, loss = about_her(sent, f"<raceCode {race}/>")
+    assert (picked(got["race"]) if "race" in got else None) == want and "race" not in loss
+
+
+def test_race_from_the_order(sent):
+    got, _ = about_her(sent, order="2028-9^Asian^CDCREC~2054-5^Black^HL70005|2135-2^Hispanic^HL70189")
+    assert picked(got["race"]) == [("ombCategory", "2028-9"), ("ombCategory", "2054-5"), ("text", "Asian, Black")] and "ethnicity" in got
+    got, _ = about_her(sent, order="2028-9^Asian^L|")
+    assert picked(got["race"]) == [("text", "Asian")]                     # the sender's own list: words only
+    got, loss = about_her(sent, f'<raceCode code="2106-3" displayName="White" codeSystem="{CDC}"/>', order="2028-9^Asian^CDCREC|")
+    assert picked(got["race"])[0] == ("ombCategory", "2106-3") and "The order says something else about the patient's race" in loss

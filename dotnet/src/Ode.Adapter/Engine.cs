@@ -4,11 +4,28 @@ using Ode.Adapter.Ports;
 
 namespace Ode.Adapter;
 
+/// <summary>This code is not a working 360X bridge: see dotnet/README.md.</summary>
+public sealed class Not360XException : NotSupportedException
+{
+    public Not360XException() : base(
+        "The .NET code does not read or write real 360X messages: it loses facts and can show a resolved problem as current. "
+        + "Use the Python bridge (python/). Nothing was read, sent or written.") { }
+}
+
 /// <summary>Engine — orchestrates the three layers via the ports. Mirrors engine.Adapter.
 /// Handler methods return a Dictionary&lt;string, object?&gt; with the same keys as the
 /// Python reference, so behavior and tests line up across languages.</summary>
 public sealed class Adapter
 {
+    /// <summary>Only for this code's own demonstration and tests, with their made-up messages. Never set it for a
+    /// real message. Without it every 360X message is refused.</summary>
+    public bool OnlyMadeUpMessages { get; set; }
+
+    private void RefuseUnlessDemo()
+    {
+        if (!OnlyMadeUpMessages) throw new Not360XException();
+    }
+
     public IFhirBackend Fhir { get; }
     public IIheCodec Codec { get; }
     public IIheOutboundTransport Outbound { get; }
@@ -44,6 +61,7 @@ public sealed class Adapter
     // ----------------------------- INBOUND ------------------------------- //
     public Dictionary<string, object?> HandleInbound(object raw)
     {
+        RefuseUnlessDemo();
         var env = Codec.Unpack(raw);
         var v2 = env.Hl7v2.Length > 0 ? Hl7v2.Parse(env.Hl7v2) : null;
         var referralId = !string.IsNullOrEmpty(v2?.ReferralId) ? v2!.ReferralId! : env.SubmissionSetId;
@@ -239,6 +257,7 @@ public sealed class Adapter
     public Dictionary<string, object?> HandleReferralInitiation(string referralId, JsonObject rich,
         string? sender = null, string? recipient = null)
     {
+        RefuseUnlessDemo();
         rich = JsonX.Clone(rich);
         rich["referral_id"] = referralId;
         var bundle = ReferralFhir.BuildReferralBundle(rich);
@@ -293,6 +312,7 @@ public sealed class Adapter
     public Dictionary<string, object?> HandleTaskEvent(JsonObject task,
         IList<JsonObject>? resultResources = null, JsonObject? patient = null, bool interim = false)
     {
+        RefuseUnlessDemo();
         var referralId = ReferralIdFromTask(task);
         var ep = Store.Get(referralId);
         var status = JsonX.Str(task["status"]) ?? "";
@@ -341,6 +361,7 @@ public sealed class Adapter
         string? appointmentStart = null, string? appointmentEnd = null, string? location = null,
         string? provider = null, string? apptType = null, string? reason = null, string? reschedule = null)
     {
+        RefuseUnlessDemo();
         var ep = Store.Get(referralId);
         var decision = StateMachine.AppointmentEvent(noShow);
         string v2 = noShow

@@ -63,6 +63,7 @@ class Episode:
     # The receiver has accepted. A decline is part of PCC-55 before this, PCC-56 after.
     accepted: bool = False
     # A cancellation is a request until the receiver confirms: None | requested | confirmed.
+    # `closing`: the other side was told, and the FHIR server has not yet been changed.
     cancellation: str | None = None
     cancellation_task_id: str | None = None
     # The appointment last notified: {"id", "authority", "start", "end", "provider"}.
@@ -92,7 +93,8 @@ class CorrelationStore:
     def save(self, ep: Episode) -> Episode:
         """A record without a request (an answer to a referral that the bridge does not know) can
         not be used to write a message, so its time runs from the start."""
-        if ep.status in CLOSED or not ep.context:
+        # While `closing`, the FHIR server still has to be told: the record is needed for that.
+        if (ep.status in CLOSED and ep.cancellation != "closing") or not ep.context:
             ep.closed = ep.closed or _now()
         try:
             self._put(ep)

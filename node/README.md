@@ -45,6 +45,7 @@ Python bridge HTTP API         <- the real implementation
 
 ```bash
 export ODE_ADAPTER_INBOUND_TOKEN=$(openssl rand -hex 32)
+export ODE_ADAPTER_STORE_KEEP_DAYS=90   # days to keep the record of a closed referral: your choice
 docker compose -f docker/docker-compose.yml up --build
 # UI:   http://localhost:4000     bridge: :8000     HAPI FHIR: :8080/fhir
 ```
