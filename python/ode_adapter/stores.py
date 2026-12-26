@@ -66,6 +66,8 @@ class Episode:
     # `closing`: the other side was told, and the FHIR server has not yet been changed.
     cancellation: str | None = None
     cancellation_task_id: str | None = None
+    # What a person was told to check, as fingerprints: the same is not written twice.
+    checks: list[str] = field(default_factory=list)
     # The appointment last notified: {"id", "authority", "start", "end", "provider"}.
     appointment: dict | None = None
 
@@ -109,14 +111,19 @@ class CorrelationStore:
         enough: two practices using the same number is an error, not a guess."""
         if not referral_id:
             return None
-        self.delete_old()
-        found = self._find(referral_id)
         if authority:
-            return next((e for e in found if e.authority == authority), None)
-        found = [e for e in found if e.context] or found     # a request counts before a stray answer
+            self.delete_old()
+            return next((e for e in self._find(referral_id) if e.authority == authority), None)
+        found = self.with_number(referral_id)
         if len(found) > 1:
             raise ValueError(f"referral id {referral_id} was used by more than one practice")
         return found[0] if found else None
+
+    def with_number(self, referral_id: str) -> list[Episode]:
+        """The records of every practice that uses this number. A request counts before a stray answer."""
+        self.delete_old()
+        found = self._find(referral_id) if referral_id else []
+        return [e for e in found if e.context] or found
 
     def all(self) -> list[dict]:
         self.delete_old()

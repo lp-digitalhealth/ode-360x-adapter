@@ -19,6 +19,7 @@ import base64
 import hashlib
 import json
 import re
+import unicodedata
 from datetime import date
 
 from . import config, cow
@@ -86,8 +87,9 @@ NOT_CODED = "Text as the sender wrote it. The sender gave no code, and the bridg
 
 def transform_request(documents: list[XdmDocument], *, referral_id: str,
                       v2: V2Message | None = None, media_handler=None,
-                      loss_notes: list[str] | None = None) -> dict:
+                      loss_notes: list[str] | None = None, told: list[str] = ()) -> dict:
     """The Bundle. What could not be carried is appended to `loss_notes`, and written on the Task.
+    `told`: what the caller already has to say there.
 
     `media_handler(media, ctx)` delivers images embedded in the document (default: inline)."""
     if not documents:
@@ -100,6 +102,7 @@ def transform_request(documents: list[XdmDocument], *, referral_id: str,
     main = max(named, key=lambda i: _date(trees[i].find("v3:effectiveTime", NS)) or "", default=(with_sections or notes or [0])[0])
     request = _Request(referral_id, v2, trees[main], documents[main],
                        [(trees[i], documents[i]) for i in notes if i != main])
+    request.loss[:0] = told
     for i, doc in enumerate(documents):
         request.attach(doc, trees[i], main=i == main)
     bundle = request.bundle(media_handler or InboundAttachmentHandler(config.settings))
@@ -277,7 +280,8 @@ class _Request:
             order = _patient_from_pid(self.v2)
             self._language(order, patient)
             self._day("The patient's date of birth in the order", self.v2.get("PID", 7, 1), partial=True, birth=True)
-            self.loss += _same_patient(patient, order, "the order and the document")
+            if self.root is not None:               # a letter names nobody that the bridge can read
+                self.loss += check_patient(patient, order, "the order and the document")
             if len(order.get("birthDate", "")) > len(patient.get("birthDate", "")) > 0:
                 patient["birthDate"] = order["birthDate"]       # the same date, more exact
             known = {i["system"] for i in patient.get("identifier", [])}
@@ -1115,7 +1119,7 @@ class _Request:
         self.further = True
         for n, (tree, doc) in enumerate(others, 2):
             other = _build_patient(tree.find(".//v3:recordTarget/v3:patientRole", NS))
-            self.loss += _same_patient(other, self.entries[0]["resource"] | {"birthDate": self.born}, "two of the documents")
+            self.loss += check_patient(other, self.entries[0]["resource"] | {"birthDate": self.born}, "two of the documents")
             self.born = max(self.born, other.get("birthDate", ""), key=len)
             title = _title(tree, doc, n, total)
             days[title] = _date(tree.find("v3:effectiveTime", NS))
@@ -1275,11 +1279,15 @@ class _Request:
         if odd:
             self.loss.append(f"Not standard 360X: {odd}. Nothing in it is structured or coded.")
         for kind, data in contents:
+            wrapped = tree is not None and data is doc.data
+            if not wrapped:
+                self.loss.append(whose_file("letter" if kind.startswith("text/plain") else "PDF" if kind == "application/pdf"
+                                            else "image" if kind.startswith("image/") else "file"))
             if kind.startswith("text/plain"):
                 self._note(title or "Letter", _decode(data).strip())
             elif kind == "application/pdf":
                 self.loss.append("The PDF is attached as sent. The bridge did not read its text.")
-            elif not (tree is not None and data is doc.data):
+            elif not wrapped:
                 what = "image" if kind.startswith("image/") else f"file ({kind})"
                 self.loss.append(f"The {what} is attached as sent. The bridge did not read it.")
         if not code and main:
@@ -1901,6 +1909,41 @@ def patient_of(pid: str) -> dict:
     return _patient_from_pid(V2Message("", "", {"PID": [pid.split("|")]}))
 
 
+def patient_to_compare(v2: V2Message | str) -> dict:
+    """The patient of a message, or of a PID segment on record, only to compare: with every number that says
+    who gave it, also by a name, and a social security number if it is whole. Never written."""
+    if isinstance(v2, str):
+        v2 = V2Message("", "", {"PID": [v2.split("|")]})
+    ids = []
+    for cx in v2.get("PID", 3).split("~"):
+        value, authority = (_part([cx], 0, n) for n in (1, 4))
+        oid = (authority.split("&") + ["", ""])[1]
+        if oid == SSN_OID or _part([cx], 0, 5).strip().upper() == "SS":
+            value = re.sub(r"\D", "", value)        # with or without dashes
+            # Hidden in part ("***-**-6789"), or one that nobody has: a filler, which many patients share.
+            if len(value) != 9 or len(set(value)) == 1 or value.startswith(("000", "666", "9")) or value == "123456789":
+                continue
+        if value and authority:
+            ids.append({"system": oid_system(oid) if oid else authority, "value": value})
+    return _patient_from_pid(v2) | {"identifier": ids}
+
+
+def check_patient(theirs: dict, other: dict, what: str, *, later: bool = False) -> list[str]:
+    """`_same_patient`. If there is too little to go by, a person is told. `later`: both already have the
+    same referral number, so a new family name is told, and not refused, if all else that is there agrees."""
+    told = _same_patient(theirs, other, what, later=later)
+    family = lambda p: (p.get("name") or [{}])[0].get("family")
+    missing = [word for word, has in (("name", family), ("date of birth", lambda p: p.get("birthDate"))) if not (has(theirs) and has(other))]
+    if missing and not same_number(theirs, other):
+        told.append(f"Check the patient: {what} have no patient number in common, and the {' and the '.join(missing)} can not be compared.")
+    return told
+
+
+def whose_file(what: str) -> str:
+    """A file that only a person can read: the bridge does not know whose name is in it."""
+    return f"Check the patient: the bridge can not tell whose name is in the {what}. Read it there, and compare it with the patient of the referral."
+
+
 def same_patient(theirs: dict, on_record: dict, what: str) -> list[str]:
     """As for a request: another number or birth date is refused. A number may stand under a bare OID."""
     ids = [i | {"system": oid_system(i["system"]) if re.fullmatch(r"[0-2](\.\d+)+", i["system"]) else i["system"]}
@@ -1908,22 +1951,54 @@ def same_patient(theirs: dict, on_record: dict, what: str) -> list[str]:
     return _same_patient(theirs | {"identifier": ids}, on_record, what)
 
 
-def _same_patient(document: dict, order: dict, what: str) -> list[str]:
+def _same_patient(document: dict, order: dict, what: str, *, later: bool = False) -> list[str]:
     """Both must be about one person: anything else is refused. A name or a sex can differ for one
     person: with the same patient number that is reported, and without one it is refused."""
-    numbers = {i["system"]: i["value"] for i in document.get("identifier", [])}
-    differs = [f"patient number under {i['system']}" for i in order.get("identifier", [])
-               if numbers.get(i["system"], i["value"]) != i["value"]]
+    theirs, ours = _numbers_by_system(document), _numbers_by_system(order)
+    differs = [f"patient number under {system}" for system in ours if system in theirs and not theirs[system] & ours[system]]
     if document.get("birthDate") and order.get("birthDate") and not _same_day(document["birthDate"], order["birthDate"]):
         differs.append("birth date")
-    family = lambda p: (p.get("name") or [{}])[0].get("family", "").casefold()
+    family = lambda p: plain((p.get("name") or [{}])[0].get("family", ""))
     softer = [] if family(document) in (family(order), "") or not family(order) else ["family name"]
     if {document.get("gender"), order.get("gender")} == {"male", "female"}:
         softer.append("sex")
-    same_number = any(numbers.get(i["system"]) == i["value"] for i in order.get("identifier", []))
-    if differs or softer and not same_number:
-        raise ValueError(f"{what} are about different patients: " + ", ".join(differs + softer) + " differ")
-    return [f"Check the patient: {what} have the same patient number, and a different {' and '.join(softer)}."] if softer else []
+    a, b = _first_name(document), _first_name(order)
+    same_first = a == b or 1 in (len(a), len(b)) and a[:1] == b[:1]      # "A" can be Angela
+    number = same_number(document, order)
+    # People marry. All else must be the same then: the whole date, a first name that is no initial, and not another sex.
+    known_by = "patient number" if number else (
+        "date of birth and first name" if later and len(a) > 1 and a == b and softer == ["family name"]
+        and len(document.get("birthDate", "")) == 10 and document["birthDate"] == order.get("birthDate") else "")
+    if differs or softer and not known_by:
+        first = ["first name"] if a and b and not same_first else []
+        raise ValueError(f"{what} are about different patients: " + ", ".join(differs + softer + first) + " differ")
+    told = [f"Check the patient: {what} have the same {known_by}, and a different {' and '.join(softer)}."] if softer else []
+    if a and b and not same_first:              # a twin has all else in common
+        told.append(f"Check the patient: {what} have a different first name.")
+    return told
+
+
+def _numbers_by_system(patient: dict) -> dict[str, set]:
+    """One practice can give a patient several numbers, for example one for the chart and one for the account."""
+    out: dict[str, set] = {}
+    for i in patient.get("identifier", []):
+        out.setdefault(i["system"], set()).add(i["value"])
+    return out
+
+
+def same_number(a: dict, b: dict) -> bool:
+    mine = _numbers_by_system(b)
+    return any(values & mine.get(system, set()) for system, values in _numbers_by_system(a).items())
+
+
+def _first_name(patient: dict) -> str:
+    given = ((patient.get("name") or [{}])[0].get("given") or [""])[0].split()
+    return plain(given[0]).rstrip(".") if given else ""
+
+
+def plain(name: str) -> str:
+    """Without accents and capitals: many systems write "Jose Munoz" for "José Muñoz"."""
+    return "".join(c for c in unicodedata.normalize("NFKD", name) if not unicodedata.combining(c)).casefold()
 
 
 def _unwrap(body) -> tuple[str, bytes] | None:

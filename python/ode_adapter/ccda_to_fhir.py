@@ -13,6 +13,7 @@ import xml.parsers.expat as expat
 import xml.etree.ElementTree as ET
 
 from . import config
+from .hl7v2 import read_date
 from .attachments import EmbeddedMedia
 
 NS = {"v3": "urn:hl7-org:v3"}
@@ -136,8 +137,7 @@ def transform_consultation_note(cda_xml: str | bytes, *, referral_id: str,
     """
     root = parse_cda(cda_xml)
 
-    pr = root.find(".//v3:recordTarget/v3:patientRole", NS)
-    patient = _build_patient(pr)
+    patient = patient_of(root)
     patient_url = patient["_fullUrl"]
 
     entries: list[dict] = [_entry("POST", "Patient", patient)]
@@ -184,6 +184,19 @@ def transform_consultation_note(cda_xml: str | bytes, *, referral_id: str,
 # --------------------------------------------------------------------------- #
 # Resource builders
 # --------------------------------------------------------------------------- #
+def patient_of(root) -> dict:
+    """The patient that a document names. A birth date that can not be read is left out."""
+    patient = _build_patient(root.find(".//v3:recordTarget/v3:patientRole", NS))
+    patient.pop("birthDate", None)
+    day = read_date(birth_as_sent(root), partial=True, birth=True)
+    return patient | ({"birthDate": day.iso} if day else {})
+
+
+def birth_as_sent(root) -> str:
+    el = root.find(".//v3:recordTarget/v3:patientRole/v3:patient/v3:birthTime", NS)
+    return (el.get("value") or "").strip() if el is not None else ""
+
+
 def _build_patient(role, *, demographics: bool = True) -> dict:
     """The patient (patientRole). `demographics=False` reads contact details only, which
     every person and organization in a C-CDA writes the same way."""
@@ -236,6 +249,8 @@ def _build_patient(role, *, demographics: bool = True) -> dict:
         res["gender"] = {"M": "male", "F": "female"}.get(gender.get("code"), "unknown")
     birth = role.find("v3:patient/v3:birthTime", NS)
     v = (birth.get("value") or "") if birth is not None else ""
+    if re.match(r"\d{4}-\d\d-\d\d", v):               # not C-CDA's form, and clear all the same
+        v = v[:10].replace("-", "")
     if v:
         res["birthDate"] = "-".join(x for x in (v[:4], v[4:6], v[6:8]) if x)
     languages = [{"language": {"coding": [{"system": "urn:ietf:bcp:47", "code": c.get("code")}]}}
