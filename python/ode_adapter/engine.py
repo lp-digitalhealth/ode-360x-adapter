@@ -416,8 +416,11 @@ class Adapter:
         if ep and ep.authority != context.authority:
             raise ValueError(f"another practice's referral has the number {referral_id}: use a different one")
         if ep and (ep.accepted or ep.cancellation or ep.status not in ("requested", "received")):
-            raise ValueError(f"referral {referral_id} is already under way ({ep.business_status or ep.status}): "
+            raise ValueError(f"referral {referral_id} has been answered or cancelled already ({ep.business_status or ep.status}): "
                              "a new referral needs a new number")
+        if ep and _another_practice(ep.context.recipient, context.recipient):
+            raise ValueError(f"referral {referral_id} went to {ep.context.recipient.name or ep.context.recipient.oid}, which "
+                             "still has it: cancel it, and give the referral to another practice a new number")
         seen_by = (rich or {}).get("needed_by")
         v2 = hl7v2.build_request(
             context, seen_by=seen_by,
@@ -460,6 +463,7 @@ class Adapter:
             recipient_direct_address=recipient or "referrals@oncology.direct.example.org",
             hl7v2=v2, documents=documents)
         packaged = self.codec.pack(env)
+        self.outbound.check()
 
         if bundle is not None:
             sub = self._fhir("submit_referral_bundle", bundle)
@@ -469,6 +473,8 @@ class Adapter:
         self._send_package(env, packaged, context.authority)
 
         if ep:                                  # sent again, corrected: later messages repeat what was sent last
+            if ep.context.patient != context.patient and ep.context.patient not in ep.earlier_patients:
+                ep.earlier_patients.append(ep.context.patient)
             ep.context, ep.service_request_id = context, sr_id
             ep.sender_direct_address, ep.recipient_direct_address = env.sender_direct_address, env.recipient_direct_address
         ep = ep or Episode(
@@ -853,12 +859,30 @@ def _sr_id(resources: list[dict]) -> str | None:
 
 def _same_patient_as_the_request(ep: Episode | None, v2: hl7v2.V2Message, documents: list[XdmDocument] = (), *,
                                  read_first: bool = False) -> list[str]:
+    """As `_compare_patient`. The dentist can have corrected the patient while the answer was under way: then it still
+    names the patient as the dentist wrote it before. That is told, and not refused."""
+    if not ep or not ep.context:
+        return _compare_patient(None, v2, documents, read_first=read_first)
+    try:
+        return _compare_patient(ep.context.patient, v2, documents, read_first=read_first)
+    except ValueError:
+        for earlier in ep.earlier_patients:
+            try:
+                told = _compare_patient(earlier, v2, documents, read_first=read_first)
+            except ValueError:
+                continue
+            return ["Check the patient: the message has the patient as this referral named them before it was corrected."] + told
+        raise
+
+
+def _compare_patient(patient: str | None, v2: hl7v2.V2Message, documents: list[XdmDocument] = (), *,
+                                 read_first: bool = False) -> list[str]:
     """A later message, and each document in it, must be about the patient of the referral. Returns what a
     person has to check. `read_first`: the first C-CDA is carried over. Nothing else in the package is."""
     now = request_to_fhir.patient_to_compare(v2)
     told, on_record = [], None
-    if ep and ep.context:
-        on_record = request_to_fhir.patient_to_compare(ep.context.patient)
+    if patient:
+        on_record = request_to_fhir.patient_to_compare(patient)
         told += request_to_fhir.check_patient(now, on_record, "the message and the referral", later=True)
         if request_to_fhir.same_number(now, on_record):         # then each other number in them is this patient's too
             now["identifier"] = on_record["identifier"] = now["identifier"] + on_record["identifier"]
@@ -1017,8 +1041,8 @@ def _context_for_new_referral(cfg: Settings, referral_id: str, *, rich: dict | N
         by, to = rich.get("referring_provider") or {}, rich.get("rendering_provider") or {}
         orderer = hl7v2.Provider(npi=by.get("npi") or "", family=by.get("name") or "")
         sender = by.get("organization")
-        theirs = (to.get("organization_oid") or "").strip().removeprefix("urn:oid:")
-        if theirs and not re.fullmatch(r"[0-2](\.(0|[1-9]\d*))+", theirs):
+        theirs = str(to.get("organization_oid") or "").strip().removeprefix("urn:oid:")
+        if theirs and not _is_oid(theirs):
             raise ValueError(f"rendering_provider.organization_oid is not an OID: {theirs}")
         if theirs and theirs == oid:
             raise ValueError("rendering_provider.organization_oid is this practice's own OID: give the OID of the doctor's practice")
@@ -1044,6 +1068,20 @@ def _context_for_new_referral(cfg: Settings, referral_id: str, *, rich: dict | N
         initiator=hl7v2.Party(sender or cfg.organization_name, oid), recipient=recipient)
 
 
+def _is_oid(text: str) -> bool:
+    return bool(re.fullmatch(r"[0-2](\.(0|[1-9]\d*))+", text or ""))
+
+
+def _another_practice(before: hl7v2.Party, now: hl7v2.Party) -> bool:
+    """By OID. If one of the two has none, by name: a missing OID can be added later."""
+    if before.oid and now.oid:
+        return before.oid != now.oid
+    return bool(before.name and now.name and request_to_fhir.plain(before.name) != request_to_fhir.plain(now.name))
+
+
+NOT_SOON = {"", "routine", "normal", "non-urgent", "nonurgent", "not urgent", "elective", "standard", "r"}
+
+
 def _how_soon(rich: dict | None) -> tuple[dict | None, list[str]]:
     """In 360X a date says how soon, never a word such as "urgent": it means different things to different practices.
     So a word is not sent. Without a date nobody would know that it was said, so then the referral is refused."""
@@ -1051,25 +1089,36 @@ def _how_soon(rich: dict | None) -> tuple[dict | None, list[str]]:
         return None, []
     rich, date, word = dict(rich), str(rich.get("needed_by") or "").strip(), str(rich.get("priority") or "").strip()
     rich.pop("priority", None)
-    day = hl7v2.read_date(date) if date else None
-    if date and not day:
-        raise ValueError(f"needed_by is not a date: {date}. Write it as YYYY-MM-DD")
+    day = hl7v2.read_date(re.sub(r"^(\d{4}-\d\d-\d\d)T[\d:.]+(Z|[+-]\d\d:?\d\d)?$", r"\1", date)) if date else None
+    if date and not (day and day.weekday_fits):
+        raise ValueError(f"needed_by is not a date, or its weekday does not fit: {date}. Write it as YYYY-MM-DD")
     rich["needed_by"] = day.iso if day else None
+    told = []
+    if day and date not in (day.iso, day.iso.replace("-", "")):
+        told.append(f"The date to be seen by was written \"{date}\". It is sent as {day.iso}.")
+    if day and day.iso < datetime.now(timezone.utc).date().isoformat():
+        told.append(f"The date to be seen by, {day.iso}, is in the past. Check it.")
     if word.lower() in ("", "routine"):
-        return rich, []
+        return rich, told
+    if not day and word.lower() in NOT_SOON:
+        return rich, told + [f"The word \"{word}\" was not sent: in 360X only a date says how soon."]
     if not day:
         raise ValueError(f"a referral says how soon by a date, not by a word ({word}): give needed_by, the date "
                          "the patient should be seen by")
-    return rich, [f"The word \"{word}\" was not sent. The date {day.iso} tells the doctor how soon."]
+    return rich, told + [f"The word \"{word}\" was not sent. The date {day.iso} tells the doctor how soon."]
 
 
 def _missing_oids(v2: hl7v2.V2Message, what_to_do: str) -> list[str]:
-    """360X names both practices, and who gave the referral's number, by OID. Without them no package can be made."""
+    """360X names both practices, and who gave the referral's number, by OID. Without them no correct package can be made."""
+    told = "The referral gives no OID for {}. 360X requires it. Without it, no message about this referral can be packed correctly for sending (XDM): {}."
     missing = [what for what, oid in (("the practice that sends it (MSH-4)", v2.sender.oid),
-                                      ("the practice that receives it (MSH-6)", v2.receiver.oid),
-                                      ("who gave the referral its number (ORC-2)", v2.referral_authority)) if not oid]
-    return [f"The referral gives no OID for {', or for '.join(missing)}. 360X requires it. Without it, no "
-            f"message about this referral can be packed for sending (XDM): {what_to_do}."] if missing else []
+                                      ("the practice that receives it (MSH-6)", v2.receiver.oid)) if not _is_oid(oid)]
+    out = [told.format(", or for ".join(missing), what_to_do)] if missing else []
+    if not _is_oid(v2.referral_authority):
+        # The number and who gave it name the referral: with an OID added, it would come in as a second one.
+        out.append(told.format("who gave the referral its number (ORC-2)", "ask the sender how to answer. If they send it again with "
+                               "the OID, it comes in as a second referral, and this one has to be declined or cancelled"))
+    return out
 
 
 def _reason_text(service_request: dict | None) -> str | None:

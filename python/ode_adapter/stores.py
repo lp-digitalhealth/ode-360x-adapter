@@ -68,6 +68,8 @@ class Episode:
     cancellation_task_id: str | None = None
     # What a person was told to check, as fingerprints: the same is not written twice.
     checks: list[str] = field(default_factory=list)
+    # The patient (PID) as the dentist's own referral named them before it was corrected: an answer can still have that.
+    earlier_patients: list[str] = field(default_factory=list)
     # The appointment last notified: {"id", "authority", "start", "end", "provider"}.
     appointment: dict | None = None
 

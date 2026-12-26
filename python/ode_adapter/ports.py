@@ -134,6 +134,9 @@ class IheOutboundTransport(ABC):
 
     name: str = "ihe-transport"
 
+    def check(self) -> None:
+        """Raises if this transport can not send at all. Asked before anything is written."""
+
     @abstractmethod
     def send(self, packaged: Any) -> Any:
         ...

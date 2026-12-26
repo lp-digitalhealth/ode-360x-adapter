@@ -125,8 +125,8 @@ class _Metadata:
                                               (f"{v2.receiver.name or 'the receiver'} (the receiver)", v2.receiver.oid),
                                               ("who gave the referral number", v2.referral_authority)) if not oid]
             raise ValueError("an XDM package needs the OID of both practices and of the referral number. "
-                             f"Missing: {', '.join(missing)}. For a referral that you place, the doctor's practice has "
-                             "its OID in rendering_provider.organization_oid")
+                             f"Missing: {', '.join(missing)}." + (" The doctor's practice has its OID in rendering_provider."
+                                                                  "organization_oid" if v2.event == "request" else ""))
         self.from_initiator = v2.event in ("request", "cancel-request")
         numbers = []
         for cx in v2.get("PID", 3).split("~"):

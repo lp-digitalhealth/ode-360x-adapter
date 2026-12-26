@@ -263,10 +263,10 @@ Send this to `POST /ode/referral`:
 ```
 
 - **`organization_oid`** is the OID of the doctor's practice. Ask them for it. Without it no real package can be made. `2.999.2` is an example.
-- **`needed_by`** is the date the patient should be seen by. A referral says how soon by a date. "Urgent" is not sent, and is refused if there is no date.
+- **`needed_by`** is the date the patient should be seen by. A referral says how soon by a date. "Urgent" is not sent, and is refused if there is no date. A time is not sent either.
 - **`sender`** and **`recipient`** are the secure email addresses of the dentist and the doctor. Without them the package names example addresses.
 - If something is missing, the answer is `422`, and nothing was written or sent.
-- To correct a referral, send it again with the same number, until the doctor has answered. The patient has to be the same. With `file`, the new file takes the place of the first.
+- To correct a referral, send it again with the same number, until the doctor has answered. The patient and the doctor's practice have to be the same. For another practice, cancel it and use a new number. With `file`, the new file takes the place of the first.
 
 ### What a restart does
 

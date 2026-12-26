@@ -154,7 +154,7 @@ function richReferral(referralId, form, persona) {
   return {
     referral_id: referralId,
     direction,
-    needed_by: pick(form.neededBy, d.needed_by),
+    needed_by: form.neededBy === undefined ? d.needed_by : form.neededBy,   // cleared by the user: none is sent
     patient: {
       given: pick(pf.given, d.patient.given),
       family: pick(pf.family, d.patient.family),
@@ -496,8 +496,8 @@ function buildV2(event, rich, initiator, opts) {
     rest = [pid, seg("ORC", { 1: control, 2: id, 5: state,
       12: fromInitiator ? xcn(by) : "", 16: opts.reason ? "^" + v2esc(opts.reason) : "" })];
     if (event === "request") {
-      rest.push(seg("TQ1", { 8: (rich.needed_by || "").replace(/-/g, "") }),
-        seg("OBR", { 2: id, 4: "57133-1^Referral note^LN^^^^^^^^^^^" + LN, 16: xcn(by),
+      if (rich.needed_by) rest.push(seg("TQ1", { 8: rich.needed_by.replace(/-/g, "") }));
+      rest.push(seg("OBR", { 2: id, 4: "57133-1^Referral note^LN^^^^^^^^^^^" + LN, 16: xcn(by),
           31: "^" + v2esc(rich.reason_text) }));
     }
     rest = rest.concat(nte);

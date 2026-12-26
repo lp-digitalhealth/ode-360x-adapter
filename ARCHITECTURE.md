@@ -216,7 +216,7 @@ If the dentist rejects the cancellation, work goes on. 360X has no message for t
 
 ### The dentist refers a patient to a doctor
 
-`POST /ode/referral`. The bridge first makes everything that can be refused: the 360X order, the FHIR referral, the Referral Note and the package. Only then does it hand the FHIR referral on, send the package and save the record. So a refusal leaves nothing behind. **A real package (`xdm-zip`) needs the OID of the doctor's practice**, in `rendering_provider.organization_oid`. A referral says how soon by a date (`needed_by`): a word such as "urgent" is not sent, and without a date it is refused. Answers come in at `/360x/inbound`. Their documents and visits become FHIR, and the `Task` and `ServiceRequest` get their new status.
+`POST /ode/referral`. The bridge first makes everything that can be refused: the 360X order, the FHIR referral, the Referral Note and the package. Only then does it hand the FHIR referral on, send the package and save the record. So a refusal leaves nothing behind. **A real package (`xdm-zip`) needs the OID of the doctor's practice**, in `rendering_provider.organization_oid`. A referral says how soon by a date (`needed_by`): a word such as "urgent" is not sent, and without a date it is refused. Answers come in at `/360x/inbound`. Their documents and visits become FHIR. The new status is in the bridge's record and answer. On a FHIR server the dentist's own `Task` and `ServiceRequest` do not change yet ([issue 61](https://github.com/lp-digitalhealth/ode-360x-adapter/issues/61)).
 
 ## 4. The states of a referral
 

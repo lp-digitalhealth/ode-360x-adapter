@@ -7,7 +7,8 @@
 - **Changed:** there is no priority. `needed_by` is now also in `ServiceRequest.occurrencePeriod`, `Task.restriction` and the note. A
   word such as "urgent" is not sent, with a loss note. Without a date it is refused. A `needed_by` that is not a date is refused.
 - **Changed:** the patient's number is under the practice's own OID (`.1`), in the FHIR and in the note. It was under an example address.
-- **Changed:** the same number again must be about the same patient, and is refused when the doctor has answered already.
+- **Changed:** the same number again must be about the same patient and go to the same practice, and is refused when the doctor has
+  answered already. An answer that still names the patient as before the correction is accepted, with a line to check.
 - **New:** a loss note at once if a doctor's referral gives no OID for a practice or for its number: no answer can be packed.
 - **Demo page:** "To be seen by" takes the place of "Priority".
 
