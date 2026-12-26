@@ -47,11 +47,15 @@ All are read, if they are about the same patient. Otherwise the package is refus
 
 | What | How |
 |---|---|
-| Which one is the referral note | The first C-CDA with sections. It says what is asked, who asks and why |
+| Which one is the referral note | The C-CDA whose code is `Referral note` (57133-1), else the first with sections. It says what is asked, who asks and why |
 | Problems, medications, allergies | From every note. Each says in `note` which note it is from: title, day and place in the package |
-| The same drug, problem or allergy in two notes | Listed once for each note. Nothing is merged. A loss note says whether the notes agree |
+| The same drug, problem or allergy in two notes | Carried once if both notes say exactly the same, and it names both. With any difference, both stay and a loss note says so |
 | "No known allergies" in one note, an allergy in another | Both are carried, and a loss note asks to check |
 | The reason and other sections of a further note | `ServiceRequest.note`, with the name of the note |
+| Medication lists | One `List` for each note, with that note's date. Whether a drug is over is judged by the newest note's date |
+| A note that is older than the newest one | A loss note says so, and names what only that note gives as current |
+| Problems of a further note | `ServiceRequest.supportingInfo`, not `reasonReference` |
+| Another address, phone or language of the patient in a further note | A loss note. The referral note's is carried |
 | Who wrote it, and when | Each `DocumentReference` has its own author and date. Each author has a Provenance for the facts of that note |
 | A letter, PDF or image beside the notes | Attached for a person to read. A letter's text is also in `ServiceRequest.note` |
 

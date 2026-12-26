@@ -66,6 +66,11 @@ def unescape(text: str) -> str:
     return re.sub(r"\\(?:[EFSTR]|\.br)\\", lambda m: _UNESCAPES[m.group()], text)
 
 
+def first_of(field: str) -> str:
+    """The first repetition of a field that says something."""
+    return next((r for r in field.split("~") if r.replace('""', "").strip("^& ")), "")
+
+
 def _component(value: str, n: int) -> str:
     parts = value.split("^")
     return unescape(parts[n - 1]) if n <= len(parts) else ""
@@ -194,7 +199,7 @@ class Provider:
 
     @classmethod
     def read(cls, xcn: str) -> "Provider | None":
-        first = xcn.split("~")[0]
+        first = first_of(xcn)
         p = cls(*(_component(first, n) for n in (1, 2, 3, 6)), raw=xcn)
         authority, kind = _component(first, 9), _component(first, 13)
         named = NPI_OID in authority or kind == "NPI"
@@ -259,7 +264,7 @@ class V2Message:
     def get(self, name: str, n: int, component: int | None = None) -> str:
         row = self.segments.get(name, [[]])[0]
         value = row[n] if n < len(row) else ""
-        return value if component is None else _component(value.split("~")[0], component)     # the first, if it repeats
+        return value if component is None else _component(first_of(value), component)     # the first, if it repeats
 
     @property
     def event(self) -> str:

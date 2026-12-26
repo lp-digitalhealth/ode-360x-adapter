@@ -1,6 +1,7 @@
 """One test for each row of spec/mapping/v2-to-fhir.md: what an order says, and where it goes."""
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 
@@ -213,3 +214,35 @@ def test_two_values_where_one_is_read_are_told():
     _, loss = order({"IN1-36": "M-5~M-6", "ORC-12": "^Lee^Ann~^Roe^Bob", "PID-13": "^PRN^PH^^1^513^5550142~^WPN^PH^^1^513^5550199"})
     assert "5550199" in loss
     assert "M-6" in loss and "more than one ordering person" in loss and "Roe Bob" in loss
+
+
+def test_a_social_security_number_is_never_repeated():
+    second = "123456789^^^SSA&2.16.840.1.113883.4.1&ISO^SS"
+    for changes in ({"IN1-36": f"M-5~{second}"}, {"IN1-2": f"P1~{second}"}, {"IN1-49": f"M-5~{second}"}, {"IN1-19": f"1 Main St~{second}"},
+                    {"PID-3": f"A-1^^^&2.999.6&ISO^MR~{second}"}, {"PID-3": "A-1^^^&2.999.6&ISO^MR~123456789^^^&2.999.7&ISO^SS"},
+                    {"ORC-12": f"^Lee^Ann~{second}"}, {"PID-16": "M^123-45-6789"}):
+        b, loss = order(changes)
+        assert "123456789" not in json.dumps(b) + loss and "123-45-6789" not in json.dumps(b) + loss, changes
+
+
+def test_an_empty_first_repetition_hides_nothing():
+    b, _ = order({"PID-5": "~Brooks^Angela", "PID-13": "~^PRN^PH^^1^513^5550142", "ORC-12": "~^Roe^Bob", "OBR-16": ""})
+    assert one(b, "Patient")["name"][0]["family"] == "Brooks" and "5550142" in str(one(b, "Patient")["telecom"])
+    assert "Roe" in str([p for p in every(b, "Practitioner")])
+
+
+def test_race_and_ethnicity_carry_the_official_names():
+    b, _ = order({"PID-10": "2054-5^Black^CDCREC", "PID-22": "2186-5^No^CDCREC"})
+    assert race_like(b, "race")["display"] == "Black or African American" and race_like(b, "ethnicity")["display"] == "Not Hispanic or Latino"
+    b, loss = order({"PID-10": "2135-2^Hispanic^CDCREC"})       # an ethnicity where the race belongs: words only
+    race = next(x for x in one(b, "Patient")["extension"] if x["url"].endswith("us-core-race"))
+    assert [x["url"] for x in race["extension"]] == ["text"]
+
+
+def test_the_rest_of_a_name_an_address_and_an_email():
+    b, loss = order({"PID-5": "Brooks^Angela^May^Jr", "PID-11": "1 Main St^Apt 2^Dayton^OH^45402", "PID-13": "^PRN^PH^a@example.org^1^513^5550142",
+                     "PID-3": "A-1^^^&2.999.6&ISO^MR~B-7^^^CLINIC^MR"})
+    who = one(b, "Patient")
+    assert who["name"][0]["given"] == ["Angela", "May"] and who["name"][0]["suffix"] == ["Jr"]
+    assert who["address"][0]["line"] == ["1 Main St", "Apt 2"] and {"system": "email", "value": "a@example.org"} in who["telecom"]
+    assert "B-7" in loss

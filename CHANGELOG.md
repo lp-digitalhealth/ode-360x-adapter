@@ -2,7 +2,10 @@
 
 ## Unreleased — every note in a package, and the order field by field (#43)
 - **Python:** every C-CDA in a package is read, not only the first. Each problem, medication and allergy says which
-  note it is from. Nothing is merged; a loss note says where two notes do not agree.
+  note it is from. What two notes say in exactly the same way is carried once; a loss note says where they do not agree.
+  An older note is named as older, and keeps its own medication list with its own date.
+- **Fixed, Python:** a social security number in the order is not carried and not repeated in a loss note.
+- **Python:** the middle name, the suffix, the second address line and an email in the order are carried.
 - **Changed, Python:** a word such as "urgent" in a note is no longer turned into a FHIR priority. It is carried as text.
 - **Python:** race, ethnicity and birth sex are carried when the sender gives them.
 - **Python:** whatever an order says that the bridge does not read is in the loss notes, word for word. The number of

@@ -1120,7 +1120,9 @@ def test_every_note_in_a_package_is_read_and_each_fact_says_its_note(sent):
     drugs = {m["medicationCodeableConcept"]["text"]: m for m in every(b, "MedicationRequest")}
     assert '"Referral note" of 2027-02-02 (note 1 of 2)' in told(drugs["Warfarin"])
     assert '"Cardiology note" of 2026-01-10 (note 2 of 2)' in told(drugs["Clopidogrel"]) and "Cardiology" in told(one(b, "Condition"))
-    assert len(one(b, "List")["entry"]) == 2
+    lists = every(b, "List")                    # each note keeps its own list, with its own date
+    assert [(len(x["entry"]), x["date"][:10], x["note"][0]["text"].split('"')[1]) for x in lists] == [
+        (1, "2027-02-02", "Referral note"), (1, "2026-01-10", "Cardiology note")]
     sr = one(b, "ServiceRequest")
     assert [r["text"] for r in sr["reasonCode"]] == ["Oral evaluation"]
     notes = [n["text"] for n in sr["note"]]
@@ -1141,10 +1143,62 @@ def test_who_wrote_each_note_is_told_apart(sent):
                                           if a["type"]["coding"][0]["code"] == "author" and urls[a["who"]["reference"]]["resourceType"] != "Organization"]
 
 
-@pytest.mark.parametrize("second, said", [("active", "with the same details"), ("aborted", "do not say the same")])
-def test_two_notes_about_one_drug(sent, second, said):
-    b, loss = read(sent, paper("New", "20270202", "Voss", taken("Warfarin", "11289")), paper("Old", "20260110", "Heart", taken("Warfarin", "11289", second)))
-    assert len(every(b, "MedicationRequest")) == 2 and f"Warfarin stands in more than one note" in loss and said in loss
+def test_two_notes_that_disagree_about_one_drug(sent):
+    b, loss = read(sent, paper("New", "20270202", "Voss", taken("Warfarin", "11289")), paper("Old", "20260110", "Heart", taken("Warfarin", "11289", "aborted")))
+    assert len(every(b, "MedicationRequest")) == 2 and "Warfarin stands in more than one note, and the notes do not say exactly the same" in loss
+
+
+def test_the_same_fact_in_two_notes_is_carried_once(sent):
+    same = taken("Warfarin", "11289"), section("11450-4", "Problems", "<list><item>Angina</item></list>"), reacts_to("Latex")
+    b, loss = read(sent, paper("New", "20270202", "Voss", *same), paper("Old", "20260110", "Heart", *same))
+    for kind in ("MedicationRequest", "Condition", "AllergyIntolerance"):
+        assert '"New"' in told(one(b, kind)) and 'The same in "Old"' in told(one(b, kind))
+    first, second = every(b, "List")
+    assert first["entry"] == second["entry"] and "stands in more than one note" not in loss
+    urls = {e["fullUrl"] for e in b["entry"]}
+    assert all(r in urls for r in re.findall(r'"reference": "(urn:uuid:[^"]+)"', json.dumps(b)))
+
+
+def test_what_an_older_note_lists_is_not_shown_as_todays(sent):
+    ended = taken("Warfarin", "11289").replace("<consumable>", '<effectiveTime xsi:type="IVL_TS"><low value="20200101"/><high value="20200630"/></effectiveTime><consumable>')
+    b, loss = read(sent, paper("New", "20270202", "Voss", section("11450-4", "Problems", "<list><item>Gout</item></list>")),
+                   paper("Old", "20200115", "Heart", ended, section("11450-4", "Problems", "<list><item>Angina</item></list>")))
+    assert one(b, "MedicationRequest")["status"] != "active" and not every(b, "List")
+    assert '"Old" of 2020-01-15 (note 2 of 2) is older than the newest note, which is of 2027-02-02. Only this note gives as current: Angina.' in loss
+    urls = {e["fullUrl"]: e["resource"] for e in b["entry"]}
+    assert [urls[x["reference"]]["code"]["text"] for x in one(b, "ServiceRequest")["reasonReference"]] == ["Gout"]
+
+
+def test_two_doses_of_one_drug_are_not_called_the_same(sent):
+    dose = lambda x: section("10160-0", "Medications", f"<list><item>Insulin glargine {x} units at night</item></list>")
+    _, loss = read(sent, paper("New", "20270202", "Voss", taken("Warfarin", "11289"), dose(10)), paper("Old", "20260110", "Heart", taken("Warfarin", "11289", "aborted"), dose(40)))
+    assert "same details" not in loss and "different comments" not in loss and "do not say exactly the same" in loss
+
+
+def test_each_author_acts_for_their_own_practice(sent):
+    where = lambda doc, name: doc | {"content": doc["content"].replace("</assignedPerson>", f"</assignedPerson><representedOrganization><name>{name}</name></representedOrganization>", 1)}
+    for second in ("Heart", "Voss"):            # another person, and the same name in another practice
+        b, _ = read(sent, where(paper("New", "20270202", "Voss", taken("Warfarin", "11289")), "Kidney Center"),
+                    where(paper("Old", "20260110", second, taken("Clopidogrel", "32968")), "City Hospital"))
+        urls = {e["fullUrl"]: e["resource"] for e in b["entry"]}
+        said = [urls[a.get("onBehalfOf", a["who"])["reference"]]["name"] for p in every(b, "Provenance") for a in p["agent"]
+                if a["type"]["coding"][0]["code"] == "author"]      # without an NPI, the practice itself is the author
+        assert said == ["Kidney Center", "City Hospital"], second
+
+
+def test_another_address_phone_or_language_in_a_further_note_is_told(sent):
+    new, old = paper("New", "20270202", "Voss"), paper("Old", "20260110", "Heart")
+    old["content"] = old["content"].replace("<patient>", '<addr><streetAddressLine>9 Elm St</streetAddressLine></addr><telecom value="tel:+1-617-555-0199"/><patient>', 1)
+    _, loss = read(sent, new, old)
+    assert "another address" in loss and "9 Elm St" in loss and "another phone or email" in loss and "555-0199" in loss
+
+
+def test_the_note_that_calls_itself_a_referral_note_is_the_referral_note(sent):
+    summary, referral = paper("Summary", "20250101", "Heart", section("42349-1", "Reason", "Chest pain")), paper("Referral", "20270202", "Voss")
+    referral["content"] = re.sub(r"<title>", '<code code="57133-1" codeSystem="2.16.840.1.113883.6.1"/><title>', re.sub(r"<code code=\"[^>]*/>(?=\s*<title>Referral)", "", referral["content"]), count=1)
+    b, _ = read(sent, summary, referral)
+    assert "Chest pain" not in str(one(b, "ServiceRequest").get("reasonCode")) and "Chest pain" in str(one(b, "ServiceRequest")["note"])
+    assert "note 1 of 2" in str([d for d in every(b, "DocumentReference")]) or 'From "Summary"' in str(one(b, "ServiceRequest")["note"])
 
 
 def test_no_allergy_in_one_note_and_one_in_the_other(sent):
