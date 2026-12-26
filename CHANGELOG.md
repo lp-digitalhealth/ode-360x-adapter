@@ -3,6 +3,17 @@
 ## Unreleased — how long a referral is kept (#40)
 - The Docker setup and the setup steps offer `ODE_ADAPTER_STORE_KEEP_DAYS`. The default stays 90 days.
 - **Python:** a value that is not a number of days stops the bridge with a message that names the setting.
+## Unreleased — what an order says about time and language (#37)
+- **Changed, Python:** the date to be seen by tells how urgent a referral is, as 360X says. A priority flag in the
+  order (`TQ1-9`) is passed on as written, and is no longer turned into a FHIR priority.
+- **Changed, Python:** the loss notes say when an order has no date to be seen by, not when it has no priority.
+- **Fixed, Python:** what stands in the date field but is no date ("within 2 weeks") is quoted whole, not cut to 8
+  characters. The rest of the timing (`TQ1-7`, `10`, `11`) is passed on as text.
+- **Python:** the time of the order (`ORC-9`) and the language (`PID-15`) are read.
+- **Python:** dates in an order are also read as people in the US write them, with the month first (`12/25/2026`,
+  `1-5-27`, `Friday, December 25, 2026`). A loss note shows how each was read.
+- **Fixed, Python:** a date of birth that was not in HL7's form was dropped without a word.
+- **Fixed, Python:** a time that does not exist, such as 25:60, is no longer written.
 
 ## Unreleased — the insured person (#35)
 - **Fixed, Python:** a child on a parent's insurance was written as the parent. `IN1-17` and FHIR's

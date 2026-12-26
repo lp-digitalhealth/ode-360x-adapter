@@ -24,13 +24,20 @@ from . import config, cow
 from .attachments import InboundAttachmentHandler
 from .ccda_to_fhir import (NS, _build_patient, _build_provenance, _entry, _q, _text, _urn,
                            extract_observation_media, oid_system, parse_cda)
-from .hl7v2 import NPI_OID, Party, Provider, V2Message, _component, is_npi, to_iso, unescape
+from .hl7v2 import NPI_OID, Day, Party, Provider, V2Message, _component, is_npi, to_iso, read_date, unescape
 from .xdm import XdmDocument
 
 US_CORE = "http://hl7.org/fhir/us/core/StructureDefinition/us-core-"
 TERMS = "http://terminology.hl7.org/CodeSystem/"
 CDA_PRIORITY = {"R": "routine", "UR": "urgent", "A": "asap", "S": "stat", "EM": "stat"}
-V2_PRIORITY = {"R": "routine", "A": "asap", "S": "stat"}
+# ISO 639-1, the languages asked for most in US practices. Any other is carried in the sender's words.
+LANGUAGES = {"am": "amharic", "ar": "arabic", "bn": "bengali", "de": "german", "el": "greek", "en": "english",
+             "es": "spanish", "fa": "persian", "fr": "french", "gu": "gujarati", "he": "hebrew", "hi": "hindi",
+             "ht": "haitian creole", "hy": "armenian", "it": "italian", "ja": "japanese", "km": "khmer", "ko": "korean",
+             "lo": "lao", "ne": "nepali", "nl": "dutch", "pa": "punjabi", "pl": "polish", "pt": "portuguese",
+             "ro": "romanian", "ru": "russian", "so": "somali", "sw": "swahili", "ta": "tamil", "te": "telugu",
+             "th": "thai", "tl": "tagalog", "tr": "turkish", "uk": "ukrainian", "ur": "urdu", "vi": "vietnamese",
+             "yi": "yiddish", "zh": "chinese"}
 RELATIONSHIP = {"SEL": "self", "SPO": "spouse", "CHD": "child", "PAR": "parent"}
 # IN1-17 says who the insured person is to the patient. Coverage.relationship says who the patient is to the
 # insured person. "Child" is in neither table: senders write it both ways.
@@ -101,7 +108,10 @@ class _Request:
         self.medications: list[str] = []    # what the patient takes now
         self.planned: list[dict] = []       # procedures in the plan section
         self.documents: list[str] = []
-        self.priority: str | None = V2_PRIORITY.get(v2.get("TQ1", 9, 1)) if v2 else None
+        self.priority: str | None = None    # only what the note states
+        self.noted = False                  # the note says something about how soon
+        self._flag()
+        self.ordered = self._ordered()
         self.written = (_time(root.find("v3:effectiveTime", NS)) if root is not None else None
                         ) or _stamp(v2.get("MSH", 7) if v2 else "")
         # The day it was written, to tell what is over. A time without a zone still has a day.
@@ -143,6 +153,63 @@ class _Request:
         if unread:
             self.loss.append(f"Parts of the order that the bridge does not read: {', '.join(unread)}.")
 
+    def _flag(self) -> None:
+        """TQ1-9 of the order. 360X: such words mean different things to different practices, so the sender turns them
+        into a date (TQ1-8). The date counts. The flag is passed on as written, and is never read as a priority."""
+        rows = self.v2.segments.get("TQ1", []) if self.v2 else []
+        field = lambda row, n: _as_read(row[n]) if len(row) > n else ""
+        for row in rows[:1]:
+            flag, date = field(row, 9), row[8] if len(row) > 8 else ""
+            if flag:
+                self._note("Priority flag in the order", flag)
+                self.loss.append(f"The order has a priority flag: \"{flag}\". It is passed on as written, not read as a priority.")
+            self._day("The date to be seen by", next((x for x in date.split("~") if x.strip(' "')), ""), report=False)
+            if self._see_by() and ("~" in date or len(date.strip()) > 8 and re.match(r"\s*\d{8}\d", date)):
+                self.loss.append(f"The date to be seen by is \"{field(row, 8)}\" in the order. Only the first day is carried.")
+            for n, what in ((6, "how long it is valid"), (7, "a first date"), (10, "a condition"), (11, "an instruction"),
+                            (14, "a number of visits")):
+                if field(row, n):
+                    self._note(f"The order gives {what}", field(row, n))
+                    self.loss.append(f"The order gives {what}: \"{field(row, n)}\". It is passed on as text.")
+        for row in rows[1:]:
+            said = "; ".join(x for x in (field(row, n) for n in (6, 7, 8, 9, 10, 11, 14)) if x)
+            self.loss.append(f"The order has more than one timing segment (TQ1). 360X allows one, so this one is not read: \"{said}\".")
+
+    def _day(self, what: str, said: str, *, partial: bool = False, birth: bool = False, report: bool = True) -> Day | None:
+        """A date of the order. A person is told how it was read, unless it is in HL7's form or ISO's."""
+        said = said.strip().replace('""', "")
+        day = read_date(said, partial=partial, birth=birth)
+        if day and day.us:
+            self.loss.append(f"{what} is written \"{said}\", not in HL7's form. It is read as {day.iso}, with the month first.")
+        if day and day.rest:
+            self.loss.append(f"{what} is written \"{said}\". Only the day is read: {day.iso}.")
+        if day and not day.weekday_fits:
+            self.loss.append(f"{what}: the weekday does not fit the date \"{said}\". Check the day with the sender.")
+            self._note(what, f"{said} (the weekday does not fit the date)")
+        if said and not day and report:
+            self.loss.append(f"{what} can not be read: \"{said}\".")
+        return day
+
+    def _see_by(self) -> str | None:
+        """The day to be seen by, if the order has one that exists."""
+        day = read_date(self.v2.seen_by or "") if self.v2 else None
+        return day.iso if day else None
+
+    def _ordered(self) -> str | None:
+        """ORC-9: when the order was placed. Without a zone of its own it has that of the message (360X's field guide)."""
+        said = self.v2.get("ORC", 9, 1).strip().replace('""', "") if self.v2 else ""
+        if not said:
+            return None
+        own, message = (re.search(r"[+-]\d{4}$", x.strip()) for x in (said, self.v2.get("MSH", 7)))
+        when = _stamp(said if own or not message else said + message[0])
+        if when:
+            return when
+        day = self._day("The time of the order", said)
+        if day and day.more:
+            why = "can not be read, or is not precise enough" if own or message else "has no time zone"
+            self.loss.append(f"The time of the order {why}: \"{said}\". Only the day is carried.")
+        return day.iso if day else None
+
     def add(self, resource: dict) -> str:
         self.entries.append(_entry("POST", resource["resourceType"], resource))
         self.by_url[resource["_fullUrl"]] = self.entries[-1]["resource"]
@@ -156,7 +223,11 @@ class _Request:
         patient = _build_patient(role)
         if self.v2 and "PID" in self.v2.segments:
             order = _patient_from_pid(self.v2)
+            self._language(order, patient)
+            self._day("The patient's date of birth in the order", self.v2.get("PID", 7, 1), partial=True, birth=True)
             self.loss += _same_patient(patient, order, "the order and the document")
+            if len(order.get("birthDate", "")) > len(patient.get("birthDate", "")) > 0:
+                patient["birthDate"] = order["birthDate"]       # the same date, more exact
             known = {i["system"] for i in patient.get("identifier", [])}
             patient.setdefault("identifier", []).extend(
                 i for i in order.pop("identifier", []) if i["system"] not in known)
@@ -171,7 +242,36 @@ class _Request:
                                     for t in ("raceCode", "ethnicGroupCode")):
             self.loss.append("What the sender records about race and ethnicity (or that it was not answered) is in the "
                              "original document only.")
+        self.born = patient.get("birthDate", "")      # as it came: further documents are compared with it
+        if "birthDate" in patient and not _whole(patient["birthDate"]):
+            self.loss.append(f"The patient's date of birth in the document can not be read: \"{patient.pop('birthDate')}\".")
         return patient
+
+    def _language(self, order: dict, patient: dict) -> None:
+        """PID-15. A code only if the sender says that it is one of ISO 639, and it is: many systems have their own."""
+        first, *more = [x for x in self.v2.get("PID", 15).split("~") if _as_read(x)] or [""]
+        code, name, system, *other = (_part([first], 0, n).strip().replace('""', "") for n in range(1, 7))
+        if not code and not name:
+            code, name, system = other          # the alternate code stands alone
+        if not code and not name:
+            return
+        if more:
+            self.loss.append(f"The order names more than one language. Only the first is read: \"{_as_read(first)}\".")
+        iso = code.lower() if re.match(r"ISO[\s-]*639", system, re.I) and code.lower() in LANGUAGES else None
+        if name and iso and LANGUAGES[iso] != name.casefold():
+            iso = None                          # the name is another language, or one that the bridge does not know
+        known = [c["language"] for c in patient.get("communication", [])]
+        if known:
+            codes = {x["code"].lower().split("-")[0] for k in known for x in k.get("coding", [])}
+            if (name.casefold() not in {LANGUAGES.get(c) for c in codes}) if name else (code.lower() not in codes):
+                self.loss.append(f"The order may give another language than the note: \"{_as_read(first)}\". The note's is carried.")
+            return
+        language = {"text": name or code}
+        if iso:
+            language["coding"] = [{"system": "urn:ietf:bcp:47", "code": iso}]
+        else:
+            self.loss.append(f"The patient's language is carried as the sender wrote it, without a code: \"{name or code}\".")
+        order["communication"] = [{"language": language}]
 
     def _people(self) -> None:
         find = lambda path: self.root.find(path, NS) if self.root is not None else None
@@ -264,20 +364,27 @@ class _Request:
                                  "whose. Kept as the sender wrote it, without a code.")
             subscriber = self._insured(row, own, relation, said, n)
             self._add_coverage(n, payer=get(4), payer_id=payer_id, plan=get(2, 2) or get(2),
-                               member=get(36) or get(49), group=get(8), start=to_iso(get(12)),
-                               end=to_iso(get(13)), relationship="self" if own else PATIENT_IS.get(relation),
+                               member=get(36) or get(49), group=get(8), start=self._covered("start", get(12), n),
+                               end=self._covered("end", get(13), n), relationship="self" if own else PATIENT_IS.get(relation),
                                relationship_text=said, subscriber=subscriber)
+
+    def _covered(self, which: str, said: str, n: int) -> str | None:
+        """The first or last day of the coverage (IN1-12, 13)."""
+        what = f"Insurance {n}: the {which} of the coverage"
+        day = self._day(what, said, partial=True)
+        if day and day.more:
+            self.loss.append(f"{what} has a time: \"{said}\". Only the day is carried.")
+        return day.iso if day else None
 
     def _insured(self, row: list[str], own: bool, relation: str, said: str, n: int) -> dict | None:
         """The insured person (IN1-16, 18), if that is not the patient. HL7 v2 to FHIR: `subscriber(RelatedPerson)`."""
         name, when = _name_from_v2(row, 16), _part(row, 18, 1).replace('""', "")
-        day = re.match(r"(\d{4})(?:(\d\d)(\d\d)?)?(?!\d|-)|(\d{4})(\d\d)(\d\d)\d", when)        # HL7 v2 allows a year only
-        born = "-".join(x for x in day.groups() if x) if day else None
-        born = born if born and _real((born + "-01-01")[:10]) else None
+        day = self._day(f"Insurance {n}: the insured person's date of birth", when, partial=True, birth=True, report=False)
+        born = day.iso if day else None
         patient = self.by_url[self.patient]
         same_name = not name or _is_named(patient, name)
         known = patient.get("birthDate")
-        same_day = bool(born and known and known.startswith(born))
+        same_day = bool(born and known and _same_day(born, known))
         if own:
             if not same_name or born and known and not same_day:
                 self.loss.append(f"Insurance {n} is the patient's own, and gives the insured person as "
@@ -380,8 +487,12 @@ class _Request:
         priority = re.compile(r"\s*priority:\s*(routine|urgent|asap|stat)\s*\.?\s*", re.I)
         stated = [m for m in map(priority.fullmatch, lines) if m]
         coded = section.find("v3:entry//v3:priorityCode", NS)
-        self.priority = (CDA_PRIORITY.get(coded.get("code")) if coded is not None else None) or (
-            stated[0][1].lower() if stated else None) or self.priority
+        code = (coded.get("code") or "").upper() if coded is not None else ""
+        if coded is not None and code not in CDA_PRIORITY and (said := coded.get("displayName") or _text(coded) or code):
+            self.loss.append(f"The note has a priority that FHIR has no word for: \"{said}\".")
+        self.noted = coded is not None or bool(stated)
+        self.priority = CDA_PRIORITY.get(code) or (
+            stated[0][1].lower() if stated else None)
         text = "\n".join(x for x in lines if not priority.fullmatch(x)).strip() or words.text
         if text:
             self.reasons.append({"text": text})
@@ -892,8 +1003,9 @@ class _Request:
     # ------------------------------------------------------- the original note
     def other_document(self, tree, doc: XdmDocument) -> None:
         """A second C-CDA is attached, and must be about the same patient. Its sections are not read."""
-        _same_patient(_build_patient(tree.find(".//v3:recordTarget/v3:patientRole", NS)),
-                      self.entries[0]["resource"], "two of the documents")
+        other = _build_patient(tree.find(".//v3:recordTarget/v3:patientRole", NS))
+        self.loss += _same_patient(other, self.entries[0]["resource"] | {"birthDate": self.born}, "two of the documents")
+        self.born = max(self.born, other.get("birthDate", ""), key=len)
         self.loss.append(f"Only the first C-CDA is read. '{_text(tree.find('v3:title', NS)) or doc.id}' is attached as sent.")
 
     def attach(self, doc: XdmDocument, tree, *, main: bool) -> None:
@@ -972,17 +1084,21 @@ class _Request:
                 "focus": _ref(self.sr_url), "for": _ref(self.patient)}
         if self.priority:
             sr["priority"] = task["priority"] = self.priority
-        else:
-            self.loss.append("The sender gave no priority in a structured field: none is stated. Read the note.")
         seen_by = v2.seen_by if v2 else None
-        if seen_by and not _real(seen_by):
+        timed = bool(seen_by or v2 and v2.segments.get("TQ1"))
+        if seen_by and not self._see_by():
+            seen_by = _as_read(v2.get("TQ1", 8)) if "~" in v2.get("TQ1", 8) else seen_by      # all that stands there
             self.loss.append(f"The order says to see the patient by \"{seen_by}\", which is not a date: not carried as one.")
             self._note("See the patient by", seen_by)
             seen_by = None
-        if seen_by:
+        if not seen_by:
+            self.loss.append("The order gives no date to be seen by that can be read. Read the note, or ask the sender how soon."
+                             if timed or self.noted else
+                             "The order gives no date to be seen by. In 360X that means no special urgency.")
+        else:
             sr["occurrencePeriod"], task["restriction"] = {"end": seen_by}, {"period": {"end": seen_by}}
-        if self.written:
-            sr["authoredOn"] = task["authoredOn"] = self.written
+        if self.ordered or self.written:
+            sr["authoredOn"] = task["authoredOn"] = self.ordered or self.written
         if self.requester:
             sr["requester"] = _ref(self.requester)
         if self.practice or self.requester:
@@ -1346,6 +1462,17 @@ def _part(row: list[str], field: int, component: int) -> str:
     return _component(row[field], component) if field < len(row) else ""
 
 
+def _as_read(field: str) -> str:
+    """What a person would read in a coded field: each code, name and text once, without the names of the code lists."""
+    read = []
+    for repetition in field.split("~"):
+        parts = [unescape(x).strip().replace('""', "") for x in repetition.split("^")]
+        words = " ".join(dict.fromkeys(x for n, x in enumerate(parts, 1) if x and n not in (3, 6, 7, 8)))
+        if words:
+            read.append(words)
+    return ", ".join(read)
+
+
 def _name_from_v2(row: list[str], field: int) -> dict | None:
     """A person's name (XPN): the first, if there are several."""
     raw = (row[field] if field < len(row) else "").split("~")[0].split("^") + [""] * 5
@@ -1374,9 +1501,9 @@ def _patient_from_pid(v2: V2Message) -> dict:
     family, given = v2.get("PID", 5, 1), v2.get("PID", 5, 2)
     if family:
         out["name"] = [{"family": family} | ({"given": [given]} if given else {})]
-    birth = to_iso(v2.get("PID", 7)[:8])
-    if birth and _real(birth):
-        out["birthDate"] = birth
+    birth = read_date(v2.get("PID", 7, 1), partial=True, birth=True)
+    if birth:
+        out["birthDate"] = birth.iso
     sex = {"M": "male", "F": "female", "O": "other", "U": "unknown"}.get(v2.get("PID", 8))
     if sex:
         out["gender"] = sex
@@ -1393,13 +1520,24 @@ def _patient_from_pid(v2: V2Message) -> dict:
     return out
 
 
+def _same_day(a: str, b: str) -> bool:
+    """As far as both go: 1968 and 1968-09-12 can be one day, 1969 and 1968-09-12 can not."""
+    n = min(len(a), len(b))
+    return a == b or _whole(a) and _whole(b) and a[:n] == b[:n]
+
+
+def _whole(when: str) -> bool:
+    """A year, a month or a day that exists, not a part of one."""
+    return bool(re.fullmatch(r"\d{4}(-\d\d(-\d\d)?)?", when)) and _real(when)
+
+
 def _same_patient(document: dict, order: dict, what: str) -> list[str]:
     """Both must be about one person: anything else is refused. A name or a sex can differ for one
     person: with the same patient number that is reported, and without one it is refused."""
     numbers = {i["system"]: i["value"] for i in document.get("identifier", [])}
     differs = [f"patient number under {i['system']}" for i in order.get("identifier", [])
                if numbers.get(i["system"], i["value"]) != i["value"]]
-    if document.get("birthDate") and order.get("birthDate") and document["birthDate"] != order["birthDate"]:
+    if document.get("birthDate") and order.get("birthDate") and not _same_day(document["birthDate"], order["birthDate"]):
         differs.append("birth date")
     family = lambda p: (p.get("name") or [{}])[0].get("family", "").casefold()
     softer = [] if family(document) in (family(order), "") or not family(order) else ["family name"]
@@ -1433,7 +1571,11 @@ def _decode(data: bytes) -> str:
 def _stamp(value: str) -> str | None:
     """A time with a zone as ISO-8601, or None: FHIR takes no time of day without a zone."""
     iso = to_iso(value) or ""
-    return iso if re.search(r"T.*(Z|[+-]\d\d:\d\d)$", iso) else None
+    m = re.search(r"T(\d\d):(\d\d):(\d\d)(?:Z|[+-](\d\d):(\d\d))$", iso)
+    if not m or not _real(iso[:10]):
+        return None
+    hour, minute, second, zone, zone_minute = (int(x or 0) for x in m.groups())
+    return iso if hour < 24 and minute < 60 and second < 60 and zone * 60 + zone_minute <= 14 * 60 and zone_minute < 60 else None
 
 
 def _time(el) -> str | None:

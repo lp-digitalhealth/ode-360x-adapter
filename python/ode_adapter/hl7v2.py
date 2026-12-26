@@ -18,7 +18,7 @@ from __future__ import annotations
 import re
 import uuid
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 
 NPI_OID = "2.16.840.1.113883.4.6"
 LOINC_OID = "2.16.840.1.113883.6.1"
@@ -106,6 +106,66 @@ def to_iso(value: str | None) -> str | None:
         if m[7]:
             out += "Z" if m[7] in ("+0000", "-0000") else f"{m[7][:3]}:{m[7][3:]}"
     return out
+
+
+MONTHS = ("january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december")
+WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+_AND = r"(?:\s*,\s*|\s+)"
+_DOT = r"(?:\.\s*,?\s*|\s*,\s*|\s+)"
+_WEEKDAY = r"(?:(?P<weekday>mon|tues?|wed(?:nes)?|thu(?:rs?)?|fri|sat(?:ur)?|sun)(?:day)?" + _DOT + ")?"
+_US = [re.compile(_WEEKDAY + x, re.I) for x in (
+    r"(?P<month>\d{1,2})(?P<sep>[/-])(?P<day>\d{1,2})(?P=sep)(?P<year>\d{4}|\d\d)",
+    r"(?P<month>[a-z]{3,9})" + _DOT + r"(?P<day>\d{1,2})(?:st|nd|rd|th)?" + _AND + r"(?P<year>\d{4})")]
+_HL7 = re.compile(r"(\d{4})(?:(\d\d)(?:(\d\d)((?:\d{2,6}(?:\.\d+)?)?(?:[+-]\d{4})?))?)?")
+_ISO = re.compile(r"(\d{4})-(\d\d)(?:-(\d\d))?()")
+
+
+@dataclass
+class Day:
+    """A date as read: the day as ISO-8601 (with `partial`, also a year or a month)."""
+    iso: str
+    us: bool = False                     # written as people in the US do, not in HL7's form
+    weekday_fits: bool = True            # if a weekday is named
+    more: bool = False                   # a time or a zone came with it
+    rest: bool = False                   # something that is no date came after it
+
+
+def read_date(text: str, *, partial: bool = False, birth: bool = False) -> Day | None:
+    """A date in HL7's form (20261225), in ISO's (2026-12-25), or as people in the US write it, with the month first:
+    12/25/2026, 1-5-27, Friday, December 25, 2026. Anything else is None: a date is never guessed.
+
+    A year of two digits is in this century, so it is no use for a date of `birth`. That date tells two patients apart:
+    a day in HL7's or ISO's form is read there whatever stands after it, so that it is always compared."""
+    text, rest = text.strip(), False
+    m = _HL7.fullmatch(text) or _ISO.fullmatch(text)
+    if not m and birth and (start := re.match(r"\d{4}(-?)\d\d\1\d\d", text)):
+        m, rest = _HL7.fullmatch(start[0]) or _ISO.fullmatch(start[0]), True
+    if m:
+        parts = [x for x in m.groups()[:3] if x]
+        if len(parts) < 3 and not partial:
+            return None
+        found, number = Day("-".join(parts), more=bool(m[4]), rest=rest), [int(x) for x in parts] + [1, 1]
+    else:
+        m = next((x for x in (r.fullmatch(text) for r in _US) if x), None)
+        if not m or len(m["year"]) == 2 and birth:
+            return None
+        name = m["month"].lower()
+        months = [int(name)] if name.isdigit() else [
+            n for n, x in enumerate(MONTHS, 1) if name in (x, x[:3]) or name == "sept" and n == 9]
+        if not months:
+            return None
+        number = [int(m["year"]) + (2000 if len(m["year"]) == 2 else 0), months[0], int(m["day"])]
+        found = Day("{:04}-{:02}-{:02}".format(*number), us=True)
+    try:
+        day = date(*number[:3])
+    except ValueError:
+        return None
+    # A date of birth or of coverage in HL7's form need only exist: 99991231 is a usual "no end".
+    if (found.us or not partial) and not 1900 <= day.year <= 2100:
+        return None
+    if found.us and m["weekday"]:
+        found.weekday_fits = WEEKDAYS[day.weekday()].startswith(m["weekday"].lower())
+    return found
 
 
 @dataclass
@@ -267,8 +327,10 @@ class V2Message:
 
     @property
     def seen_by(self) -> str | None:
-        """TQ1-8 of a request: the day the patient should be seen by."""
-        return to_iso(self.get("TQ1", 8)[:8])
+        """TQ1-8 of a request: the day the patient should be seen by, or what stands there if it is not a day."""
+        value = next((x for x in (v.strip().replace('""', "") for v in self.get("TQ1", 8).split("~")) if x), "")
+        day = read_date(value)
+        return day.iso if day else value or None
 
     @property
     def appointment_id(self) -> tuple[str, str] | None:
