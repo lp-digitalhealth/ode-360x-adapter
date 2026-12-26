@@ -841,3 +841,75 @@ def test_what_else_is_said_about_the_insured_person(sent):
     result = adapter().handle_inbound(change(sent, row, "|".join(cells) + "\r" + "|".join(second)))
     assert "original order only: address, sex." in " ".join(result["loss_notes"])
     assert [e["resource"]["resourceType"] for e in result["bundle"]["entry"]].count("RelatedPerson") == 1            # one person, two insurances
+
+
+# ------------------------------------------------ what an order says about time and language
+def order_only(sent, *changes, attached: str = "letter") -> tuple[dict, dict, str]:
+    """The order with only a letter or a form: a person can read it, and the bridge can not."""
+    import base64
+    env = sent
+    for old, new in changes:
+        env = change(env, old, new)
+    doc = {"letter": {"id": "letter.txt", "mime_type": "text/plain", "content": "Please see this patient."},
+           "form": {"id": "form.pdf", "mime_type": "application/pdf", "encoding": "base64",
+                    "content": base64.b64encode(b"%PDF-1.4 a form").decode()},
+           "scan": {"id": "form.png", "mime_type": "image/png", "encoding": "base64",
+                    "content": base64.b64encode(b"\x89PNG a form").decode()}}[attached]
+    result = adapter().handle_inbound(env | {"documents": [doc]})
+    return one(result["bundle"], "ServiceRequest"), one(result["bundle"], "Patient"), " ".join(result["loss_notes"])
+
+
+SEEN_BY = "TQ1||||||||20270216"
+
+
+@pytest.mark.parametrize("attached", ["letter", "form", "scan"])
+@pytest.mark.parametrize("flag, want", [("U", "urgent"), ("Urgent", "urgent"), ("^urgent", "urgent"), ("UR^Urgent", "urgent"),
+                                        ("S", "stat"), ("A^ASAP^HL70485", "asap"), ("R", "routine")])
+def test_an_order_with_a_flag_and_no_note(sent, attached, flag, want):
+    sr, _, loss = order_only(sent, (SEEN_BY, f"{SEEN_BY}|{flag}"), attached=attached)
+    assert sr["priority"] == want and "no priority" not in loss and "does not know" not in loss
+    assert sr["occurrencePeriod"] == {"end": "2027-02-16"}
+
+
+@pytest.mark.parametrize("flag", ["TD14", "P^Preop", "5", "S^Routine"])
+def test_a_flag_that_is_not_known_is_named(sent, flag):
+    sr, _, loss = order_only(sent, (SEEN_BY, f"{SEEN_BY}|{flag}"))
+    assert "priority" not in sr and f'does not know: "{flag.replace("^", " ")}"' in loss
+
+
+def test_the_most_pressing_of_two_priorities(sent):
+    """The note says urgent."""
+    for flag, want in (("R", "urgent"), ("S", "stat")):
+        result = adapter().handle_inbound(change(sent, SEEN_BY, f"{SEEN_BY}|{flag}"))
+        assert one(result["bundle"], "ServiceRequest")["priority"] == want
+        assert "different priorities" in " ".join(result["loss_notes"])
+    assert order_only(sent, (SEEN_BY, f"{SEEN_BY}|R~U"))[0]["priority"] == "urgent"
+
+
+@pytest.mark.parametrize("value, zone, want, said", [
+    ("20270201093000-0500", "+0000", "2027-02-01T09:30:00-05:00", ""), ("202702010930", "-0500", "2027-02-01T09:30:00-05:00", ""),
+    ("20270201", "+0000", "2027-02-01", ""), ("202702010930", "", "2027-02-01", "no time zone"),
+    ("yesterday", "+0000", "2027-02-02T16:00:00Z", "not a time"), ("20270231", "+0000", "2027-02-02T16:00:00Z", "not a time")])
+def test_the_time_of_the_order(sent, value, zone, want, said):
+    sr, _, loss = order_only(sent, ("20270202160000+0000", f"20270202160000{zone}"), ("^ISO||||||||||2100000241", f"^ISO|||||||{value}|||2100000241"))
+    assert sr["authoredOn"] == want and said in loss
+
+
+def test_the_time_of_the_order_comes_before_that_of_the_note(sent):
+    result = adapter().handle_inbound(change(sent, "^ISO||||||||||2100000241", "^ISO|||||||20270201093000-0500|||2100000241"))
+    assert one(result["bundle"], "ServiceRequest")["authoredOn"] == "2027-02-01T09:30:00-05:00"
+    before = adapter().handle_inbound(sent)["bundle"]
+    assert one(result["bundle"], "DocumentReference")["date"] == one(before, "DocumentReference")["date"]     # the note's own
+
+
+PHONE = "^PRN^PH^^1^513^5550142"
+
+
+@pytest.mark.parametrize("value, want, said", [
+    ("en^English^ISO639", {"text": "English", "coding": [{"system": "urn:ietf:bcp:47", "code": "en"}]}, ""),
+    ("SP^Spanish", {"text": "Spanish"}, "without a code"), ("CH", {"text": "CH"}, "without a code")])
+def test_the_language_in_the_order(sent, value, want, said):
+    _, patient, loss = order_only(sent, (PHONE, f"{PHONE}||{value}"))
+    assert patient["communication"] == [{"language": want}] and said in loss
+    note = one(adapter().handle_inbound(change(sent, PHONE, f"{PHONE}||{value}"))["bundle"], "Patient")
+    assert note["communication"][0]["language"]["coding"][0]["code"] == "en"      # the note's own comes first

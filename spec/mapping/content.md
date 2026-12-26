@@ -49,7 +49,9 @@ Python: `python/ode_adapter/request_to_fhir.py`. Tested with the reference messa
 | Requested service, no code sent | `ServiceRequest.code.text` |
 | Reason for referral | `ServiceRequest.reasonCode` |
 | "Seen by" date (TQ1-8) | `ServiceRequest.occurrencePeriod.end` |
-| Priority | `ServiceRequest.priority`, from a code, or from a line that says only "Priority: urgent" (or routine, asap, stat) |
+| Priority | `ServiceRequest.priority`, from the order's flag (TQ1-9: R, A, S, U, UR or the word), from a code in the note, or from a line that says only "Priority: urgent" (or routine, asap, stat). If they differ, the most pressing one, and a loss note |
+| Time of the order (ORC-9) | `ServiceRequest.authoredOn`. Without it: the time of the note, else of the message |
+| Language (PID-15) | `Patient.communication.language`, if the note has none. A code only if the sender names ISO 639 |
 | Who wrote, sent and converted it | `Provenance.agent` (US Core provenance) |
 | Insurance (IN1) | Coverage in `ServiceRequest.insurance` |
 | Insured person, if not the patient (IN1-16, 18) | RelatedPerson, as `Coverage.subscriber` |
