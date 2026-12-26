@@ -246,6 +246,10 @@ def test_another_display_name_does_not_stop_a_result_that_fits():
     for name in ("Wilma Miller", "Wilma S.", "Al Smith"):
         assert "gives another name" in answer(finding({"reference": "Patient/p1", "display": name}), patient=me)[1]
     assert "another name" not in answer(finding({"reference": "Patient/p1", "display": "Dental patient"}), patient=me)[1]
+    for nobody in ("Patient of record", "Patient (self)", "Unknown patient"):
+        assert "another name" not in answer(finding({"display": nobody}))[1]
+    with pytest.raises(ValueError, match="different patients"):
+        answer(finding({"display": "Patient John Miller"}))
     assert "about a Device" in answer(finding({"reference": "Device/1", "display": "Autoclave Two"}), patient=me)[1]
     with pytest.raises(ValueError, match="another name"):
         answer(finding({"display": "Al Smith"}), patient=me)

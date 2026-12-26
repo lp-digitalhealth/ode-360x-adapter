@@ -13,7 +13,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: lp-digitalhealth/ohia-test-data
-          ref: 84ce0df573c710c8422877183c321935cc4271c1
+          ref: bcc56389b928b45d5fef3e1641c272e24bcebab1
           path: ohia-test-data
           sparse-checkout: 2026-CMS-Connectathon/360x
       - name: Smoke test (no dependencies)
@@ -31,7 +31,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: lp-digitalhealth/ohia-test-data
-          ref: 84ce0df573c710c8422877183c321935cc4271c1
+          ref: bcc56389b928b45d5fef3e1641c272e24bcebab1
           path: ohia-test-data
           sparse-checkout: 2026-CMS-Connectathon/360x
       # The guide the output must follow. Pinned: a new commit is a reviewed change here.

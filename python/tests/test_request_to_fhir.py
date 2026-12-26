@@ -213,12 +213,19 @@ def test_the_referral_itself(folder):
 
 
 @pytest.mark.parametrize("folder", REQUESTS)
-def test_every_reference_resolves_and_no_extension_is_added(folder):
+def test_every_reference_resolves_and_only_us_core_extensions_are_added(folder):
     b = convert(folder)["bundle"]
     urls = {e["fullUrl"] for e in b["entry"]}
     text = json.dumps(b)
     assert set(re.findall(r'"reference": "([^"]+)"', text)) <= urls
-    assert "xtension" not in re.sub(r'"(data|hash)": "[^"]*"', "", text)
+    # Angela was asked for her race and ethnicity, and declined. A plain letter has no place for that.
+    asked = [] if folder == "03c-request-plain-letter" else [
+        {"url": f"http://hl7.org/fhir/us/core/StructureDefinition/us-core-{what}", "extension": [
+            {"url": "ombCategory", "valueCoding": {"system": "http://terminology.hl7.org/CodeSystem/v3-NullFlavor", "code": "ASKU"}},
+            {"url": "text", "valueString": "Asked but unknown"}]} for what in ("race", "ethnicity")]
+    patient = next(e["resource"] for e in b["entry"] if e["resource"]["resourceType"] == "Patient")
+    assert patient.pop("extension", []) == asked
+    assert "xtension" not in re.sub(r'"(data|hash)": "[^"]*"', "", json.dumps(b))
 
 
 # ---------------------------------------------------------------- notes unlike the reference

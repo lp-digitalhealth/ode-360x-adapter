@@ -132,6 +132,13 @@ def klass(kind: str, want: str):
     return check
 
 
+def named_class(kind: str, want: dict):
+    def check(b, _):
+        found = next(c for c in every(b, "Coverage")[0]["class"] if c["type"]["coding"][0]["code"] == kind)
+        assert {k: v for k, v in found.items() if k != "type"} == want
+    return check
+
+
 def period(b, _):
     assert every(b, "Coverage")[0]["period"] == {"start": "2026-02-01", "end": "2028-01-31"}
 
@@ -184,7 +191,8 @@ ROWS = {
     "IN1-2": ({"IN1-2": "^Gold Plan"}, "", klass("plan", "Gold Plan")),
     "IN1-3": ({"IN1-3": "P1^^^&2.999.8&ISO^XX"}, "", lambda b, _: follow(b, every(b, "Coverage")[0]["payor"][0])["identifier"][0]["value"] == "P1" or pytest.fail("payer")),
     "IN1-4": ({"IN1-4": "Acme Health"}, "", lambda b, _: follow(b, every(b, "Coverage")[0]["payor"][0])["name"] == "Acme Health" or pytest.fail("payer")),
-    "IN1-8": ({"IN1-8": "G-1"}, "", klass("group", "G-1")),
+    "IN1-8": ({"IN1-8": "G-1"}, "", named_class("group", {"value": "G-1"})),
+    "IN1-9": ({"IN1-8": "G-1", "IN1-9": "Acme staff"}, "", named_class("group", {"value": "G-1", "name": "Acme staff"})),
     "IN1-12": ({"IN1-12": "20260201", "IN1-13": "20280131"}, "", period),
     "IN1-13": ({"IN1-12": "20260201", "IN1-13": "20280131"}, "", period),
     "IN1-16": ({"IN1-16": "Reed^Dana", "IN1-17": "PAR^Parent^HL70063"}, "", in1_16),
@@ -192,6 +200,13 @@ ROWS = {
     "IN1-36": ({"IN1-36": "M-5"}, "", in1_36),
     "Any other field": ({"PID-16": "M^Married", "PID-20": "DL-9", "OBR-13": "On dialysis"}, "", other),
 }
+
+
+@pytest.mark.parametrize("sent, want", [("P-9^Gold Plan", {"value": "P-9", "name": "Gold Plan"}), ("P-9", {"value": "P-9"}),
+                                        ("^Gold Plan", {"value": "Gold Plan", "name": "Gold Plan"})])
+def test_a_plan_has_its_number_and_its_name(sent, want):
+    b, loss = order({"IN1-2": sent})
+    named_class("plan", want)(b, loss)
 
 
 def test_every_row_of_the_table_has_a_test():

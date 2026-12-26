@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased — more for US Core (#50)
+- **Python:** a practice's own NPI is carried, and the prescriber of a drug with the date, if the sender names one.
+- **Python:** the name of an insurance group and the number of a plan are carried.
+- **Fixed, Python:** the number of an insurance group was also given as its name.
+- **Fixed, Python:** an answer about "Patient of record" or "Unknown patient" was refused as if it named another person.
+- **Build:** tests against `ohia-test-data` with the practices' NPIs.
+
 ## Unreleased — answers that go back to the doctor (#48)
 - **Fixed, Python:** a procedure that was not done, or was entered in error, was sent as if it was done.
 - **Fixed, Python:** problems, medications, allergies, reports, orders and most findings were left out of the answer
