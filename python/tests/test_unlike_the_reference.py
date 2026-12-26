@@ -732,3 +732,112 @@ def test_the_fingerprint_is_of_the_message_as_received():
     need_messages()
     a = adapter("01-request-coded")
     assert a.store.get(REFERRAL).received_sha256 == hashlib.sha256(raw("01-request-coded").encode()).hexdigest()
+
+
+# --------------------------------------------------------- the insured person
+def insured(sent, relation: str, name: str = "Brooks^Dana^R^^Ms.", born: str = "19481103") -> dict:
+    """The first insurance of the order, held by someone else."""
+    rows = sent["hl7v2"].replace("\n", "\r").split("\r")
+    at = next(i for i, r in enumerate(rows) if r.startswith("IN1|1|"))
+    row = rows[at].split("|")
+    row[16], row[17], row[18] = name, relation, born
+    rows[at] = "|".join(row)
+    result = adapter().handle_inbound(sent | {"hl7v2": "\r".join(rows)})
+    by_url = {e["fullUrl"]: e["resource"] for e in result["bundle"]["entry"]}
+    coverage = next(r for r in by_url.values() if r["resourceType"] == "Coverage")
+    who = coverage.get("subscriber", {})
+    return {"coverage": coverage, "relationship": coverage.get("relationship"), "display": who.get("display"),
+            "person": by_url.get(who.get("reference")), "loss": " ".join(result["loss_notes"])}
+
+
+@pytest.mark.parametrize("code, patient_is, insured_is", [
+    ("SPO^Spouse^HL70063", "spouse", "SPS"), ("PAR^Parent^HL70063", "child", "PRN"), ("MTH", "child", "MTH"), ("FTH", "child", "FTH")])
+def test_insurance_of_someone_else(sent, code, patient_is, insured_is):
+    got = insured(sent, code)
+    assert got["relationship"]["coding"][0]["code"] == patient_is
+    person = got["person"]
+    assert person["resourceType"] == "RelatedPerson" and person["birthDate"] == "1948-11-03"
+    assert person["name"] == [{"text": "Dana R Brooks", "family": "Brooks", "given": ["Dana", "R"], "prefix": ["Ms."]}]
+    assert person["relationship"][0]["coding"][0]["code"] == insured_is
+    assert person["patient"] == got["coverage"]["beneficiary"]
+
+
+def test_child_is_said_both_ways(sent):
+    """By the standard the insured person is the patient's child. Many senders mean that the patient is the child."""
+    got = insured(sent, "CHD^Child^HL70063")
+    assert got["relationship"] == {"text": "Child"} == got["person"]["relationship"][0]
+    assert "without saying who is whose" in got["loss"]
+
+
+def test_an_insured_person_without_a_relationship(sent):
+    got = insured(sent, "")
+    assert got["display"] == "Dana R Brooks" and got["person"] is None and "relationship" not in got["coverage"]
+    assert "Dana R Brooks" in got["loss"] and "original order only: date of birth." in got["loss"]
+
+
+@pytest.mark.parametrize("code, name, born", [("SEL^Self^HL70063", "", ""), ("sel^Self", "Brooks^Angela", "19680912"),
+                                              ("18", "BROOKS^ANGELA", ""), ("SEL", "Brooks^Angela Marie", "1968"), (" SEL ", '""', '""')])
+def test_the_patients_own_insurance(sent, code, name, born):
+    got = insured(sent, code, name=name, born=born)
+    assert got["person"]["resourceType"] == "Patient" and got["relationship"]["coding"][0]["code"] == "self"
+    assert "Insurance 1" not in got["loss"]
+
+
+def test_a_patient_is_not_their_own_relative(sent):
+    got = insured(sent, "OTH", name="Brooks^Angela", born="19680912")
+    assert got["person"] is None and "names the patient as the insured person" in got["loss"]
+
+
+def test_own_insurance_with_someone_elses_name(sent):
+    got = insured(sent, "SEL^Self^HL70063")
+    assert got["person"]["resourceType"] == "Patient"
+    assert "Dana R Brooks 19481103. Check this with the sender" in got["loss"]
+
+
+@pytest.mark.parametrize("name, want", [
+    ("Smith\\T\\Jones^Dana", {"text": "Dana Smith&Jones", "family": "Smith&Jones", "given": ["Dana"]}),
+    ("Brooks&van&Brooks^Dana~Other^One", {"text": "Dana Brooks", "family": "Brooks", "given": ["Dana"]}),
+    ("Brooks^Dana^^Jr", {"text": "Dana Brooks Jr", "family": "Brooks", "given": ["Dana"], "suffix": ["Jr"]})])
+def test_the_name_of_the_insured_person(sent, name, want):
+    assert insured(sent, "PAR^Parent^HL70063", name=name)["person"]["name"] == [want]
+
+
+def test_an_emptied_field_says_nothing(sent):
+    got = insured(sent, '""', name='""', born='""')
+    assert "subscriber" not in got["coverage"] and "relationship" not in got["coverage"] and '""' not in got["loss"]
+
+
+@pytest.mark.parametrize("born", ["1948-11-03", "194813", "19481332", "194"])
+def test_a_date_of_birth_that_can_not_be_read(sent, born):
+    got = insured(sent, "PAR^Parent^HL70063", born=born)
+    assert "birthDate" not in got["person"] and f'not a date: "{born}"' in got["loss"]
+
+
+@pytest.mark.parametrize("born, want", [("1948", "1948"), ("194811", "1948-11"), ("19481103120000-0500", "1948-11-03")])
+def test_a_date_of_birth_can_be_short_or_long(sent, born, want):
+    assert insured(sent, "PAR^Parent^HL70063", born=born)["person"]["birthDate"] == want
+
+
+def test_a_parent_with_the_patients_name(sent):
+    """The patient has no date of birth here, so nothing shows that they are one person."""
+    order = change(sent, "|19680912|F|", "||F|")
+    order = change(order, 'birthTime value="19680912"', 'birthTime nullFlavor="UNK"', document=True) if order.get("documents") else order
+    got = insured(order, "MTH^Mother^HL70063", name="Brooks^Angela", born="19400101")
+    assert got["person"]["resourceType"] == "RelatedPerson" and got["person"]["birthDate"] == "1940-01-01"
+
+
+def test_a_relationship_in_words_only(sent):
+    got = insured(sent, "^Parent")
+    assert got["person"]["relationship"] == [{"text": "Parent"}] and "does not say who that is" not in got["loss"]
+
+
+def test_what_else_is_said_about_the_insured_person(sent):
+    assert "in the original order only: date of birth." in insured(sent, "PAR^Parent^HL70063", name="")["loss"]
+    row = next(r for r in sent["hl7v2"].replace("\n", "\r").split("\r") if r.startswith("IN1|1|"))
+    cells = row.split("|") + [""] * 60
+    cells[16:20], cells[43] = ["Brooks^Dana", "PAR", "19481103", "1 Example Street"], "F"
+    second = [*cells]
+    second[1] = "2"
+    result = adapter().handle_inbound(change(sent, row, "|".join(cells) + "\r" + "|".join(second)))
+    assert "original order only: address, sex." in " ".join(result["loss_notes"])
+    assert [e["resource"]["resourceType"] for e in result["bundle"]["entry"]].count("RelatedPerson") == 1            # one person, two insurances

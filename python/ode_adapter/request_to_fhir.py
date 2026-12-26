@@ -24,7 +24,7 @@ from . import config, cow
 from .attachments import InboundAttachmentHandler
 from .ccda_to_fhir import (NS, _build_patient, _build_provenance, _entry, _q, _text, _urn,
                            extract_observation_media, oid_system, parse_cda)
-from .hl7v2 import NPI_OID, Party, Provider, V2Message, _component, is_npi, to_iso
+from .hl7v2 import NPI_OID, Party, Provider, V2Message, _component, is_npi, to_iso, unescape
 from .xdm import XdmDocument
 
 US_CORE = "http://hl7.org/fhir/us/core/StructureDefinition/us-core-"
@@ -32,6 +32,10 @@ TERMS = "http://terminology.hl7.org/CodeSystem/"
 CDA_PRIORITY = {"R": "routine", "UR": "urgent", "A": "asap", "S": "stat", "EM": "stat"}
 V2_PRIORITY = {"R": "routine", "A": "asap", "S": "stat"}
 RELATIONSHIP = {"SEL": "self", "SPO": "spouse", "CHD": "child", "PAR": "parent"}
+# IN1-17 says who the insured person is to the patient. Coverage.relationship says who the patient is to the
+# insured person. "Child" is in neither table: senders write it both ways.
+PATIENT_IS = {"SEL": "self", "SPO": "spouse", "PAR": "child", "MTH": "child", "FTH": "child"}
+INSURED_IS = {"SPO": ("SPS", "spouse"), "PAR": ("PRN", "parent"), "MTH": ("MTH", "mother"), "FTH": ("FTH", "father")}
 # HL7, C-CDA on FHIR, ConceptMap CF-NoKnownAllergies: a negated allergy with no substance.
 NO_KNOWN_ALLERGY = {"414285001": ("429625007", "No known food allergy"),
                     "416098002": ("409137002", "No known drug allergy"),
@@ -253,14 +257,62 @@ class _Request:
                     payer_id["system"] = oid_system(authority[1])
                 if get(3, 5):
                     payer_id["type"] = {"coding": [{"system": TERMS + "v2-0203", "code": get(3, 5)}]}
-            relation = get(17)
+            relation, said = get(17).strip().upper().replace('""', ""), (get(17, 2) or get(17)).strip().replace('""', "")
+            own = relation in ("SEL", "18") or said.casefold() == "self"
+            if (relation or said) and not own and relation not in PATIENT_IS:
+                self.loss.append(f"Insurance {n}: the order gives the relationship as \"{said}\", without saying who is "
+                                 "whose. Kept as the sender wrote it, without a code.")
+            subscriber = self._insured(row, own, relation, said, n)
             self._add_coverage(n, payer=get(4), payer_id=payer_id, plan=get(2, 2) or get(2),
                                member=get(36) or get(49), group=get(8), start=to_iso(get(12)),
-                               end=to_iso(get(13)), relationship=RELATIONSHIP.get(relation),
-                               relationship_text=get(17, 2) or relation)
+                               end=to_iso(get(13)), relationship="self" if own else PATIENT_IS.get(relation),
+                               relationship_text=said, subscriber=subscriber)
+
+    def _insured(self, row: list[str], own: bool, relation: str, said: str, n: int) -> dict | None:
+        """The insured person (IN1-16, 18), if that is not the patient. HL7 v2 to FHIR: `subscriber(RelatedPerson)`."""
+        name, when = _name_from_v2(row, 16), _part(row, 18, 1).replace('""', "")
+        day = re.match(r"(\d{4})(?:(\d\d)(\d\d)?)?(?!\d|-)|(\d{4})(\d\d)(\d\d)\d", when)        # HL7 v2 allows a year only
+        born = "-".join(x for x in day.groups() if x) if day else None
+        born = born if born and _real((born + "-01-01")[:10]) else None
+        patient = self.by_url[self.patient]
+        same_name = not name or _is_named(patient, name)
+        known = patient.get("birthDate")
+        same_day = bool(born and known and known.startswith(born))
+        if own:
+            if not same_name or born and known and not same_day:
+                self.loss.append(f"Insurance {n} is the patient's own, and gives the insured person as "
+                                 f"{' '.join(x for x in (name and name['text'], when) if x)}. Check this with the sender.")
+            return None
+        if when and not born:
+            self.loss.append(f"Insurance {n}: the insured person's date of birth is not a date: \"{when}\".")
+        if name and same_name and same_day:
+            self.loss.append(f"Insurance {n} names the patient as the insured person"
+                             + (f", with the relationship \"{said}\"" if said else "") + ". Check this with the sender.")
+            return None
+        left = [what for what, there in (("date of birth", born and not (name and said)), ("address", _part(row, 19, 1).replace('""', "")),
+                                         ("sex", _part(row, 43, 1).replace('""', ""))) if there]
+        if left:
+            self.loss.append(f"Insurance {n}: of the insured person, in the original order only: {', '.join(left)}.")
+        if not name:
+            return None
+        if not said:
+            self.loss.append(f"Insurance {n} names {name['text']} as the insured person, and does not say who that is to "
+                             "the patient.")
+            return {"display": name["text"]}
+        code = {"coding": [{"system": TERMS + "v3-RoleCode", "code": INSURED_IS[relation][0],
+                            "display": INSURED_IS[relation][1]}]} if relation in INSURED_IS else {"text": said}
+        return {"person": {"resourceType": "RelatedPerson", "_fullUrl": _urn(),
+                           "meta": {"profile": [US_CORE + "relatedperson"]}, "active": True, "patient": _ref(self.patient),
+                           "relationship": [code], "name": [name]} | ({"birthDate": born} if born else {})}
+
+    def _person_once(self, person: dict) -> str:
+        """Two insurances of the same person name one person."""
+        facts = lambda r: [r.get(k) for k in ("name", "birthDate", "relationship")]
+        return next((url for url, r in self.by_url.items() if r["resourceType"] == "RelatedPerson" and facts(r) == facts(person)),
+                    None) or self.add(person)
 
     def _add_coverage(self, n: int, *, payer="", payer_id=None, plan="", member="", group="", start=None,
-                      end=None, relationship=None, relationship_text="") -> None:
+                      end=None, relationship=None, relationship_text="", subscriber=None) -> None:
         if not payer or not member:
             self.loss.append(f"Insurance {n} names no {'member number' if payer else 'payer'}: "
                              "not carried as a Coverage; see the original document.")
@@ -281,6 +333,8 @@ class _Request:
             cov["relationship"] = {"text": relationship_text}
         if relationship == "self":
             cov["subscriber"] = _ref(self.patient)
+        elif subscriber:
+            cov["subscriber"] = _ref(self._person_once(subscriber["person"])) if "person" in subscriber else subscriber
         period = {k: v for k, v in (("start", start), ("end", end)) if v}
         if period:
             cov["period"] = period
@@ -956,7 +1010,8 @@ class _Request:
         self.add(sr)
         self.add(task)
         told = [e["fullUrl"] for e in self.entries if e["resource"]["resourceType"] in (
-            "ServiceRequest", "Task", "Condition", "MedicationRequest", "AllergyIntolerance", "DocumentReference", "Coverage", "List")]
+            "ServiceRequest", "Task", "Condition", "MedicationRequest", "AllergyIntolerance", "DocumentReference", "Coverage", "RelatedPerson",
+            "List")]
         self.add(self._provenance(told))
         return {"resourceType": "Bundle", "type": "transaction", "entry": self.entries}
 
@@ -1289,6 +1344,24 @@ def _contact(el) -> dict:
 
 def _part(row: list[str], field: int, component: int) -> str:
     return _component(row[field], component) if field < len(row) else ""
+
+
+def _name_from_v2(row: list[str], field: int) -> dict | None:
+    """A person's name (XPN): the first, if there are several."""
+    raw = (row[field] if field < len(row) else "").split("~")[0].split("^") + [""] * 5
+    raw[0] = raw[0].split("&")[0]                   # the family name's own parts, before "\\T\\" becomes "&"
+    family, first, second, suffix, prefix = (unescape(x).strip().replace('""', "") for x in raw[:5])
+    given = [g for g in (first, second) if g]
+    if not family and not given:
+        return None
+    return {"text": " ".join(x for x in (*given, family, suffix) if x)} | ({"family": family} if family else {}) | (
+        {"given": given} if given else {}) | ({"prefix": [prefix]} if prefix else {}) | ({"suffix": [suffix]} if suffix else {})
+
+
+def _is_named(patient: dict, name: dict) -> bool:
+    """The family name and the first given name: a second one is often left out, or in the same field."""
+    fold = lambda n: (n.get("family", "").casefold(), ((n.get("given") or [""])[0].split() or [""])[0].casefold())
+    return any(fold(n) == fold(name) for n in patient.get("name", []))
 
 
 def _patient_from_pid(v2: V2Message) -> dict:

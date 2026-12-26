@@ -10,6 +10,7 @@ import pytest
 
 from kidney import MESSAGES, REFERRAL, REQUESTS, adapter, envelope, need_messages, package, raw
 from ode_adapter import app as app_module, registry
+from ode_adapter.config import SYS_REFERRAL_ID
 from ode_adapter.engine import Adapter
 from ode_adapter.plugins.fhir.file_out import FileBackend
 
@@ -110,6 +111,67 @@ def test_writes_a_package_that_it_can_read(status, before, folder):
 
 
 # ------------------------------------------------------------------------- the file
+def test_later_files_say_whose_they_are(tmp_path):
+    """Two practices, one number. What is said later about each goes beside its own file."""
+    backend = FileBackend(output_dir=str(tmp_path))
+
+    def about(kind, practice, number=REFERRAL):
+        return {"entry": [{"resource": {"resourceType": kind, "identifier": [
+            {"system": SYS_REFERRAL_ID, "value": number}, {"system": f"urn:oid:{practice}", "value": number}]}}]}
+    names = [backend.submit_referral_bundle(about(kind, practice))["_file"] for kind, practice in (
+        ("ServiceRequest", "2.999.1"), ("ServiceRequest", "2.999.2"), ("Task", "2.999.2"), ("Task", "2.999.1"), ("Task", "2.999.2"))]
+    assert names == [f"{REFERRAL}.json", f"{REFERRAL}@2.999.2.json", f"{REFERRAL}@2.999.2.update-1.json",
+                     f"{REFERRAL}.update-1.json", f"{REFERRAL}@2.999.2.update-2.json"]
+    assert len(backend.find_by_referral(REFERRAL)) == 5
+    # without a request here: a referral that the dental side placed
+    names = [backend.submit_referral_bundle(about("Task", p, "D-1"))["_file"] for p in ("2.999.3", "2.999.4")]
+    assert names == ["D-1.update-1.json", "D-1@2.999.4.update-1.json"]
+
+
+def test_an_appointment_goes_beside_its_referral(tmp_path):
+    """Its own number comes from the dental side: that is no second practice."""
+    a = adapter(fhir=FileBackend(output_dir=str(tmp_path)))
+    a.handle_inbound(package("01-request-coded"))
+    a.handle_inbound(envelope(next(p.name for p in sorted(MESSAGES.iterdir()) if "booked" in p.name)))
+    assert sorted(p.name for p in tmp_path.iterdir()) == [f"{REFERRAL}.json", f"{REFERRAL}.update-1.json"]
+
+
+def _about(kind, number, practice=None):
+    ids = [{"system": SYS_REFERRAL_ID, "value": number}] + ([{"system": f"urn:oid:{practice}", "value": number}] if practice else [])
+    return {"entry": [{"resource": {"resourceType": kind, "identifier": ids}}]}
+
+
+def test_a_number_that_looks_like_a_later_file(tmp_path):
+    backend = FileBackend(output_dir=str(tmp_path))
+    for kind, number in (("ServiceRequest", "R"), ("Task", "R"), ("ServiceRequest", "R.update-1")):
+        backend.submit_referral_bundle(_about(kind, number, "2.999.1"))
+    assert len(backend.find_by_referral("R")) == 2 and len(backend.find_by_referral("R.update-1")) == 1
+
+
+def test_a_request_that_does_not_say_whose_it_is(tmp_path):
+    """Two referrals, whichever comes first."""
+    for first, second in ((None, "2.999.1"), ("2.999.1", None)):
+        folder = tmp_path / str(first)
+        backend = FileBackend(output_dir=str(folder))
+        for _ in range(2):                             # the second time, each replaces its own
+            for practice in (first, second):
+                backend.submit_referral_bundle(_about("ServiceRequest", "R", practice))
+            assert len(list(folder.iterdir())) == 2 == len(backend.find_by_referral("R"))
+
+
+def test_files_of_an_earlier_version_and_of_others(tmp_path, caplog):
+    backend = FileBackend(output_dir=str(tmp_path))
+    old = _about("Task", "R")["entry"] + _about("ServiceRequest", "R", "2.999.1")["entry"]      # the Task does not say whose
+    (tmp_path / "R.json").write_text(json.dumps({"entry": old}))
+    assert backend.submit_referral_bundle(_about("ServiceRequest", "R", "2.999.1"))["_file"] == "R.json"
+    for text in ("{}", "[]", "not json"):
+        (tmp_path / "Q.json").write_text(text)
+        assert backend.submit_referral_bundle(_about("Task", "Q", "2.999.1"))["_file"].startswith("Q.update-")
+    assert backend.submit_referral_bundle(_about("ServiceRequest", "Q", "2.999.1"))["_file"] == "Q@2.999.1.json"
+    assert (tmp_path / "Q.json").read_text() == "not json" and len(backend.find_by_referral("Q")) == 4
+    assert "Q.json can not be read" in caplog.text
+
+
 def test_one_file_for_each_referral(tmp_path):
     a = adapter(fhir=FileBackend(output_dir=str(tmp_path)))
     out = a.handle_inbound(package("01-request-coded"))
