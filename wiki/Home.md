@@ -3,12 +3,12 @@
 The front door for implementers and contributors.
 
 ## Navigation
-- **Start here**: what this is, and how it relates to the FHIR IG → `Overview` (page not written yet)
-- **Architecture**: ports & adapters, the three layers → `/spec/` and `/ARCHITECTURE.md`
-- **The contract** (all languages): `/spec/contract/`, `/spec/mapping/`
-- **Run it**: `Quick-Start` (page not written yet) → `docker/docker-compose.yml`
+- **Start here, and run it**: the usage guide → `/docs/ONBOARDING.md`
+- **Architecture**: parts, messages, data, security, decisions → `/ARCHITECTURE.md`
+- **The contract**: `/spec/contract/`, `/spec/mapping/`
+- **The demonstration in containers**: `docker/docker-compose.yml`
 - **Use cases**: `/spec/use-cases/` (UC01 head & neck cancer, UC03 pediatric)
-- **By language**: `python/` (reference) · `java/` · `dotnet/` · `node/` (demo UI)
+- **Code**: `python/` (the bridge) · `node/` (demo UI) · `java/`, `dotnet/` (out of scope, do not use)
 - **Contribute**: `/CONTRIBUTING.md`, conformance checklist, good-first-issues
 - **The IG**: link to the published HL7 FHIR IG (ODE) ← add URL when published
 

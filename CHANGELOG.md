@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased — a usage guide and an architecture document (#60)
+- **New:** `docs/ONBOARDING.md`, for the team that owns the bridge, a practice system that sends 360X and a dental system
+  that receives FHIR. `docs/bridge.env.example` holds the settings to start with.
+- **Rewritten:** `ARCHITECTURE.md`: parts, the way of each message, what is stored, installation, security, failures and decisions.
+- **Corrected:** the README said that every implementation satisfies `spec/`. Only the Python bridge is maintained.
+- **Known fault, now written down:** with HAPI, later status changes and the inbox do not work (#61).
+
 ## Unreleased — a code of an unknown system (#56)
 - **Fixed, Python:** a referral from the dental intake form labelled a diagnosis code as ICD-10-CM when it did not know the
   code's system, also SNOMED CT sent as `http://snomed.info/sct`. The same happened with services (CPT) and medications

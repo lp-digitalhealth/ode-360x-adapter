@@ -1,5 +1,7 @@
 # 360/ODE Adapter — OHIA Reference Implementation
 
+> **New here?** Start with the [usage guide](../docs/ONBOARDING.md). This page is the reference for developers.
+
 A bridging **edge server** between **IHE 360X** (closed-loop referral over Direct /
 XDM / HL7 v2 / C-CDA) and **ODE Native** (FHIR R4 realization of the Clinical Order
 Workflows framework, with oral-health profiles).
@@ -240,7 +242,7 @@ the dental system (ODE Native) is the Referral Recipient / COW Fulfiller.
 
 | Endpoint | Stands in for | Purpose |
 |---|---|---|
-| `POST /360x/inbound` | a Direct/XDM receiver | accept an XDM package (`application/zip`) or its content as a JSON envelope, drive ODE Native. **Needs the shared token.** The other addresses have no sign-in: do not publish them |
+| `POST /360x/inbound` | a Direct/XDM receiver | accept an XDM package (`application/zip`) or its content as a JSON envelope, drive ODE Native. **Always needs the shared token.** `/ode/*` and `/episodes*` need the same one, but only if it is set. Do not publish them |
 | `POST /ode/task-event` | a FHIR Subscription callback | accept an ODE Task change, emit outbound 360X |
 | `POST /ode/referral` | a dental PMS placing a referral | structured intake → FHIR Bundle → outbound `PCC-55` |
 | `POST /ode/appointment-event` | a scheduling event | emit outbound `PCC-60` / `PCC-61` |

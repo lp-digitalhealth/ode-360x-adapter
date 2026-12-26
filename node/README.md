@@ -50,8 +50,9 @@ docker compose -f docker/docker-compose.yml up --build
 # UI:   http://localhost:4000     bridge: :8000     HAPI FHIR: :8080/fhir
 ```
 
-This runs the bridge with `DRY_RUN=false`, so conversions are **written to HAPI** and
-the Inbox reads them **back from the server**.
+This runs the bridge with `DRY_RUN=false`, so conversions are **written to HAPI**. Reading them
+back in the Inbox does not work with HAPI yet, nor do later status changes
+([issue 61](https://github.com/lp-digitalhealth/ode-360x-adapter/issues/61)). Use option B to see the Inbox.
 
 **Option B — run the pieces directly (files, no FHIR server needed):**
 
