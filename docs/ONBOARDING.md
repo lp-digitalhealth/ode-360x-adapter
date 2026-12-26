@@ -412,7 +412,13 @@ A referral that names one patient in the message and another in a C-CDA note is 
 - An answer from a doctor is not compared with its own document.
 - An answer to a referral that the bridge does not know is accepted.
 
-**So a person compares name and date of birth with the original document before they act on a referral, an answer or a visit.** A cancellation gives only the name. If in doubt, call the doctor.
+**So a person checks the patient before they act:**
+
+| What came in | Compare |
+|---|---|
+| A referral | Name and date of birth in the FHIR with the original document |
+| An answer from a doctor | Name and date of birth in its document with **your own record of the patient you referred** |
+| A visit, a request to cancel | They give only the name. If in doubt, call the doctor |
 
 ### "How the bridge read this referral"
 
