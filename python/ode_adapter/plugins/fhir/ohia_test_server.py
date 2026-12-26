@@ -23,7 +23,7 @@ import logging
 import re
 from typing import Any
 
-from ... import config, cow
+from ... import answer_text, config, cow
 from ...config import settings
 from ...ports import BackendBadInput, BackendError
 from ...registry import register
@@ -222,8 +222,15 @@ class OhiaTestServerBackend(GenericR4Backend):
         return self._request("GET", url, headers={"Accept": "application/fhir+json"},
                              **kwargs).json()
 
+    @property
+    def fhir_address(self) -> str:
+        return self.fhir_base
+
+    def read(self, address: str) -> dict | None:
+        return None if self.dry_run else self._get(f"{self.fhir_base}/{address}")
+
     def fetch_results(self, task_id: str) -> list[dict]:
-        """GET {base}/fhir/{Type}/{id} for each Task.output reference."""
+        """GET {base}/fhir/{Type}/{id} for each Task.output reference, and for each medication on a list among them."""
         if self.dry_run:
             return []
         task = self.get_task(task_id)
@@ -233,7 +240,7 @@ class OhiaTestServerBackend(GenericR4Backend):
             m = _REF.match(ref)
             if m and not ref.startswith("urn:"):
                 out.append(self._get(f"{self.fhir_base}/{m.group(1)}/{m.group(2)}"))
-        return out
+        return answer_text.with_listed(out, self.read, self.fhir_address)
 
     def find_by_referral(self, referral_id: str) -> list[dict]:
         """Task and ServiceRequest by `identifier` (the server defines no `referral-id`

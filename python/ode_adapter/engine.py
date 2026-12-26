@@ -494,15 +494,18 @@ class Adapter:
         tx = state_machine.transaction(event, accepted=ep.accepted)
         documents: list[XdmDocument] = []
         if event in state_machine.WITH_DOCUMENT:
+            # A medication list only points to the medicines: read those that did not come with it.
+            on_record = request_to_fhir.patient_of(context.patient)
+            result_resources = answer_text.with_listed(result_resources or [], self.fhir.read, self.fhir.fhir_address,
+                                                       check=lambda res: _about_the_same_patient(patient, on_record, [res]))
             # Attachments (cases 2/3): pull via ARex and embed, or mint a capability link.
             prepared = attachments.prepare_outbound(
                 answer_text.everything(result_resources or [])[0], cfg=self.config, fetcher=self.fetcher,
                 links=self.links)
-            on_record = request_to_fhir.patient_of(context.patient)
             loss_notes += _about_the_same_patient(patient, on_record, result_resources or [])
             cda, cda_notes = fhir_to_ccda.build_consultation_note(
                 patient=(patient or {}) | {k: v for k, v in on_record.items() if v}, result_resources=result_resources or [],
-                interim=interim, attachments=prepared.attachments)
+                interim=interim, attachments=prepared.attachments, server=self.fhir.fhir_address)
             loss_notes = loss_notes + cda_notes + prepared.loss_notes
             documents.append(XdmDocument(id=f"{referral_id}-{tx}", mime_type="text/xml",
                                          content=cda))

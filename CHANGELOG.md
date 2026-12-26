@@ -14,6 +14,13 @@
 - **Specification:** a medication can be a `MedicationRequest` or a `MedicationStatement`, and a receiver looks in both. Provenance
   is recommended, not required.
 
+## Unreleased — medicines in a medication list (#57)
+- **Fixed, Python:** an answer that held only a medication list (`List`) left out the medicines on it, and only a loss note
+  said so. The bridge now reads them from the FHIR server.
+- **Python:** the doctor reads when a medicine on the list could not be read, was taken off the list or is known only by its
+  name, and that a list without any medicine does not by itself say that the patient takes none. A list's own title is shown.
+- A list with another code, such as medicines to avoid, is not read as medicines that the patient takes: it stays in a loss note.
+
 ## Unreleased — the guide's new version (#52)
 - **Build:** the bridge's output is checked against the guide as merged on 2026-12-26.
 - **Specification:** a dentist's diagnosis is text, kept as written. A SNOMED CT code beside it is optional. SNODENT is not

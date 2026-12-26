@@ -108,6 +108,19 @@ class GenericR4Backend(FhirBackend):
             resp.raise_for_status()
             return resp.json()
 
+    @property
+    def fhir_address(self) -> str:
+        return self.base_url
+
+    def read(self, address: str) -> dict | None:
+        if self.dry_run:
+            return None
+        import httpx
+        with httpx.Client(timeout=settings.request_timeout_seconds) as client:
+            resp = client.get(f"{self.base_url}/{address}")
+            resp.raise_for_status()
+            return resp.json()
+
     def find_by_referral(self, referral_id: str) -> list[dict]:
         """Live read: the resources the bridge wrote for this referral. In dry-run
         nothing was written, so there is nothing to read."""

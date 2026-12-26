@@ -85,6 +85,13 @@ class FhirBackend(ABC):
         """Result resources for a completed/updated Task. Optional."""
         return []
 
+    def read(self, address: str) -> dict | None:
+        """The resource at "Type/id" on this server. Optional: the default reads nothing. Raises if the server refuses."""
+        return None
+
+    # The address that stands before "Type/id" on this server: a full address elsewhere is not read from here.
+    fhir_address: str = ""
+
     # Where `find_by_referral` reads from, for people: fhir-server | file | dry-run.
     reads_from: str = "fhir-server"
     # Set to False when `update_task_status` and `update_request_status` write nothing (as the
