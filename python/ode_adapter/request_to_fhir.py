@@ -17,14 +17,15 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import json
 import re
 from datetime import date
 
 from . import config, cow
 from .attachments import InboundAttachmentHandler
-from .ccda_to_fhir import (NS, _build_patient, _build_provenance, _entry, _q, _text, _urn,
+from .ccda_to_fhir import (NS, SSN_OID, _build_patient, _build_provenance, _entry, _q, _text, _urn,
                            extract_observation_media, oid_system, parse_cda)
-from .hl7v2 import NPI_OID, Day, Party, Provider, V2Message, _component, is_npi, to_iso, read_date, unescape
+from .hl7v2 import NPI_OID, Day, Party, Provider, V2Message, _component, first_of, is_npi, to_iso, read_date, unescape
 from .xdm import XdmDocument
 
 US_CORE = "http://hl7.org/fhir/us/core/StructureDefinition/us-core-"
@@ -71,6 +72,15 @@ ABOUT_AN_ENTRY = {"33999-4", "11323-3", "445518008", "225773000", "SEV", "82606-
 TIMING_EVENTS = {"HS", "WAKE", "C", "CM", "CD", "CV", "AC", "ACM", "ACD", "ACV", "PC", "PCM", "PCD", "PCV"}   # the ones FHIR has
 UNITS_OF_TIME = ("s", "min", "h", "d", "wk", "mo", "a")
 READ_SEGMENTS = {"MSH", "PID", "IN1", "ORC", "TQ1", "OBR", "NTE", "DG1", "AL1"}
+CLINICAL = ("Condition", "MedicationRequest", "AllergyIntolerance")
+FACTS = (*CLINICAL, "Coverage", "RelatedPerson")
+# What can differ between two notes that say the same about a problem, a drug or an allergy.
+BESIDE_THE_FACT = ("identifier", "note", "recorder", "recordedDate", "requester", "authoredOn")
+# The fields that the bridge reads. Whatever else stands in these segments is told to a person, word for word.
+READ_FIELDS = {"PID": {1, 3, 5, 7, 8, 10, 11, 13, 15, 22}, "IN1": {1, 2, 3, 4, 8, 12, 13, 16, 17, 18, 36, 49}, "ORC": {1, 2, 9, 12},
+               "TQ1": {1, 6, 7, 8, 9, 10, 11, 14}, "OBR": {1, 2, 4, 16, 31}, "NTE": {1, 3}, "DG1": {1, 2, 3, 4}, "AL1": {1, 3, 5}}
+NUMBERS_OF_A_PERSON = {("PID", n) for n in (2, 4, 18, 19, 20, 21)}     # social security, driver's license: not repeated
+ONLY_THE_FIRST = {("ORC", 12): "ordering person", ("PID", 5): "name", ("PID", 11): "address", ("PID", 13): "phone number"}
 NOT_CODED = "Text as the sender wrote it. The sender gave no code, and the bridge added none."
 
 
@@ -83,12 +93,15 @@ def transform_request(documents: list[XdmDocument], *, referral_id: str,
     if not documents:
         raise ValueError("PCC-55 came with no document: a referral needs a note or a letter")
     trees = [parse_cda(d.content) if "xml" in d.mime_type else None for d in documents]
-    main = next((i for i, t in enumerate(trees) if t is not None), 0)
-    request = _Request(referral_id, v2, trees[main], documents[main])
+    # The referral note: the newest C-CDA that calls itself one, else the first with sections, else the first, else the first file.
+    notes = [i for i, t in enumerate(trees) if t is not None]
+    with_sections = [i for i in notes if trees[i].find("v3:component/v3:structuredBody", NS) is not None]
+    named = [i for i in with_sections if trees[i].find(f"v3:code[@code='{config.DOC_REFERRAL_NOTE}']", NS) is not None]
+    main = max(named, key=lambda i: _date(trees[i].find("v3:effectiveTime", NS)) or "", default=(with_sections or notes or [0])[0])
+    request = _Request(referral_id, v2, trees[main], documents[main],
+                       [(trees[i], documents[i]) for i in notes if i != main])
     for i, doc in enumerate(documents):
         request.attach(doc, trees[i], main=i == main)
-        if trees[i] is not None and i != main:
-            request.other_document(trees[i], doc)
     bundle = request.bundle(media_handler or InboundAttachmentHandler(config.settings))
     if loss_notes is not None:
         loss_notes.extend(request.loss)
@@ -96,7 +109,8 @@ def transform_request(documents: list[XdmDocument], *, referral_id: str,
 
 
 class _Request:
-    def __init__(self, referral_id: str, v2: V2Message | None, root, document: XdmDocument):
+    def __init__(self, referral_id: str, v2: V2Message | None, root, document: XdmDocument,
+                 others: list[tuple] = ()):
         self.referral_id, self.v2, self.root = referral_id, v2, root
         self.entries: list[dict] = []
         self.loss: list[str] = []           # for people: what is not in a structured field
@@ -108,7 +122,6 @@ class _Request:
         self.medications: list[str] = []    # what the patient takes now
         self.planned: list[dict] = []       # procedures in the plan section
         self.documents: list[str] = []
-        self.priority: str | None = None    # only what the note states
         self.noted = False                  # the note says something about how soon
         self._flag()
         self.ordered = self._ordered()
@@ -117,10 +130,14 @@ class _Request:
         # The day it was written, to tell what is over. A time without a zone still has a day.
         self.day = (_date(root.find("v3:effectiveTime", NS)) if root is not None else None) or (
             to_iso(v2.get("MSH", 7)[:8]) if v2 else None) or date.today().isoformat()
+        if others:                          # what was over when the newest note was written is over
+            self.day = max([self.day, *filter(None, (_date(t.find("v3:effectiveTime", NS)) for t, _ in others))])
+        self.further = False                # reading another note than the referral note
         self.sr_url = _urn()                # known now, so that the rest can point to it
         self.parents = {child: el for el in root.iter() for child in el} if root is not None else {}
         self.recorders: dict[tuple, str | None] = {}
         self.by_url: dict[str, dict] = {}
+        self.source: dict[str, str] = {}    # a fact -> the note it is from, if there are several
         self.organizations: dict[str, str] = {}     # name -> the first one with it
         self.named: dict[tuple, object] = {}    # a person's number -> where the document gives the name
         for tag in ("assignedEntity", "assignedAuthor"):
@@ -130,11 +147,19 @@ class _Request:
         self.patient = self.add(self._patient())
         self._people()
         self._coverage()
+        self.roots = [root] if root is not None else []
+        self.lists: list[tuple] = []        # with several notes: what each lists as taken, its time and name
+        self.signed: dict = {}              # another note -> who wrote it, and when
+        self.told_by: list[tuple] = []      # another note's author, and the facts in it
         if root is not None:
             self._sections()
-        if self.medications:
-            listed = cow.build_medication_list(referral_id, self.patient, self.medications)
-            self.support.append(_ref(self.add(listed | ({"date": self.written} if self.written else {}))))
+        if others:
+            self._all_notes(root, document, others)
+        for urls, written, title in self.lists or [(self.medications, self.written, "")]:
+            if urls:
+                listed = cow.build_medication_list(referral_id, self.patient, urls)
+                listed |= ({"date": written} if written else {}) | ({"note": [{"text": f"From {title}."}]} if title else {})
+                self.support.append(_ref(self.add(listed)))
         if v2:
             self._rest_of_the_order(v2)
 
@@ -143,12 +168,39 @@ class _Request:
         rows = lambda name: v2.segments.get(name, [])
         words = lambda row, n: _part(row, n, 2) or _part(row, n, 1)
         said = [f"Diagnosis: {words(r, 3) or _part(r, 4, 1)}" for r in rows("DG1")]
-        said += [f"Allergy: {words(r, 3)}" + (f" ({_part(r, 5, 1)})" if _part(r, 5, 1) else "") for r in rows("AL1")]
+        said += [f"Allergy: {words(r, 3)}" + (f" ({_as_read(r[5])})" if len(r) > 5 and _as_read(r[5]) else "") for r in rows("AL1")]
         if v2.note:
             said.insert(0, v2.note)
         if said:
             self._note("In the order", "\n".join(said))
             self.loss.append("The order carries notes, diagnoses or allergies of its own: carried as text in the note.")
+        service = v2.get("OBR", 4)
+        if service and _component(service, 1) != config.DOC_REFERRAL_NOTE and _as_read(service):
+            self._note("The service in the order", _as_read(service))
+            self.loss.append(f"The order names a service: \"{_as_read(service)}\". It is passed on as text.")
+        left = []
+        for name, read in READ_FIELDS.items():
+            for row in rows(name)[:1] if name in ("PID", "ORC", "TQ1", "OBR") else rows(name):
+                left += [f"{name}-{n}" + (" (a number, not repeated here)" if (name, n) in NUMBERS_OF_A_PERSON else f": {_all_of(x)}")
+                         for n, x in enumerate(row) if n and n not in read and _all_of(x)]
+        if left:
+            self.loss.append(f"The order says more that the bridge does not read: {'; '.join(left)}.")
+        for number, row in enumerate(rows("IN1"), 1):
+            more = [f"IN1-{n}: {_all_of(x)}" for n, x in enumerate(row) if n in READ_FIELDS["IN1"] and "~" in x and _all_of(x.split("~", 1)[1])]
+            if more:
+                self.loss.append(f"Insurance {number}: a field has more than one value. Only the first is read ({'; '.join(more)}).")
+        for (name, n), what in ONLY_THE_FIRST.items():
+            if len(said := [x for x in v2.get(name, n).split("~") if _all_of(x)]) > 1:
+                self.loss.append(f"The order gives more than one {what}. Only the first is read. The others: {'; '.join(map(_all_of, said[1:]))}.")
+        for cx in v2.get("PID", 3).split("~"):
+            if _part([cx], 0, 1) and not (_part([cx], 0, 4).split("&") + [""])[1]:
+                self.loss.append(f"A patient number in the order does not say who gave it with an OID: not carried ({_all_of(cx)}).")
+        coded = [x for x in v2.get("OBR", 31).split("~") if _component(x, 1) and _component(x, 2)]
+        if coded:
+            self.loss.append(f"The reason in the order has a code: {_all_of('~'.join(coded))}. Only its words are carried.")
+        for name in ("PID", "ORC", "OBR"):
+            if len(rows(name)) > 1:
+                self.loss.append(f"The order has more than one {name} segment. Only the first is read.")
         unread = sorted(set(v2.segments) - READ_SEGMENTS)
         if unread:
             self.loss.append(f"Parts of the order that the bridge does not read: {', '.join(unread)}.")
@@ -231,6 +283,10 @@ class _Request:
             known = {i["system"] for i in patient.get("identifier", [])}
             patient.setdefault("identifier", []).extend(
                 i for i in order.pop("identifier", []) if i["system"] not in known)
+            for key, what in (("address", "address"), ("telecom", "phone or email")):
+                new = [x for x in order.get(key, []) if patient.get(key) and not _is_among(x, patient[key])]
+                if new:
+                    self.loss.append(f"The order gives another {what} than the note: {'; '.join(' '.join(_words_in(x)) for x in new)}. The note's is carried.")
             for key, value in order.items():
                 patient.setdefault(key, value)
         if not patient.get("name"):
@@ -238,14 +294,24 @@ class _Request:
         if not {"family", "given"} & set(patient["name"][0]):
             del patient["meta"]             # US Core wants a family or given name; splitting one is a guess
         patient.setdefault("gender", "unknown")
-        if role is not None and any(role.find(f".//v3:{t}", NS) is not None
-                                    for t in ("raceCode", "ethnicGroupCode")):
-            self.loss.append("What the sender records about race and ethnicity (or that it was not answered) is in the "
-                             "original document only.")
+        self._background(patient, _background(self.root) if self.root is not None else {}, "note")
+        self._background(patient, _background_in_order(self.v2) if self.v2 else {}, "order")
         self.born = patient.get("birthDate", "")      # as it came: further documents are compared with it
         if "birthDate" in patient and not _whole(patient["birthDate"]):
             self.loss.append(f"The patient's date of birth in the document can not be read: \"{patient.pop('birthDate')}\".")
         return patient
+
+    def _background(self, patient: dict, said: dict, where: str) -> None:
+        """Race, ethnicity and birth sex, when the sender gives them. The first document that does is followed."""
+        mine = patient.get("extension", [])
+        for kind, extension in said.items():
+            there = next((x for x in mine if x["url"] == extension["url"]), None)
+            if there is None:
+                mine.append(extension)
+            elif _said_codes(there) != _said_codes(extension):
+                self.loss.append(f"The {where} says something else about the patient's {kind} than what is carried. Read both.")
+        if mine:
+            patient["extension"] = mine
 
     def _language(self, order: dict, patient: dict) -> None:
         """PID-15. A code only if the sender says that it is one of ISO 639, and it is: many systems have their own."""
@@ -280,7 +346,9 @@ class _Request:
         author = _read_person(find(".//v3:author/v3:assignedAuthor"), "assignedPerson",
                               "representedOrganization")
         if orderer and orderer.other_id:
-            self.loss.append(f"The number of {orderer.display() or 'the orderer'} ({orderer.other_id}) is not a US NPI: not carried.")
+            self.loss.append(f"The number of {orderer.display() or 'the orderer'} ({orderer.other_id}) is not a US NPI: not carried."
+                             if not _social_security(self.v2.get("ORC", 12)) and not _social_security(self.v2.get("OBR", 16)) else
+                             f"The number of {orderer.display() or 'the orderer'} is a social security number: not carried.")
         # The author wrote the note; who orders the referral is in the order (ORC-12). The two are one
         # person only when nothing says otherwise: a number is never lent to somebody else.
         wrote, asks = author["name"].get("family", ""), orderer.family if orderer else ""
@@ -362,6 +430,10 @@ class _Request:
             if (relation or said) and not own and relation not in PATIENT_IS:
                 self.loss.append(f"Insurance {n}: the order gives the relationship as \"{said}\", without saying who is "
                                  "whose. Kept as the sender wrote it, without a code.")
+            for f in (36, 49):
+                if _social_security(row[f] if f < len(row) else ""):
+                    row = [*row[:f], "", *row[f + 1:]]
+                    self.loss.append(f"Insurance {n}: the member's number is a social security number: not carried.")
             subscriber = self._insured(row, own, relation, said, n)
             self._add_coverage(n, payer=get(4), payer_id=payer_id, plan=get(2, 2) or get(2),
                                member=get(36) or get(49), group=get(8), start=self._covered("start", get(12), n),
@@ -465,7 +537,7 @@ class _Request:
             elif kind == "allergies":
                 self._clinical("allergies", title, words, self._facts(section, title), self._allergy)
             elif kind == "reason_for_referral":
-                self._reason(section, words)
+                self._reason(section, words, title)
             else:
                 if kind == "plan_of_treatment":
                     self.planned += [c for c in (_concept(p, words) for p in
@@ -481,21 +553,22 @@ class _Request:
         if text:
             self.notes.append(f"{title}\n{text}")
 
-    def _reason(self, section, words: "_Narrative") -> None:
-        lines = words.text.splitlines()
-        # Only a line that says nothing else is taken out of the text.
-        priority = re.compile(r"\s*priority:\s*(routine|urgent|asap|stat)\s*\.?\s*", re.I)
-        stated = [m for m in map(priority.fullmatch, lines) if m]
+    def _reason(self, section, words: "_Narrative", words_title: str) -> None:
+        # A word such as "urgent" is no priority: 360X says to turn it into a date, and only the sender can.
+        stated = re.search(r"^\s*priority:\s*(\S.*)$", words.text, re.I | re.M)
         coded = section.find("v3:entry//v3:priorityCode", NS)
-        code = (coded.get("code") or "").upper() if coded is not None else ""
-        if coded is not None and code not in CDA_PRIORITY and (said := coded.get("displayName") or _text(coded) or code):
-            self.loss.append(f"The note has a priority that FHIR has no word for: \"{said}\".")
-        self.noted = coded is not None or bool(stated)
-        self.priority = CDA_PRIORITY.get(code) or (
-            stated[0][1].lower() if stated else None)
-        text = "\n".join(x for x in lines if not priority.fullmatch(x)).strip() or words.text
-        if text:
-            self.reasons.append({"text": text})
+        said = [stated[1].strip()] if stated else []
+        if coded is not None and not coded.get("nullFlavor"):
+            code = (coded.get("code") or "").upper()
+            said.insert(0, coded.get("displayName") or _text(coded) or CDA_PRIORITY.get(code) or code)
+        said = [x for x in said if x]
+        if said:
+            self.noted = True
+            self.loss.append(f"The note says how soon in words: \"{said[0]}\". It is not carried as a priority: in 360X the date to be seen by says how urgent it is.")
+        if words.text and (self.reasons or self.further):
+            self._note(words_title, words.text)     # another note's reason is not this referral's
+        elif words.text:
+            self.reasons.append({"text": words.text})
 
     def _clinical(self, what: str, title: str, words: "_Narrative", found: list, build) -> None:
         """One resource for each entry; without entries, one for each line of the text."""
@@ -727,7 +800,7 @@ class _Request:
                "category": [_code(TERMS + "condition-category", "problem-list-item")],
                "code": code, "subject": _ref(self.patient), **dates}
         # What the patient does not have is no reason for the referral.
-        (self.support if verified == "refuted" else self.conditions).append(_ref(self.add(_mark(res, code))))
+        (self.support if verified == "refuted" or self.further else self.conditions).append(_ref(self.add(_mark(res, code))))
         if obs is not None:
             self._recorded(self.entries[-1]["resource"], obs, words, code["text"])
             self._unread(obs, code["text"], {_inside(obs, "observation", "33999-4")}, words)
@@ -1001,12 +1074,155 @@ class _Request:
                                relationship_text=relation)
 
     # ------------------------------------------------------- the original note
-    def other_document(self, tree, doc: XdmDocument) -> None:
-        """A second C-CDA is attached, and must be about the same patient. Its sections are not read."""
-        other = _build_patient(tree.find(".//v3:recordTarget/v3:patientRole", NS))
-        self.loss += _same_patient(other, self.entries[0]["resource"] | {"birthDate": self.born}, "two of the documents")
-        self.born = max(self.born, other.get("birthDate", ""), key=len)
-        self.loss.append(f"Only the first C-CDA is read. '{_text(tree.find('v3:title', NS)) or doc.id}' is attached as sent.")
+    def _all_notes(self, root, document: XdmDocument, others: list[tuple]) -> None:
+        """The other C-CDAs of the package. Each must be about the same patient, and is read like the first one.
+        Every fact says which note it is from. Only what is exactly the same is joined: a person decides what is true now."""
+        total = len(others) + 1
+        first = _title(root, document, 1, total)
+        self._name_the_note(self.entries, first)
+        days = {first: _date(root.find("v3:effectiveTime", NS))}
+        self.lists.append((self.medications, _time(root.find("v3:effectiveTime", NS)) or days[first], first))
+        main = self.root, self.parents, self.author, self.named, self.planned, self.recorders
+        self.further = True
+        for n, (tree, doc) in enumerate(others, 2):
+            other = _build_patient(tree.find(".//v3:recordTarget/v3:patientRole", NS))
+            self.loss += _same_patient(other, self.entries[0]["resource"] | {"birthDate": self.born}, "two of the documents")
+            self.born = max(self.born, other.get("birthDate", ""), key=len)
+            title = _title(tree, doc, n, total)
+            days[title] = _date(tree.find("v3:effectiveTime", NS))
+            self._contact_differs(other, title)
+            self._background(self.entries[0]["resource"], _background(tree), f"document {title}")
+            for tag in ("assignedEntity", "assignedAuthor"):
+                for el in tree.iter(_q(tag)):
+                    if el.find("v3:assignedPerson/v3:name", NS) is not None:
+                        self.named = self.named | {number: el for number in _numbers(el) if number not in self.named}
+            entries, loss, notes = len(self.entries), len(self.loss), len(self.notes)
+            # Who else recorded something is one person in every note; the author is looked up for each note.
+            hers = {main[2], self._resource(main[2]).get("practitioner", {}).get("reference")} if main[2] else set()
+            self.recorders = {k: u for k, u in self.recorders.items() if u and u not in hers}
+            self.planned, self.medications = [], []
+            self.author, practice = self._signer(tree, root)
+            written = _time(tree.find("v3:effectiveTime", NS))
+            self.signed[tree] = self.author, written
+            written = written or days[title]
+            self.root = tree
+            self.parents = {child: el for el in tree.iter() for child in el}
+            self._sections()
+            if self.planned:
+                self.loss.append(f"Planned procedures, not taken as the requested service: {'; '.join(p['text'] for p in self.planned)}.")
+            self._name_the_note(self.entries[entries:], title)
+            self.lists.append((self.medications, written, title))
+            self.told_by.append((self.author, practice, [e["fullUrl"] for e in self.entries[entries:] if e["resource"]["resourceType"] in FACTS]))
+            self.loss[loss:] = [f"In {title}: {x}" for x in self.loss[loss:]]
+            self.notes[notes:] = [f"From {title}: {x}" for x in self.notes[notes:]]
+            self.roots.append(tree)
+            self.root, self.parents, self.author, self.named, self.planned, self.recorders = main
+        self.further = False
+        self._join_the_same()
+        self._compare()
+        self._older(days)
+
+    def _signer(self, tree, root) -> tuple[str | None, str | None]:
+        """Who wrote another note, and for which practice. The author of the referral note only if the practice is the same."""
+        who, main = (_read_person(t.find(".//v3:author/v3:assignedAuthor", NS), "assignedPerson", "representedOrganization") for t in (tree, root))
+        same = who["npi"] == main["npi"] if who["npi"] and main["npi"] else bool(who["name"]) and who["name"] == main["name"]
+        if same and who["org"]["name"].casefold() in ("", main["org"]["name"].casefold()):
+            return self.author, self.practice
+        known = self.organizations.get(who["org"]["name"])
+        if known:
+            who["org"] = {"name": "", "oid": "", "contact": {}}
+        author, practice = self._person(who, None, Party())
+        if known and author:
+            self._resource(author)["organization"] = _ref(known)
+        return author or known, known or practice
+
+    def _contact_differs(self, other: dict, title: str) -> None:
+        """Another address, phone or language in a further note: said, not carried."""
+        patient = self.entries[0]["resource"]
+        for key, what in (("address", "address"), ("telecom", "phone or email"), ("communication", "language")):
+            new = [x for x in other.get(key, []) if not _is_among(x, patient.get(key, []))]
+            if new:
+                said = "; ".join(" ".join(_words_in(x)) for x in new)
+                self.loss.append(f"The patient has another {what} in {title}: {said}. " + (
+                    "The one of the referral note is carried." if patient.get(key) else "It is not carried."))
+
+    def _older(self, days: dict[str, str | None]) -> None:
+        """A list in an older note may be out of date. Whoever reads it as today's list is told."""
+        newest = max(filter(None, days.values()), default=None)
+        for title, day in days.items():
+            if day == newest:
+                continue
+            here = [r for u, r in self.by_url.items() if self.source.get(u) == title and (
+                r.get("status") == "active" or r.get("clinicalStatus", {}).get("coding", [{}])[0].get("code") == "active")
+                and not NOTHING.match((r.get("code") or r.get("medicationCodeableConcept")).get("text", ""))]
+            names = "; ".join(dict.fromkeys((r.get("code") or r.get("medicationCodeableConcept")).get("text", "") for r in here))
+            self.loss.append((f"{title} is older than the newest note, which is of {newest}." if day else f"{title} has no date.")
+                             + (f" Only this note gives as current: {names}. Check whether that is still so." if names else ""))
+
+    def _name_the_note(self, entries: list[dict], title: str) -> None:
+        for e in entries:
+            if e["resource"]["resourceType"] in CLINICAL:
+                e["resource"].setdefault("note", []).append({"text": f"From {title}."})
+                self.source[e["fullUrl"]] = title
+
+    def _join_the_same(self) -> None:
+        """A fact that two notes give in exactly the same way is carried once, and says that it is in both.
+        One difference, in a status, a date or a comment, and both stay."""
+        seen: dict[tuple, str] = {}
+        gone: dict[str, str] = {}
+        for url, title in list(self.source.items()):
+            res = self.by_url[url]
+            beside = [n["text"] for n in res.get("note", []) if n["text"] not in (f"From {title}.", NOT_CODED)
+                      and not n["text"].startswith("Recorded by the sender on ")]
+            fact = json.dumps([{k: v for k, v in res.items() if k not in BESIDE_THE_FACT}, beside], sort_keys=True)
+            first = seen.setdefault(fact, url)
+            if self.source[first] == title:
+                continue                    # the first one, or twice in one note: that is the sender's
+            when = res.get("recordedDate") or next((n["text"].split(" on ")[1].rstrip(".") for n in res.get("note", []) if n["text"].startswith("Recorded by the sender on ")), "")
+            who = self._resource(res["recorder"]["reference"]).get("name", [{}])[0] if res.get("recorder") else {}
+            who = who.get("text") or " ".join([*who.get("given", []), who.get("family", "")]).strip()
+            self.by_url[first]["note"].append({"text": f"The same in {title}" + (
+                ", recorded" + (f" by {who}" if who else "") + (f" on {when}" if when else "") if who or when else "") + "."})
+            self.by_url[first].setdefault("identifier", []).extend(
+                i for i in res.get("identifier", []) if i not in self.by_url[first].get("identifier", []))
+            if not self.by_url[first]["identifier"]:
+                del self.by_url[first]["identifier"]
+            gone[url] = first
+        self.entries = [e for e in self.entries if e["fullUrl"] not in gone]
+        self.lists = [([gone.get(u, u) for u in urls], written, title) for urls, written, title in self.lists]
+        self.conditions, self.support = ([r for r in refs if r["reference"] not in gone] for refs in (self.conditions, self.support))
+        self.told_by = [(author, practice, [u for u in urls if u not in gone]) for author, practice, urls in self.told_by]
+        for url in gone:
+            del self.source[url], self.by_url[url]
+
+    def _compare(self) -> None:
+        """The same problem, drug or allergy in more than one note: say so, and whether the notes agree."""
+        read = sum(t.find("v3:component/v3:structuredBody", NS) is not None for t in self.roots)
+        self.loss.append(f"The package has {len(self.roots)} notes. " + ("All are read. " if read == len(self.roots) else f"{read} of them can be read, the others hold only a file. ")
+                         + "Their lists stand beside each other, and each entry says which note it is from.")
+        allergies = {u: self.by_url[u] for u in self.source if self.by_url[u]["resourceType"] == "AllergyIntolerance"}
+        says = lambda r: r["code"].get("text", "").strip()
+        none = [f"\"{says(r)}\" in {self.source[u]}" for u, r in allergies.items() if NO_ALLERGIES.fullmatch(says(r))]
+        some = [f"\"{says(r)}\" in {self.source[u]}" for u, r in allergies.items() if not NOTHING.match(says(r))]
+        if none and some:
+            self.loss.append(f"The notes do not agree about allergies: {'; '.join(none + some)}. Check with the sender.")
+        same: dict[tuple, list] = {}
+        for url, title in self.source.items():
+            res = self.by_url[url]
+            what = res.get("code") or res.get("medicationCodeableConcept") or {}
+            for key in {(c["system"], c["code"]) for c in what.get("coding", [])} | {("", what.get("text", "").casefold())}:
+                if any(key):
+                    same.setdefault((res["resourceType"], *key), []).append((url, title))
+        told = set()
+        for found in same.values():
+            urls = tuple(url for url, _ in found)
+            if len({title for _, title in found}) < 2 or urls in told:
+                continue
+            told.add(urls)
+            res = [self.by_url[u] for u in urls]
+            what = res[0].get("code") or res[0]["medicationCodeableConcept"]
+            self.loss.append(f"{what.get('text') or what['coding'][0]['code']} stands in more than one note, "
+                             "and the notes do not say exactly the same about it. All are listed. Check with the sender which is right.")
 
     def attach(self, doc: XdmDocument, tree, *, main: bool) -> None:
         """The document as it came, and beside it the file it only wraps, if it does."""
@@ -1031,6 +1247,9 @@ class _Request:
                 self._note(title or "Letter", _decode(data).strip())
             elif kind == "application/pdf":
                 self.loss.append("The PDF is attached as sent. The bridge did not read its text.")
+            elif not (tree is not None and data is doc.data):
+                what = "image" if kind.startswith("image/") else f"file ({kind})"
+                self.loss.append(f"The {what} is attached as sent. The bridge did not read it.")
         if not code and main:
             code = {"coding": [{"system": config.SYS_LOINC, "code": config.DOC_REFERRAL_NOTE, "display": "Referral note"}]}
         res = {"resourceType": "DocumentReference", "_fullUrl": _urn(),
@@ -1054,10 +1273,11 @@ class _Request:
                 t.get("root", "").startswith("2.16.840.1.113883.10.20.22.1.") for t in tree.findall("v3:templateId", NS)):
             res["content"][0]["format"] = {"system": "http://ihe.net/fhir/ihe.formatcode.fhir/CodeSystem/formatcode",
                                            "code": "urn:hl7-org:sdwg:ccda-structuredBody:2.1"}
-        if self.written:
-            res["date"] = self.written
-        if self.author:
-            res["author"] = [_ref(self._writer(self.author))]
+        author, written = self.signed.get(tree, (self.author, self.written))
+        if written:
+            res["date"] = written
+        if author:
+            res["author"] = [_ref(self._writer(author))]
         visit = tree.find("v3:componentOf/v3:encompassingEncounter/v3:effectiveTime/v3:low", NS) if tree is not None else None
         if _time(visit):
             res["context"]["period"] = {"start": _time(visit)}
@@ -1082,8 +1302,6 @@ class _Request:
                 "businessStatus": cow.business_status_concept("referral-sent"),
                 "code": {"coding": [{"system": "http://hl7.org/fhir/CodeSystem/task-code", "code": "fulfill"}]},
                 "focus": _ref(self.sr_url), "for": _ref(self.patient)}
-        if self.priority:
-            sr["priority"] = task["priority"] = self.priority
         seen_by = v2.seen_by if v2 else None
         timed = bool(seen_by or v2 and v2.segments.get("TQ1"))
         if seen_by and not self._see_by():
@@ -1115,7 +1333,7 @@ class _Request:
         task["input"] = [{"type": {"text": "Referral document"}, "valueReference": _ref(u)} for u in self.documents]
         if self.notes:
             sr["note"] = [{"text": n} for n in self.notes]
-        media = extract_observation_media(self.root) if self.root is not None else []
+        media = [m for root in self.roots for m in extract_observation_media(root)]
         if media:
             self.loss += media_handler(media, {
                 "referral_id": self.referral_id, "patient_url": self.patient, "service_request_url": self.sr_url,
@@ -1128,22 +1346,26 @@ class _Request:
         told = [e["fullUrl"] for e in self.entries if e["resource"]["resourceType"] in (
             "ServiceRequest", "Task", "Condition", "MedicationRequest", "AllergyIntolerance", "DocumentReference", "Coverage", "RelatedPerson",
             "List")]
-        self.add(self._provenance(told))
+        others = {u for _, _, urls in self.told_by for u in urls}
+        self.add(self._provenance([u for u in told if u not in others], self.author, self.practice))
+        for author, practice, urls in self.told_by:
+            if urls:
+                self.add(self._provenance(urls, author, practice))
         return {"resourceType": "Bundle", "type": "transaction", "entry": self.entries}
 
-    def _provenance(self, told: list[str]) -> dict:
+    def _provenance(self, told: list[str], wrote: str | None, his: str | None) -> dict:
         """Who said it (the author and the practice), who sent it, and who put it into FHIR."""
         res = _build_provenance(told)
         practice = {"onBehalfOf": _ref(self.practice)} if self.practice else {}
         res["agent"][0] |= practice
         agent = lambda system, code, who: {"type": _code(system, code), "who": _ref(who)}
-        author = self._writer(self.author) if self.author else None
+        author = self._writer(wrote) if wrote else None
         if author:
-            res["agent"].append(agent(TERMS + "provenance-participant-type", "author", author) | ({} if author == self.practice else practice))
+            res["agent"].append(agent(TERMS + "provenance-participant-type", "author", author) | ({} if not his or author == his else {"onBehalfOf": _ref(his)}))
         if self.practice:
             res["agent"].append(agent("http://hl7.org/fhir/us/core/CodeSystem/us-core-provenance-participant-type",
                                       "transmitter", self.practice))
-        if self.author and self.practice:
+        if wrote and self.practice:
             res["meta"] = {"profile": [US_CORE + "provenance"]}
         return res
 
@@ -1177,6 +1399,75 @@ class _Request:
 # --------------------------------------------------------------------------- #
 # Small readers
 # --------------------------------------------------------------------------- #
+CDC_RACE = "2.16.840.1.113883.6.238"
+# The categories of the US government's list, with the CDC's own names: US Core refuses another name.
+RACES = {"1002-5": "American Indian or Alaska Native", "2028-9": "Asian", "2054-5": "Black or African American",
+         "2076-8": "Native Hawaiian or Other Pacific Islander", "2106-3": "White"}
+ETHNICITIES = {"2135-2": "Hispanic or Latino", "2186-5": "Not Hispanic or Latino"}
+NOT_KNOWN = {"UNK": "Unknown", "ASKU": "Asked but unknown", "OTH": "Other"}
+
+
+def _race_like(kind: str, categories: dict, said: list[tuple[str, str, str]]) -> dict:
+    """US Core's extension for race or ethnicity. A code only if it is from the CDC's list; the words always."""
+    parts, texts = [], []
+    known = any(code in categories for code, _, _ in said)
+    for code, name, system in dict.fromkeys(said):
+        if code in ("UNK", "ASKU") and not system:
+            if not known and not parts:
+                parts.append({"url": "ombCategory", "valueCoding": {"system": TERMS + "v3-NullFlavor", "code": code}})
+                texts.append(NOT_KNOWN[code])
+            continue
+        # In the CDC's list the ethnicities are 2133-7 to 2186-5. "Other race" (2131-1) is not in US Core's lists.
+        of_this_kind = re.fullmatch(r"\d{4}-\d", code) and ("2133" <= code[:4] <= "2186") == (kind == "ethnicity")
+        if system == CDC_RACE and of_this_kind and code not in ("2131-1", "2133-7", "1000-9"):
+            parts.append({"url": "ombCategory" if code in categories else "detailed",
+                          "valueCoding": {"system": "urn:oid:" + CDC_RACE, "code": code} | ({"display": categories[code]} if code in categories else {})})
+        if name or code:
+            texts.append(name or categories.get(code, code))
+    if kind == "ethnicity":                 # US Core allows one category here
+        first = next((x for x in parts if x["url"] == "ombCategory"), None)
+        parts = [x for x in parts if x["url"] != "ombCategory" or x is first]
+    if not texts:
+        return {}
+    return {kind: {"url": US_CORE + kind, "extension": [*parts, {"url": "text", "valueString": ", ".join(dict.fromkeys(texts))}]}}
+
+
+def _background(tree) -> dict:
+    """What a C-CDA says about race, ethnicity and birth sex. "No information" is not carried."""
+    def said(tag: str) -> list:
+        found = [e for ns in ("urn:hl7-org:v3", "urn:hl7-org:sdtc")
+                 for e in tree.findall(f"v3:recordTarget/v3:patientRole/v3:patient/{{{ns}}}{tag}", NS)]
+        return [(e.get("code") or e.get("nullFlavor") or "", e.get("displayName") or "", e.get("codeSystem") or "")
+                for e in found if e.get("code") or e.get("nullFlavor") in ("UNK", "ASKU")]
+    out = _race_like("race", RACES, said("raceCode")) | _race_like("ethnicity", ETHNICITIES, said("ethnicGroupCode"))
+    for o in tree.iter(_q("observation")):
+        value = o.find("v3:value", NS)
+        if _is(o, "76689-9") and value is not None and not _negated(o):
+            code = value.get("code") or value.get("nullFlavor")
+            if code in ("M", "F", *NOT_KNOWN):
+                out["birth sex"] = {"url": US_CORE + "birthsex", "valueCode": code}
+    return out
+
+
+def _background_in_order(v2: V2Message) -> dict:
+    """PID-10 and PID-22. HL7 v2.5.1 suggests the CDC's codes for both, as table 0005 and 0189."""
+    def said(n: int) -> list:
+        rows = [[x.strip() for x in ([unescape(c) for c in r.split("^")] + ["", "", ""])[:3]] for r in v2.get("PID", n).split("~")]
+        return [(code, name, CDC_RACE if system.upper() in ("CDCREC", "HL70005", "HL70189") else system)
+                for code, name, system in rows if (code or name) and code != '""']
+    return _race_like("race", RACES, said(10)) | _race_like("ethnicity", ETHNICITIES, said(22))
+
+
+def _said_codes(extension: dict) -> set:
+    return {x["valueCoding"]["code"] for x in extension.get("extension", []) if x["url"] == "ombCategory"} or {extension.get("valueCode")}
+
+
+def _title(tree, doc: XdmDocument, n: int, total: int) -> str:
+    """How a person finds the note again: its title, its day, and its place in the package."""
+    day = _date(tree.find("v3:effectiveTime", NS))
+    return f"\"{_text(tree.find('v3:title', NS)) or doc.id}\"" + (f" of {day}" if day else "") + f" (note {n} of {total})"
+
+
 class _Narrative:
     """The text of one section, as lines: a list item, a table row or a paragraph each."""
 
@@ -1459,13 +1750,13 @@ def _contact(el) -> dict:
 
 
 def _part(row: list[str], field: int, component: int) -> str:
-    return _component(row[field], component) if field < len(row) else ""
+    return _component(first_of(row[field]), component) if field < len(row) else ""
 
 
 def _as_read(field: str) -> str:
     """What a person would read in a coded field: each code, name and text once, without the names of the code lists."""
     read = []
-    for repetition in field.split("~"):
+    for repetition in map(_no_number, field.split("~")):
         parts = [unescape(x).strip().replace('""', "") for x in repetition.split("^")]
         words = " ".join(dict.fromkeys(x for n, x in enumerate(parts, 1) if x and n not in (3, 6, 7, 8)))
         if words:
@@ -1473,9 +1764,48 @@ def _as_read(field: str) -> str:
     return ", ".join(read)
 
 
+SOCIAL_SECURITY = re.compile(r"(?<!\d)\d{3}-\d{2}-\d{4}(?!\d)")
+
+
+def _no_number(repetition: str) -> str:
+    """Without a social security number: a dentist does not need it, and it must not stand in a log or a note."""
+    parts = re.split(r"[\^&]", repetition)
+    if SSN_OID in parts or "SS" in (x.strip().upper() for x in parts):
+        return "a social security number, not repeated here"
+    return SOCIAL_SECURITY.sub("(a social security number, not repeated here)", repetition)
+
+
+def _social_security(field: str) -> bool:
+    """Whether the first repetition of a field (CX, XCN) is one."""
+    first = first_of(field)
+    return bool(first) and _no_number(first).startswith("a social")
+
+
+def _is_among(new: dict, known: list[dict]) -> bool:
+    """The same phone, email, address or language, also if one of the two says less, such as no country."""
+    def plain(x: dict) -> set[str]:
+        said = re.sub(r"\busa\b", "us", " ".join(_words_in(x)).casefold())        # HL7 v2 writes USA, a C-CDA US
+        digits = re.sub(r"\D", "", said)
+        return {digits[-10:]} if x.get("system") == "phone" and len(digits) >= 10 else set(re.findall(r"\w+", said))
+    return any(plain(new) <= plain(x) or plain(x) <= plain(new) for x in known)
+
+
+def _words_in(x) -> list[str]:
+    """The words of an address, a phone or a language, for a person."""
+    if isinstance(x, dict):
+        return [w for k, v in x.items() if k not in ("system", "use") for w in _words_in(v)]
+    return [w for y in x for w in _words_in(y)] if isinstance(x, list) else [str(x)]
+
+
+def _all_of(field: str) -> str:
+    """Every part of a field, for one that the bridge does not read: it can be a name, an address or a number."""
+    return ", ".join(x for x in (" ".join(y for y in (unescape(c).strip().replace('""', "") for c in r.split("^")) if y)
+                                 for r in map(_no_number, field.split("~"))) if x)
+
+
 def _name_from_v2(row: list[str], field: int) -> dict | None:
     """A person's name (XPN): the first, if there are several."""
-    raw = (row[field] if field < len(row) else "").split("~")[0].split("^") + [""] * 5
+    raw = first_of(row[field] if field < len(row) else "").split("^") + [""] * 5
     raw[0] = raw[0].split("&")[0]                   # the family name's own parts, before "\\T\\" becomes "&"
     family, first, second, suffix, prefix = (unescape(x).strip().replace('""', "") for x in raw[:5])
     given = [g for g in (first, second) if g]
@@ -1496,27 +1826,29 @@ def _patient_from_pid(v2: V2Message) -> dict:
     for cx in v2.get("PID", 3).split("~"):
         value, authority = (_part([cx], 0, n) for n in (1, 4))
         oid = (authority.split("&") + ["", ""])[1]
-        if value and oid:
+        if value and oid and oid != SSN_OID and _part([cx], 0, 5).strip().upper() != "SS":
             out["identifier"].append({"system": oid_system(oid), "value": value})
-    family, given = v2.get("PID", 5, 1), v2.get("PID", 5, 2)
-    if family:
-        out["name"] = [{"family": family} | ({"given": [given]} if given else {})]
+    name = _name_from_v2(["", v2.get("PID", 5)], 1)
+    if name and "family" in name:
+        out["name"] = [{k: v for k, v in name.items() if k != "text"}]
     birth = read_date(v2.get("PID", 7, 1), partial=True, birth=True)
     if birth:
         out["birthDate"] = birth.iso
-    sex = {"M": "male", "F": "female", "O": "other", "U": "unknown"}.get(v2.get("PID", 8))
+    sex = {"M": "male", "F": "female", "O": "other", "U": "unknown"}.get(v2.get("PID", 8, 1))
     if sex:
         out["gender"] = sex
     address = {k: v2.get("PID", 11, n) for k, n in (("city", 3), ("state", 4), ("postalCode", 5), ("country", 6))
                if v2.get("PID", 11, n)}
     if v2.get("PID", 11, 1):
-        address["line"] = [v2.get("PID", 11, 1)]
+        address["line"] = [x for x in (v2.get("PID", 11, 1), v2.get("PID", 11, 2)) if x]
     if address:
         out["address"] = [address]
     number = "-".join(x for x in (v2.get("PID", 13, 6), v2.get("PID", 13, 7)) if x) or v2.get("PID", 13, 1)
     if number:
         use = {"PRN": "home", "WPN": "work", "PRS": "mobile"}.get(v2.get("PID", 13, 2))
         out["telecom"] = [{"system": "phone", "value": number} | ({"use": use} if use else {})]
+    if v2.get("PID", 13, 4):
+        out.setdefault("telecom", []).append({"system": "email", "value": v2.get("PID", 13, 4)})
     return out
 
 
