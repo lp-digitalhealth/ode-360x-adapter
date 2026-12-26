@@ -11,9 +11,12 @@ Outbound (ODE Native Task change -> medical 360X):
 """
 from __future__ import annotations
 
+import functools
+import hashlib
+import re
+import threading
 import uuid
 from dataclasses import dataclass
-import re
 from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import quote
@@ -21,11 +24,11 @@ from urllib.parse import quote
 from . import (attachments, ccda_to_fhir, cow, fhir_to_ccda, hl7v2, referral_fhir,
                registry, request_to_fhir, state_machine)
 from .capability_links import CapabilityLinks, LinkExpired, LinkInvalid
-from .config import (APPOINTMENT_TYPES, DECLINE_REASONS, NOSHOW_REASONS, SYS_NPI, Settings,
+from .config import (APPOINTMENT_TYPES, DECLINE_REASONS, NOSHOW_REASONS, SYS_NPI, SYS_REFERRAL_ID, Settings,
                      settings as _global_settings)
 from .ports import (ContentFetcher, ContentPublisher, FhirBackend, IheCodec,
                     IheOutboundTransport)
-from .stores import CorrelationStore, Directory, Episode
+from .stores import CorrelationStore, Directory, Episode, SqliteStore
 from .xdm import InboundEnvelope, OutboundEnvelope, XdmDocument
 
 
@@ -40,6 +43,18 @@ class Retrieval:
     filename: str | None = None
 
 
+def _one_at_a_time(handler):
+    """Two events about one referral wait for each other: each reads its record, and saves it."""
+    @functools.wraps(handler)
+    def wrapped(self, *args, **kw):
+        about = kw.get("referral_id") or (args[0] if args else kw.get("task"))
+        if isinstance(about, dict):
+            about = _referral_id_from_task(about)
+        with self.referral_lock(about):
+            return handler(self, *args, **kw)
+    return wrapped
+
+
 class Adapter:
     def __init__(self, fhir: FhirBackend, codec: IheCodec,
                  outbound: IheOutboundTransport,
@@ -52,7 +67,8 @@ class Adapter:
         self.fhir = fhir
         self.codec = codec
         self.outbound = outbound
-        self.store = store or CorrelationStore()
+        self.store = store if store is not None else CorrelationStore()
+        self._locks = [threading.RLock() for _ in range(64)]
         self.directory = directory or Directory()
         self.config = config or _global_settings
         self.fetcher = fetcher          # ARex consumer (outbound cases 2/3)
@@ -76,7 +92,12 @@ class Adapter:
                                  cfg.capability_link_ttl_days)
                  if cfg.bridge_public_base_url else None)
         return cls(fhir=fhir, codec=codec, outbound=outbound, fetcher=fetcher,
-                   publisher=publisher, links=links, config=cfg)
+                   publisher=publisher, links=links, config=cfg,
+                   store=(SqliteStore(cfg.store_file, cfg.store_keep_days) if cfg.store_file
+                          else CorrelationStore(cfg.store_keep_days)))
+
+    def referral_lock(self, referral_id: str):
+        return self._locks[hash(referral_id) % len(self._locks)]
 
     # ----------------------------- INBOUND ------------------------------- #
     def handle_inbound(self, raw: bytes | str | dict) -> dict:
@@ -96,28 +117,34 @@ class Adapter:
         if not v2.referral_id:
             raise ValueError("the message carries no referral id "
                              "(ORC-2, or SCH-26 for an appointment)")
-        if event == "request":
-            result = self._inbound_referral_request(env, v2)
-        elif event == "cancel-request":
-            result = self._inbound_cancel_request(v2)
-        else:
-            result = self._inbound_reply(env, v2, event)
-        if env.transaction and result["transaction"] != env.transaction:
-            ep = self.store.get(v2.referral_id, v2.referral_authority)
-            if ep:
-                ep.note(f"the envelope said {env.transaction}; the message is "
-                        f"{result['transaction']} ({event})")
+        with self.referral_lock(v2.referral_id):
+            if event == "request":
+                result = self._inbound_referral_request(env, v2)
+            elif event == "cancel-request":
+                result = self._inbound_cancel_request(v2)
+            else:
+                result = self._inbound_reply(env, v2, event)
+            if env.transaction and result["transaction"] != env.transaction:
+                ep = self.store.get(v2.referral_id, v2.referral_authority)
+                if ep:
+                    ep.note(f"the envelope said {env.transaction}; the message is "
+                            f"{result['transaction']} ({event})")
+                    self.store.save(ep)
         return result
 
     def _inbound_referral_request(self, env: InboundEnvelope, v2: hl7v2.V2Message) -> dict:
         referral_id = v2.referral_id
         known = self.store.get(referral_id, v2.referral_authority)
         known = known if known and known.context else None
-        if known and known.received == v2.raw:           # the same message again: nothing new to write
+        fingerprint = hashlib.sha256(v2.raw.encode("utf-8", "surrogatepass")).hexdigest()
+        if known and known.received_sha256 == fingerprint:   # the same message again: nothing new to write
             known.note("PCC-55 received again; nothing changed")
+            self.store.save(known)
             return {"referral_id": referral_id, "transaction": "PCC-55", "event": "request", "action": "already_received",
                     "task_id": known.task_id, "service_request_id": known.service_request_id,
-                    "loss_notes": known.loss_notes} | ({"file": known.file} if known.file else {})
+                    "loss_notes": [f"Received before. The {known.loss_count} notes on what could not be carried "
+                                   "were in the first answer; the bridge does not keep them."]
+                    if known.loss_count else []} | ({"file": known.file} if known.file else {})
         if known and (known.accepted or known.cancellation or known.status not in ("requested", "received")):
             raise ValueError(f"referral {referral_id} is already under way ({known.business_status or known.status}): "
                              "a new request with the same number would put it back to the start")
@@ -129,12 +156,13 @@ class Adapter:
             loss_notes=loss_notes)
         _stamp_provenance(bundle)
 
+        _say_whose(_produced(bundle), referral_id, v2.referral_authority)
         result = self.fhir.submit_referral_bundle(bundle)
         receipt = result.pop("_receipt", None) if isinstance(result, dict) else None
         written = result.pop("_file", None) if isinstance(result, dict) else None
         task_id, sr_id = _ids_from_response(result)
 
-        ep = self.store.create(Episode(
+        ep = Episode(
             referral_id=referral_id,
             direct_message_id=env.direct_message_id,
             submission_set_id=env.submission_set_id,
@@ -142,17 +170,12 @@ class Adapter:
             recipient_direct_address=env.recipient_direct_address,
             task_id=task_id, service_request_id=sr_id, status="requested",
             business_status="referral-sent", initiated_by="medical",
-            context=v2.context(), received=v2.raw, file=written,
-            history=list(known.history) if known else []))
-        # Cache the referral FHIR so the receiving side's inbox shows the full
-        # diagnose/treat/bill dataset the C-CDA carried (providers, coverage, dx...).
-        ep.add_to_inbox(_produced(bundle))
-        ep.add_loss_notes(loss_notes)
-        ep.manifest_ids.extend(handler.manifest_ids)
-        if receipt:
-            ep.receipt_id = receipt.get("id")
-            ep.receipt = {"id": receipt.get("id"), "state": "submitted"}
+            context=v2.context(), received_sha256=fingerprint, file=written,
+            loss_count=len(loss_notes), manifest_ids=list(handler.manifest_ids),
+            receipt_id=receipt.get("id") if receipt else None,
+            history=list(known.history) if known else [])
         ep.note(f"PCC-55 received; Task {task_id} created (requested)")
+        self.store.save(ep)
         return {"referral_id": referral_id, "transaction": "PCC-55", "event": "request",
                 "task_id": task_id,
                 "service_request_id": sr_id, "bundle": bundle, "ode_response": result,
@@ -176,8 +199,7 @@ class Adapter:
             patient_name=v2.patient_name,
             requester=(orderer.display() if orderer else "") or v2.sender.name,
             reason=v2.status_reason)
-        if re.fullmatch(r"[0-2](\.\d+)+", v2.referral_authority or ""):    # who gave the number
-            task["identifier"].append({"system": f"urn:oid:{v2.referral_authority}", "value": referral_id})
+        _say_whose([task], referral_id, (ep.authority if ep else None) or v2.referral_authority)
         response = self.fhir.submit_referral_bundle(_wrap_bundle([task]))
         if not ep:                       # not known here (for example after a restart): the request is still kept
             return {**out, "action": "cancellation_no_episode", "resources": [task],
@@ -187,18 +209,18 @@ class Adapter:
         ep.cancellation_task_id, _ = _ids_from_response(response)
         ep.cancellation = "requested"
         ep.note("PCC-58 received: the sender asks to cancel; waiting for the receiver")
-        ep.add_to_inbox([{**task, "id": ep.cancellation_task_id}])
+        self.store.save(ep)
         return {**out, "action": "cancellation_requested", "task_id": ep.task_id,
                 "cancellation_task_id": ep.cancellation_task_id, "resources": [task]}
 
     # -------------------- INBOUND: reply ingestion (mirror) --------------- #
     def _inbound_reply(self, env: InboundEnvelope, v2: hl7v2.V2Message, event: str) -> dict:
         """Project the receiver's answer onto the Task and ServiceRequest, write the
-        resulting FHIR, and cache it for the harness inbox. Used whenever *this* side
+        resulting FHIR. Used whenever *this* side
         placed the referral."""
         referral_id = v2.referral_id
         ep = (self.store.get(referral_id, v2.referral_authority)
-              or self._orphan_episode(env, referral_id))
+              or self._orphan_episode(env, v2))
         _same_patient_as_the_request(ep, v2)
         tx = state_machine.transaction(event, accepted=ep.accepted)
         decision = state_machine.REPLIES[event]
@@ -215,8 +237,9 @@ class Adapter:
             bundle = ccda_to_fhir.transform_consultation_note(
                 cda, referral_id=referral_id, interim=(event == "interim"))
             _stamp_provenance(bundle)
-            self.fhir.submit_referral_bundle(bundle)
             produced = _produced(bundle)
+            _say_whose(produced, referral_id, ep.authority)
+            self.fhir.submit_referral_bundle(bundle)
             if note:                     # the sender's own words; nothing is made up
                 build = (cow.interim_observation if event == "interim"
                          else cow.outcome_observation)
@@ -224,12 +247,15 @@ class Adapter:
         elif event.startswith("appointment-"):
             appt, loss_notes = self._appointment_from_v2(ep, v2, event, note)
             produced = [appt]
-            self.fhir.submit_referral_bundle(_wrap_bundle(produced))
+            bundle = _wrap_bundle(produced)     # first: it finds the appointment's own id by its place
+            _say_whose(produced, referral_id, ep.authority)
+            self.fhir.submit_referral_bundle(bundle)
         elif event == "no-show":
             produced = [cow.build_communication(
                 referral_id, None, task_ref,
                 reason="Patient did not attend the scheduled appointment (no-show).",
                 reschedule=note)]
+            _say_whose(produced, referral_id, ep.authority)
             self.fhir.submit_referral_bundle(_wrap_bundle(produced))
         elif event == "accept":
             owner = cow.practice_reference(v2.sender.name, v2.sender.oid)
@@ -256,10 +282,9 @@ class Adapter:
             ep.cancellation = "confirmed"
         elif event != "decline":
             ep.accepted = True
-        ep.add_loss_notes(loss_notes)
         ep.note(f"{tx} received ({event}); Task -> {decision.task_status} "
                 f"({decision.business_status})")
-        ep.add_to_inbox(produced + ([task_snapshot] if task_snapshot else []))
+        self.store.save(ep)
 
         return {"referral_id": referral_id, "transaction": tx, "event": event,
                 "task_status": decision.task_status,
@@ -287,20 +312,22 @@ class Adapter:
                         "for both on a booked appointment; none was made up.")
         return appt, loss
 
-    def _orphan_episode(self, env: InboundEnvelope, referral_id: str) -> Episode:
+    def _orphan_episode(self, env: InboundEnvelope, v2: hl7v2.V2Message) -> Episode:
         """A reply arrived without a tracked initiation (harness simulates a reply in
         isolation). Open a minimal episode so the loop still correlates."""
-        ep = self.store.create(Episode(
-            referral_id=referral_id,
+        ep = Episode(
+            referral_id=v2.referral_id,
+            authority=v2.referral_authority or "",
             direct_message_id=env.direct_message_id,
             submission_set_id=env.submission_set_id,
             sender_direct_address=env.sender_direct_address,
             recipient_direct_address=env.recipient_direct_address,
-            status="requested", initiated_by="dental"))
+            status="requested", initiated_by="dental")
         ep.note("reply received without a tracked initiation; episode opened")
         return ep
 
     # ---------------- OUTBOUND: referral initiation (dental) -------------- #
+    @_one_at_a_time
     def handle_referral_initiation(self, *, referral_id: str,
                                    rich: dict | None = None,
                                    patient: dict | None = None,
@@ -321,12 +348,19 @@ class Adapter:
           * legacy keyword resources (`patient`, `service_request`, ...) — kept for
             back-compat; C-CDA only.
         """
+        if not (referral_id or "").strip():
+            raise ValueError("a referral needs a number")
         produced: list[dict] = []
         bundle = None
         receipt = None
         # The 360X message first: if a required fact is missing, nothing is written.
         context = _context_for_new_referral(self.config, referral_id, rich=rich,
                                             patient=patient, service_request=service_request)
+        ep = self.store.get(referral_id)
+        if ep and not ep.context:               # a stray answer, not a referral
+            ep = None
+        if ep and ep.authority != context.authority:
+            raise ValueError(f"another practice's referral has the number {referral_id}: use a different one")
         seen_by = (rich or {}).get("needed_by")
         v2 = hl7v2.build_request(
             context, seen_by=seen_by,
@@ -336,6 +370,7 @@ class Adapter:
             rich = {**rich, "referral_id": referral_id}
             bundle = referral_fhir.build_referral_bundle(rich)
             _stamp_provenance(bundle)
+            _say_whose(_produced(bundle), referral_id, context.authority)
             sub = self.fhir.submit_referral_bundle(bundle)
             receipt = sub.pop("_receipt", None) if isinstance(sub, dict) else None
             produced = _produced(bundle)
@@ -362,26 +397,25 @@ class Adapter:
         packaged = self.codec.pack(env)
         self.outbound.send(packaged)
 
-        ep = self.store.get(referral_id) or self.store.create(Episode(
+        ep = ep or Episode(
             referral_id=referral_id,
             direct_message_id=f"<{referral_id}@dental>",
             submission_set_id=f"urn:ohia:submissionset:{referral_id}",
             sender_direct_address=env.sender_direct_address,
             recipient_direct_address=env.recipient_direct_address,
             service_request_id=sr_id, status="requested",
-            business_status="referral-sent", initiated_by="dental", context=context))
-        if produced:
-            ep.add_to_inbox(produced)
+            business_status="referral-sent", initiated_by="dental", context=context)
         if receipt:
             ep.receipt_id = receipt.get("id")
-            ep.receipt = {"id": receipt.get("id"), "state": "submitted"}
         ep.note("PCC-55 initiated (dental -> medical); referral sent")
+        self.store.save(ep)
         return {"referral_id": referral_id, "transaction": "PCC-55",
                 "packaged": packaged, "loss_notes": loss_notes,
                 "bundle": bundle, "resources": produced,
                 "service_request_id": sr_id, "receipt": receipt}
 
     # ----------------------------- OUTBOUND ------------------------------ #
+    @_one_at_a_time
     def handle_task_event(self, task: dict, *,
                           result_resources: list[dict] | None = None,
                           patient: dict | None = None, interim: bool = False) -> dict:
@@ -407,6 +441,7 @@ class Adapter:
             if answers_cancellation and status == "rejected":
                 ep.cancellation = None
                 ep.note("the receiver carries on; 360X has no message for that")
+                self.store.save(ep)
             return {"referral_id": referral_id, "action": "no_outbound_for_status",
                     "status": status}
 
@@ -430,7 +465,6 @@ class Adapter:
             loss_notes = loss_notes + cda_notes + prepared.loss_notes
             documents.append(XdmDocument(id=f"{referral_id}-{tx}", mime_type="text/xml",
                                          content=cda))
-        ep.add_loss_notes(loss_notes)
         packaged = self._send(ep, tx, v2, documents)
 
         if event == "accept" or event == "interim":
@@ -439,10 +473,16 @@ class Adapter:
             # Nothing is cancelled yet: the receiver has to confirm.
             ep.cancellation = "requested"
             ep.note(f"{tx} emitted (cancel-request); waiting for the receiver")
+            self.store.save(ep)
             return self._outbound_result(ep, tx, event, packaged, loss_notes)
         if event == "cancel-confirmed":
-            # The bridge acts for the sender, who has no FHIR: it closes the sender's copy.
             ep.cancellation, status = "confirmed", "cancelled"
+        ep.status = status
+        ep.business_status = state_machine.REPLIES[event].business_status
+        ep.note(f"{tx} emitted ({event}); businessStatus={ep.business_status}")
+        self.store.save(ep)             # the message is sent, whatever happens next
+        if event == "cancel-confirmed":
+            # The bridge acts for the sender, who has no FHIR: it closes the sender's copy.
             if answers_cancellation and ep.task_id:
                 self.fhir.update_task_status(ep.task_id, "cancelled",
                                              reason="Cancelled at the sender's request",
@@ -450,9 +490,6 @@ class Adapter:
             if ep.service_request_id:
                 self.fhir.update_request_status(ep.service_request_id, "revoked",
                                                 reason="Cancelled at the sender's request")
-        ep.status = status
-        ep.business_status = state_machine.REPLIES[event].business_status
-        ep.note(f"{tx} emitted ({event}); businessStatus={ep.business_status}")
         return self._outbound_result(ep, tx, event, packaged, loss_notes)
 
     def _send(self, ep: Episode, tx: str, v2: str, documents: list[XdmDocument]) -> Any:
@@ -476,16 +513,16 @@ class Adapter:
     # ------------------- receipt + capability-link retrieval -------------- #
     def refresh_receipt(self, referral_id: str, *, wait: bool = False) -> dict | None:
         """Read the backend's delivery receipt for this episode (ohia-test-server: the
-        result of the server's ARex callback to the bridge), keep its state on the
-        episode and surface its findings as loss notes."""
+        result of the server's ARex callback to the bridge), with its findings as loss
+        notes. Read each time: the bridge keeps only the receipt's id."""
         ep = self.store.get(referral_id)
         if not ep or not ep.receipt_id:
             return None
         raw = self.fhir.get_receipt(ep.receipt_id, wait=wait)
         if not raw:
-            return ep.receipt
+            return {"id": ep.receipt_id, "state": "submitted", "loss_notes": []}
         findings = raw.get("findings") or []
-        ep.receipt = {
+        receipt = {
             "id": ep.receipt_id, "state": raw.get("state"),
             "accepted": raw.get("accepted"), "manifestId": raw.get("manifestId"),
             "stoppedBecause": raw.get("stoppedBecause"), "findings": findings,
@@ -503,8 +540,7 @@ class Adapter:
         if raw.get("state") in ("failed", "interrupted"):
             notes.append(f"ARex callback {raw['state']}: the referral is stored but no "
                          "images were retrieved.")
-        ep.add_loss_notes(notes)
-        return ep.receipt
+        return receipt | {"loss_notes": list(dict.fromkeys(notes))}
 
     def retrieve_attachment(self, token: str, requester: str | None = None) -> Retrieval:
         """A human clicked a capability link (attachments case 3): validate the token,
@@ -549,6 +585,7 @@ class Adapter:
                          "The attachment could not be retrieved or did not pass "
                          "verification, so it was not delivered.")
 
+    @_one_at_a_time
     def handle_appointment_event(self, *, referral_id: str, no_show: bool = False,
                                  event: str | None = None,
                                  appointment_start: str | None = None,
@@ -597,6 +634,7 @@ class Adapter:
         ep.accepted = True
         ep.business_status = state_machine.REPLIES[name].business_status
         ep.note(f"{tx} emitted ({name}); businessStatus={ep.business_status}")
+        self.store.save(ep)
         return self._outbound_result(ep, tx, name, packaged, [])
 
 
@@ -626,9 +664,24 @@ def _wrap_bundle(resources: list[dict]) -> dict:
 
 
 def _produced(bundle: dict) -> list[dict]:
-    """The non-Provenance resources a bundle wrote (for the harness inbox)."""
+    """The non-Provenance resources a bundle wrote."""
     return [e["resource"] for e in bundle.get("entry", [])
             if e.get("resource", {}).get("resourceType") != "Provenance"]
+
+
+def _say_whose(resources: list[dict], referral_id: str, authority: str | None) -> None:
+    """Who assigned the referral id, on everything that carries it: the number alone can be another
+    practice's too. An OID is a second identifier; a name goes beside the number."""
+    for r in resources:
+        ids = r.get("identifier")
+        mine = [i for i in ids if i.get("value") == referral_id] if authority and isinstance(ids, list) else []
+        number = next((i for i in mine if i.get("system") == SYS_REFERRAL_ID), None)
+        if not number:
+            continue
+        if not re.fullmatch(r"[0-2](\.\d+)+", authority):
+            number["assigner"] = {"display": authority}
+        elif not any(i.get("system") == f"urn:oid:{authority}" for i in mine):
+            ids.append({"system": f"urn:oid:{authority}", "value": referral_id})
 
 
 def _sr_id(resources: list[dict]) -> str | None:

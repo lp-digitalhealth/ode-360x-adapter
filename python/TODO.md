@@ -55,7 +55,7 @@ to a **complete, fully-documented reference implementation (v1.0)**.
 ## 4. State, correlation & reliability
 *(module: `stores.py`; the `ode_client.py` this section was written against no longer exists)*
 
-- [ ] `P0` **Persistent correlation store** — SQLite reference implementation behind the `CorrelationStore` interface (today it's in-memory).
+- [x] `P0` **Persistent correlation store** — `SqliteStore`, behind the `CorrelationStore` interface.
 - [ ] `P0` **Idempotency** — dedupe on Direct message ID / submission set ID; safe redelivery handling.
 - [ ] `P0` **Out-of-order / delayed-message reconciliation** — delayed decline after accept, post-completion notifications, late cancellations resolved against open and recently-closed episodes.
 - [ ] `P1` **Retry/backoff + dead-letter** for ODE Native calls; surface failures rather than losing messages.
@@ -134,5 +134,4 @@ to a **complete, fully-documented reference implementation (v1.0)**.
 - [ ] `P1` Manifest signature verification. The ARex draft defines the signing form (FHIR Canonical JSON); the signature algorithm and key source are still to be settled (today always `SIGNATURE_NOT_VERIFIED`).
 - [ ] `P1` Close DNS rebinding between the address check and the connection (pin the resolved address).
 - [ ] `P1` Persistent audit store for capability-link retrievals and ARex serving (today: log + in-memory).
-- [ ] `P1` Persist the episode receipt/loss-note state (the correlation store is in-memory).
 - [ ] `P2` Single-use capability tokens as an option; `purge_expired()` scheduling for the content store; DICOM -> `ImagingStudy` + WADO-RS.

@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased — what the bridge keeps (#30)
+- **Python:** a small record of each referral, in an SQLite file. The bridge can answer a referral after a restart.
+- **Changed:** the bridge no longer keeps the message, the FHIR or the loss notes. The loss notes are in the answer
+  only. `GET /episodes/{id}/inbox` reads from the FHIR server or the file; in a dry run it is empty.
+- A record is deleted 90 days after its referral closes (`ODE_ADAPTER_STORE_KEEP_DAYS`).
+- **Docker:** the record is in the volume `/data`.
+- **Fixed:** an answer that came before its request blocked the referral, and could be matched to another practice.
+  The inbox refuses a number that two practices use.
+- **FHIR:** everything that carries the referral id now also says who assigned it: an `urn:oid` identifier, or
+  `assigner` when the sender gives only a name. The inbox (`409`) does not show FHIR that says it together with FHIR
+  that does not, such as files of an earlier version.
+- A referral that the dental side places is refused, before anything is sent, if it has no number or one that
+  another practice's referral has.
+
 ## Unreleased — newest reference messages
 - **Build:** tests against `ohia-test-data` `25d6583`, where every NPI is a safe test number.
 

@@ -102,7 +102,7 @@ def test_inline_mode_documentreference_with_data_linked_to_referral():
     assert all(u in refs for u in dr_urls)
     assert any("inline DocumentReference" in n for n in out["loss_notes"])
     ep = a.store.get("REF-IMG-1")
-    assert ep.loss_notes == out["loss_notes"] and ep.manifest_ids == []
+    assert ep.loss_count == len(out["loss_notes"]) and ep.manifest_ids == []
 
 
 def test_default_transform_without_engine_is_inline():

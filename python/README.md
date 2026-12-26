@@ -133,7 +133,7 @@ file, in the same shape as the server's own `clients.json`:
 (`--live` fetches the identity and key for you.) Read the result:
 `GET /episodes/{referral_id}/inbox` returns the receipt (`state`: `submitted` →
 `pending` → `complete` | `failed` | `interrupted`, plus `findings` and per-object
-status) and the episode's loss notes; receipt findings are loss notes too.
+status) with its loss notes. The loss notes of the conversion are in the answer to the message only.
 
 Delivery (`ODE_ADAPTER_ODE_DELIVERY`): `receive` (default) `POST /ode/receive/{use_case}`
 with the ARex callback and a receipt; `hie` `POST /hie/connie/fhir`; `store`
@@ -209,7 +209,7 @@ All settings are environment variables with the prefix `ODE_ADAPTER_`.
 - PDFs and other non-image types are embedded as `observationMedia` as the spec says;
   C-CDA's observationMedia value set is images, so a strict receiver may not render them.
 - Capability-link audit entries are logged (`ode_adapter.audit`) and kept in memory;
-  there is no persistent audit store. The correlation store is still in-memory.
+  there is no persistent audit store.
 
 ---
 
@@ -245,8 +245,8 @@ the dental system (ODE Native) is the Referral Recipient / COW Fulfiller.
 | `POST /ode/referral` | a dental PMS placing a referral | structured intake → FHIR Bundle → outbound `PCC-55` |
 | `POST /ode/appointment-event` | a scheduling event | emit outbound `PCC-60` / `PCC-61` |
 | `GET /plugins` | — | the selected and available plugins |
-| `GET /episodes` | — | inspect the correlation store |
-| `GET /episodes/{id}/inbox` | a PMS/EHR inbox | the FHIR the bridge wrote, the delivery **receipt** state and the episode's loss notes |
+| `GET /episodes` | — | the record the bridge keeps of each referral |
+| `GET /episodes/{id}/inbox` | a PMS/EHR inbox | the FHIR, read back from the FHIR server or the file; the delivery **receipt** and its loss notes |
 | `GET /attachments/{token}` | a human click | capability link (case 3): pull via ARex now, verify, stream |
 | `/arex/*` | an ARex content server | discovery, `jwks.json`, token, `List`, `Binary` (when the publisher is `arex-server`) |
 | `GET /healthz` | — | liveness |
@@ -254,6 +254,42 @@ the dental system (ODE Native) is the Referral Recipient / COW Fulfiller.
 The `InboundEnvelope` is the unpacked output of a Direct message (v2 + C-CDA);
 a production deployment replaces the HTTP endpoint with a Direct/HISP front end and
 leaves the mapping logic unchanged.
+
+---
+
+## What the bridge keeps
+
+The bridge passes clinical data on: to your FHIR server or file, and in its answer to the caller.
+Your system keeps the clinical record. For each referral the bridge keeps only what it needs to
+match the next message and to write one.
+
+| Kept | Not kept |
+|---|---|
+| Referral, message and FHIR IDs | The message as received (only a fingerprint, to know it when it comes again) |
+| The two practices, their addresses, who ordered the referral | The FHIR, the documents and the images* |
+| The patient segment (`PID`) as first sent: 360X repeats it in every message | Diagnoses, medications, allergies, notes, results |
+| Status, appointment, times | The loss notes: they quote medications and comments. **Keep them from the answer** |
+
+\* With attachments by ARex, the bridge serves the images itself, from `ODE_ADAPTER_AREX_DATA_DIR`.
+
+| Setting | Default | |
+|---|---|---|
+| `ODE_ADAPTER_STORE_FILE` | `./ode-data/referrals.sqlite3` | The SQLite file. Empty: in memory only, and lost at a restart |
+| `ODE_ADAPTER_STORE_KEEP_DAYS` | `90` | Days to keep a record after its referral closes (completed, declined or cancelled) |
+
+- **It identifies patients.** The file is not encrypted: keep it on an encrypted disk. Only the user
+  that the bridge runs as can read it; on Windows, set that on its folder.
+- **To back it up, stop the bridge first.** The file is locked while the bridge runs.
+- **One bridge for each file.** A second process on the same file does not start. Do not use
+  `--workers`.
+- An answer `500` that says "could not save its record" means that the work **was done**. Do not send
+  it again before you have checked.
+- Old records are deleted when the bridge starts and whenever it is used, not by a clock. A referral
+  that never closes is never deleted.
+- After a record is deleted, a late message about that referral is treated as one that the bridge
+  does not know.
+- **Your own database:** subclass `CorrelationStore` (`stores.py`), replace its storage methods,
+  and pass it to `Adapter(store=...)`.
 
 ---
 
@@ -333,8 +369,6 @@ dentist-to-dentist and FHIR-HIE paths avoid the loss entirely.
 - Direct/SMTP/MIME/XDM transport — replaced by a JSON envelope; add a HISP front end.
 - C-CDA parsing is pragmatic (one resource per coded entry); implement the full
   C-CDA on FHIR mapping and validate against US Core + ODE profiles.
-- Correlation store is in-memory; back it with a persistent store. After a restart the bridge no
-  longer has the request, so it refuses to write messages about it.
 - Directory is a static map; back it with a real provider directory.
 - `AuditEvent` is noted but not yet emitted (Provenance is).
 
@@ -342,7 +376,7 @@ dentist-to-dentist and FHIR-HIE paths avoid the loss entirely.
 
 ## Production hardening checklist
 
-- Persistent, restart-safe correlation store; idempotency on redelivered Direct msgs.
+- Idempotency on redelivered Direct msgs (only a repeated request is recognized today).
 - Full Direct/XDM receiver and sender (MDN handling, XDM ZIP, metadata).
 - Complete C-CDA on FHIR transform with profile validation (HL7 validator / HAPI).
 - ODE dental profiles for tooth numbering, periodontal observations, CDT procedures.

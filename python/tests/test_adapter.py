@@ -490,12 +490,10 @@ def test_reply_without_prior_initiation_is_safe():
     assert a.store.get("REF-ORPHAN") is not None
 
 
-def test_reply_ingestion_caches_inbox():
+def test_an_answer_is_handed_on():
     a = _initiated()
-    a.handle_inbound(_reply_env(a, "outcome", "REF-D1", cda=_consult_cda()))
-    ep = a.store.get("REF-D1")
-    assert ep.inbox, "reply resources should be cached for the harness inbox"
-    assert any(r["resourceType"] == "DocumentReference" for r in ep.inbox)
+    out = a.handle_inbound(_reply_env(a, "outcome", "REF-D1", cda=_consult_cda()))
+    assert any(r["resourceType"] == "DocumentReference" for r in out["resources"])
 
 
 # ================= UNIT: reply mapping + consult parser =================== #

@@ -10,6 +10,7 @@ shared definition of done; CI runs the same conformance fixtures against each im
 - [ ] Outbound: produces a C-CDA that validates (schema + Schematron)
 - [ ] Applies the loss profile where dental content is present
 - [ ] Records episode correlation; tolerant of late/out-of-order delivery
+- [ ] Keeps the record of a referral over a restart, without clinical content, and deletes it a set time after the referral closes (`ports.md`, *What the bridge keeps*)
 - [ ] Emits Provenance (and AuditEvent) across the boundary
 - [ ] Passes the shared scenario fixture(s) for the transaction
 

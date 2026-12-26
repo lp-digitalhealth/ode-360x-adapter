@@ -43,6 +43,22 @@ class FileBackend(GenericR4Backend):
         self._write(path, bundle)
         return self._echo(bundle) | {"_file": path.name}
 
+    reads_from = "file"
+
+    def find_by_referral(self, referral_id: str) -> list[dict]:
+        """What is in the files of this referral: the request first, then each update."""
+        name, found = _safe(referral_id), []
+        for path in self.folder.glob("*.json"):
+            m = re.fullmatch(re.escape(name) + r"(?:@.*|\.update-(\d+))?\.json", path.name)
+            if m:
+                found.append((int(m[1] or 0), path.name, path))
+        out: list[dict] = []
+        for *_, path in sorted(found):
+            resources = [e["resource"] for e in json.loads(path.read_text("utf-8"))["entry"]]
+            if any(_number(r) == referral_id for r in resources):   # a name can look like another's update
+                out.extend(resources)
+        return out
+
     def _write(self, path: Path, bundle: dict) -> None:
         """All or nothing: a reader never sees half a file."""
         handle, temporary = tempfile.mkstemp(dir=self.folder, suffix=".part")
@@ -72,7 +88,8 @@ def _number(resource: dict) -> str | None:
 
 def _authority(resource: dict | None) -> str | None:
     return next((i["system"].removeprefix("urn:oid:") for i in _identifiers(resource)
-                 if i.get("system", "").startswith("urn:oid:")), None)
+                 if i.get("system", "").startswith("urn:oid:")),
+                next((i["assigner"].get("display") for i in _identifiers(resource) if i.get("assigner")), None))
 
 
 def _safe(text: str) -> str:

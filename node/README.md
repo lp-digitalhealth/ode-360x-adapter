@@ -52,11 +52,11 @@ docker compose -f docker/docker-compose.yml up --build
 This runs the bridge with `DRY_RUN=false`, so conversions are **written to HAPI** and
 the Inbox reads them **back from the server**.
 
-**Option B — run the pieces directly (dry-run, no FHIR server needed):**
+**Option B — run the pieces directly (files, no FHIR server needed):**
 
 ```bash
 # 1) bridge
-cd python && pip install -e ".[server,fhir]" && uvicorn ode_adapter.app:app --port 8000
+cd python && pip install -e ".[server,fhir]" && ODE_ADAPTER_FHIR_BACKEND=file uvicorn ode_adapter.app:app --port 8000
 # 2) UI (another terminal)
 cd node && npm start        # or: node server.js
 ```
@@ -68,6 +68,7 @@ chaining) and invoke uvicorn as a module (the `uvicorn` script is often not on
 ```powershell
 # 1) bridge  (first run only: pip install -e ".[server,fhir]")
 cd python
+$env:ODE_ADAPTER_FHIR_BACKEND = "file"
 python -m uvicorn ode_adapter.app:app --port 8000
 
 # 2) UI  (another terminal)
@@ -75,9 +76,9 @@ cd node
 node server.js
 ```
 
-Open <http://localhost:4000>. In dry-run the Inbox reads the bridge's per-episode
-cache (what it would have written); flip `ODE_ADAPTER_DRY_RUN=false` + point
-`ODE_ADAPTER_ODE_BASE_URL` at a FHIR server to read live.
+Open <http://localhost:4000>. The Inbox reads the files the bridge wrote (in
+`python/ode-out`). To read from a FHIR server, use `ODE_ADAPTER_FHIR_BACKEND=generic-r4` with
+`ODE_ADAPTER_DRY_RUN=false`, and point `ODE_ADAPTER_ODE_BASE_URL` at it.
 
 ## Configuration
 

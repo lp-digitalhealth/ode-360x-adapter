@@ -29,6 +29,8 @@ services:
       ODE_ADAPTER_IHE_TRANSPORT: capture
       ODE_ADAPTER_DRY_RUN: "false"
       ODE_ADAPTER_INBOUND_TOKEN: ${ODE_ADAPTER_INBOUND_TOKEN:?set a token, for example with openssl rand -hex 32}
+    volumes:
+      - bridge_data:/data             # the record of each referral: it outlives a restart
 
   # Zero-dependency Node harness UI (both personas). Mounts the repo so it can reuse
   # the canonical sample C-CDA under python/samples without a build step.
@@ -46,3 +48,6 @@ services:
       ODE_ADAPTER_INBOUND_TOKEN: ${ODE_ADAPTER_INBOUND_TOKEN}
 
   # java and dotnet services to be added as they reach a runnable state (Phase 3).
+
+volumes:
+  bridge_data:

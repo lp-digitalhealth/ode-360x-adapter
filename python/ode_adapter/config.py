@@ -170,6 +170,13 @@ class Settings:
 
     # --- `file` backend: where it writes one Bundle for each referral ---
     output_dir: str = field(default_factory=lambda: os.getenv("ODE_ADAPTER_OUTPUT_DIR", "./ode-out"))
+    # --- The record of each referral (stores.py) ---
+    # The SQLite file. Empty = in memory only: after a restart the bridge knows no referral.
+    store_file: str = field(default_factory=lambda: os.getenv(
+        "ODE_ADAPTER_STORE_FILE", "./ode-data/referrals.sqlite3"))
+    # How long a record is kept after its referral closes.
+    store_keep_days: float = field(default_factory=lambda: float(
+        os.getenv("ODE_ADAPTER_STORE_KEEP_DAYS", "90")))
     # The shared token a sender signs in with at POST /360x/inbound. Empty = every push is
     # refused, so a bridge can not be left open by mistake. Never logged.
     inbound_token: str = field(default_factory=lambda: os.getenv("ODE_ADAPTER_INBOUND_TOKEN", ""), repr=False)

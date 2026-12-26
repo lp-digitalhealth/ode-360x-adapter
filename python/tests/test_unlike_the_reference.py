@@ -5,6 +5,7 @@ two patients in one file. The reference messages (test_request_to_fhir.py) have 
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 
@@ -727,7 +728,7 @@ def test_the_letter_form_says_what_kind_of_phone_it_is():
     assert p["telecom"][0]["use"] == "home" and p["address"][0]["country"]
 
 
-def test_raw_is_the_message_as_received():
+def test_the_fingerprint_is_of_the_message_as_received():
     need_messages()
     a = adapter("01-request-coded")
-    assert a.store.get(REFERRAL).received == raw("01-request-coded") and "received" not in a.store.all()[0]
+    assert a.store.get(REFERRAL).received_sha256 == hashlib.sha256(raw("01-request-coded").encode()).hexdigest()
