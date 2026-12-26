@@ -25,3 +25,10 @@ def test_a_dentists_diagnosis_is_words_without_an_icd_code():
 def test_a_medical_condition_keeps_its_code_beside_the_words():
     text = example("dentalToMedicalReferral", "referralTask")
     assert "G47.33" in text and "text: 'Suspected obstructive sleep apnea'" in text
+
+
+@pytest.mark.parametrize("direction, asked", [("medical → dental", True), ("dental → dental", False), ("dental → medical", False)])
+def test_only_a_medical_sender_is_asked_for_icd_10(direction, asked):
+    text = (SPEC / "mapping" / "360x-cow-crosswalk.md").read_text(encoding="utf-8")
+    row = next(line for line in text.splitlines() if line.startswith(f"| **{direction}** |"))
+    assert ("ICD-10-CM `reasonCode`" in row) is asked

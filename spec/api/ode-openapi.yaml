@@ -653,6 +653,9 @@ components:
           - { system: 'urn:ohia:referral-id', value: 'REF-2026-002' }
         status: active
         intent: order
+        category:
+          - coding:
+              - { system: 'http://snomed.info/sct', code: '103696004', display: 'Patient referral to specialist' }
         code:
           coding:
             - { system: 'http://www.ada.org/cdt', code: 'D7210', display: 'Extraction, erupted tooth requiring bone removal' }
@@ -677,6 +680,9 @@ components:
           - { system: 'urn:ohia:referral-id', value: 'REF-2026-005' }
         status: active
         intent: order
+        category:
+          - coding:
+              - { system: 'http://snomed.info/sct', code: '103696004', display: 'Patient referral to specialist' }
         code:
           coding:
             - { system: 'http://www.ama-assn.org/go/cpt', code: '95810', display: 'Polysomnography, attended (sleep study)' }

@@ -180,8 +180,8 @@ Outbound FHIR conforms to the ODE Native contract (`spec/api/ode-openapi.yaml`,
   `ode-dental-to-dental-referral`, or `ode-dental-to-medical-referral`, keyed by the
   referral `direction`.
 - **Must-support coding** — medical-side receivers (medical→dental, dental→medical)
-  do not carry CDT: CDT codings are dropped (text preserved); ICD-10 for diagnoses,
-  CPT/HCPCS for services. Dental→dental keeps CDT.
+  do not carry CDT: CDT codings are dropped (text preserved); CPT/HCPCS for
+  services. ICD-10 for diagnoses is must-support only for medical→dental: a dentist's diagnosis is text. Dental→dental keeps CDT.
 - **`ODEMedicationList`** — a base-FHIR `List` (status `current`, mode `snapshot`,
   LOINC `10160-0`) aggregating the current-medication `MedicationRequest`s, referenced
   from `ServiceRequest.supportingInfo`.
