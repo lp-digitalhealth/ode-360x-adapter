@@ -38,6 +38,7 @@ To run the HTTP service:
 ```bash
 pip install -e ".[server,fhir]"
 export ODE_ADAPTER_INBOUND_TOKEN=$(openssl rand -hex 32)   # without it every push is refused
+export ODE_ADAPTER_STORE_KEEP_DAYS=90   # days to keep a referral's record after it closes: your choice
 uvicorn ode_adapter.app:app --reload
 curl -s -X POST localhost:8000/360x/inbound \
      -H "Authorization: Bearer $ODE_ADAPTER_INBOUND_TOKEN" \
@@ -274,7 +275,7 @@ match the next message and to write one.
 | Setting | Default | |
 |---|---|---|
 | `ODE_ADAPTER_STORE_FILE` | `./ode-data/referrals.sqlite3` | The SQLite file. Empty: in memory only, and lost at a restart |
-| `ODE_ADAPTER_STORE_KEEP_DAYS` | `90` | Days to keep a record after its referral closes (completed, declined or cancelled) |
+| `ODE_ADAPTER_STORE_KEEP_DAYS` | `90` | Days to keep a record after its referral closes (completed, declined or cancelled). Choose it during setup. A new value also applies to the records already there. The bridge does not start if it is not a number, or below 0 |
 
 - **It identifies patients.** The file is not encrypted: keep it on an encrypted disk. Only the user
   that the bridge runs as can read it; on Windows, set that on its folder.

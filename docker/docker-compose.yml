@@ -2,6 +2,7 @@
 #
 # Usage:
 #   export ODE_ADAPTER_INBOUND_TOKEN=$(openssl rand -hex 32)
+#   export ODE_ADAPTER_STORE_KEEP_DAYS=90    # days to keep a referral's record after it closes
 #   docker compose -f docker/docker-compose.yml up --build
 #   open http://localhost:4000        # dual-persona harness (dental + medical)
 #   HAPI FHIR:  http://localhost:8080/fhir
@@ -29,6 +30,8 @@ services:
       ODE_ADAPTER_IHE_TRANSPORT: capture
       ODE_ADAPTER_DRY_RUN: "false"
       ODE_ADAPTER_INBOUND_TOKEN: ${ODE_ADAPTER_INBOUND_TOKEN:?set a token, for example with openssl rand -hex 32}
+      # Days to keep the record of a referral after it closes. Set your own before you start.
+      ODE_ADAPTER_STORE_KEEP_DAYS: ${ODE_ADAPTER_STORE_KEEP_DAYS:-90}
     volumes:
       - bridge_data:/data             # the record of each referral, and the audit log
 

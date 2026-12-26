@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased — how long a referral is kept (#40)
+- The Docker setup and the setup steps offer `ODE_ADAPTER_STORE_KEEP_DAYS`. The default stays 90 days.
+- **Python:** a value that is not a number of days stops the bridge with a message that names the setting.
+
 ## Unreleased — the insured person (#35)
 - **Fixed, Python:** a child on a parent's insurance was written as the parent. `IN1-17` and FHIR's
   `Coverage.relationship` look from opposite sides.
