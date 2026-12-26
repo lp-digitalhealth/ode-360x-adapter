@@ -154,7 +154,8 @@ def test_a_list_that_is_not_right_does_not_stop_the_answer(wrong):
     assert "Medication: Warfarin 5 mg" in answer(WARFARIN, a_list() | wrong)[0]
 
 
-@pytest.mark.parametrize("wrong", [{"medicationReference": "x"}, {"medicationReference": []}, {"contained": None}, {"dosage": 7}, {"status": 7}, {"note": [None]}], ids=str)
+@pytest.mark.parametrize("wrong", [{"medicationReference": "x"}, {"medicationReference": []}, {"contained": None}, {"dosage": 7}, {"status": 7}, {"note": [None]}, {"subject": {"display": 5}}, {"subject": {"identifier": 5}},
+                                   {"contained": [{"resourceType": 5, "id": "x"}]}], ids=str)
 def test_a_medicine_that_is_not_right_does_not_stop_the_answer(monkeypatch, wrong):
     with_server(monkeypatch, WARFARIN | wrong)
     assert "Medication" in answer(a_list("MedicationStatement/w"))[0]
@@ -167,7 +168,44 @@ def test_the_two_lines_about_one_medicine_agree():
     assert "UNCERTAIN, ASK THE DENTAL OFFICE: Warfarin 5 mg" in answer(a_list({"item": {"reference": "#w"}, "modifierExtension": unknown}, contained=[WARFARIN]))[0]
     assert "ON A LIST THAT IS NOT IN USE: Warfarin 5 mg" in answer(a_list("#w", contained=[WARFARIN], status="retired"))[0]
     both = answer(a_list({"item": {"reference": "MedicationStatement/w"}, "deleted": True}), a_list("MedicationStatement/w", id="l2"), WARFARIN)[0]
-    assert "Medication: Warfarin 5 mg" in both
+    assert "Medication: REMOVED FROM ONE LIST, STILL ON ANOTHER: Warfarin 5 mg" in both and "Medication: Warfarin" not in both
+    twice = answer(a_list({"item": {"reference": "MedicationStatement/w"}, "deleted": True}), WARFARIN, {"resourceType": "Bundle", "entry": [{"resource": dict(WARFARIN)}]})[0]
+    assert "Medication: Warfarin" not in twice
+    order = OLD | {"status": "active"}
+    assert "Medication: Clopidogrel" not in answer(a_list({"item": {"reference": "Medication/m"}, "deleted": True}), order, DRUG)[0]
+
+
+def pharmacy(*there):
+    return {"resourceType": "Bundle", "type": "collection", "entry": [{"fullUrl": f"https://pharmacy.example.org/fhir/{r['resourceType']}/{r['id']}", "resource": r} for r in there]}
+
+
+def test_a_drug_of_another_server_is_not_looked_up_on_ours(monkeypatch):
+    asked = with_server(monkeypatch, DRUG, WARFARIN)
+    text = answer(a_list({"item": {"reference": "https://pharmacy.example.org/fhir/MedicationRequest/o", "display": "Apixaban"}}), pharmacy(OLD | {"status": "active"}))[0]
+    assert "Medication: Apixaban" in text and "Clopidogrel" not in text and not asked
+    assert "1 MORE ON THE LIST COULD NOT BE READ" in answer(pharmacy(a_list("MedicationStatement/w")))[0] and not asked
+
+
+def test_the_mark_stands_at_the_right_one_of_two_with_the_same_number():
+    other = WARFARIN | {"medicationCodeableConcept": concept("Apixaban")}
+    for results in ((WARFARIN, pharmacy(other)), (pharmacy(other), WARFARIN)):
+        text = answer(a_list({"item": {"reference": "MedicationStatement/w"}, "deleted": True}), *results)[0]
+        assert "Medication: Apixaban" in text and "Medication: Warfarin" not in text and "REMOVED FROM THE LIST: Warfarin 5 mg" in text
+
+
+def test_nothing_on_the_list_goes_without_a_word():
+    avoid = {"resourceType": "List", "id": "avoid", "status": "current", "code": concept("Medicines to avoid")}
+    loss = answer(a_list("Device/d", "List/avoid"), {"resourceType": "Device", "id": "d"}, avoid)[1]
+    assert "Not carried in the answer: Device, List" in loss
+    assert "1 MORE ON THE LIST COULD NOT BE READ" in answer(a_list("List/avoid"))[0]
+    codes = {"coding": [{"system": "http://loinc.org", "code": "10160-0"}, {"code": "x", "display": "Stopped medicines"}]}
+    assert "Clopidogrel 75 mg | on the list 'Stopped medicines'" in answer(a_list("Medication/m", code=codes), DRUG)[0]
+
+
+def test_the_status_stands_in_every_line_about_a_medicine():
+    text = answer(a_list({"item": {"reference": "MedicationRequest/o"}, "flag": concept("Unchanged")}), OLD, DRUG)[0]
+    assert "Medication list: STOPPED: Clopidogrel 75 mg | Unchanged" in text
+    assert "Medication: INACTIVE: Clopidogrel 75 mg" in answer(a_list("Medication/m"), DRUG | {"status": "inactive"})[0]
 
 
 def test_the_name_of_the_drug_is_found(monkeypatch):

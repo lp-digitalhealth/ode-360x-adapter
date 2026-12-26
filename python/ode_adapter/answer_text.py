@@ -133,8 +133,10 @@ def everything(results: list[dict]) -> tuple[list[dict], dict[str, dict]]:
         for a in (address, res.get("_fullUrl"), f"{res['resourceType']}/{res['id']}" if res.get("id") else ""):
             if a:
                 book[address_of(a)] = res
-                if a.startswith("http"):
-                    book[a] = res
+                if a.startswith("http"):        # the full address too: another server can have the same number
+                    book[a.split("/_history/")[0]] = res
+        if res.get("id") and not str(address or res.get("_fullUrl") or "").startswith("http"):
+            book[f"here:{res['resourceType']}/{res['id']}"] = res
     for r in results:
         take(r)
     return found, book
@@ -261,8 +263,16 @@ def _kind(entry: dict) -> str:
 
 def _there(reference: str, book: dict[str, dict], server: str) -> dict | None:
     """What a reference points to. The same number on another server is another resource."""
-    elsewhere = reference.startswith("http") and not (server and reference.startswith(f"{server}/"))
-    return book.get(reference if elsewhere else address_of(reference)) if reference else None
+    if not reference:
+        return None
+    if _is_elsewhere(reference, server):
+        return book.get(reference)
+    address = address_of(reference)
+    return book.get(f"{server}/{address}") or book.get(f"here:{address}") or book.get(address)
+
+
+def _is_elsewhere(address: str, server: str) -> bool:
+    return address.startswith("http") and not (server and address.startswith(f"{server}/"))
 
 
 def is_medication_list(res: dict) -> bool:
@@ -280,7 +290,10 @@ def is_medication_list(res: dict) -> bool:
 def _title(res: dict) -> str:
     """The sender's own name for the list, if it says more than "medication list"."""
     code = res.get("code")
-    names = [words(res.get("title")), words(code.get("text")) if isinstance(code, dict) else ""]
+    names = [words(res.get("title"))]
+    if isinstance(code, dict):
+        codings = code.get("coding") if isinstance(code.get("coding"), list) else []
+        names += [words(code.get("text"))] + [words(c.get("display")) for c in codings if isinstance(c, dict) and c.get("code") != config.MED_LIST_LOINC]
     return " / ".join(dict.fromkeys(n for n in names if n and n.lower() not in PLAIN_TITLES))
 
 
@@ -288,11 +301,13 @@ def _in_use(res: dict) -> bool:
     return not is_held_back(res | {"entry": []}) and res.get("status") in (None, "current")
 
 
-def with_listed(results: list[dict], read, server: str = "") -> list[dict]:
+def with_listed(results: list[dict], read, server: str = "", check=None) -> list[dict]:
     """The results, and the medicines that a medication list among them points to and that did not come with it.
-    `read` gives the resource at "Type/id" of `server`. What can not be read is left to `describe_list`."""
+    `read` gives the resource at "Type/id" of `server`. What can not be read is left to `describe_list`.
+    `check` raises ValueError for another patient's medicine."""
     found, book = everything(results)
     more, no_answer = [], False
+    elsewhere = {id(r) for a, r in book.items() if _is_elsewhere(a, server)}    # "Medication/1" in these is not our "Medication/1"
 
     def get(reference: str) -> dict:
         nonlocal no_answer
@@ -310,7 +325,13 @@ def with_listed(results: list[dict], read, server: str = "") -> list[dict]:
             return {}
         try:
             right = f"{res['resourceType']}/{res['id']}" == address and isinstance(res.get("medicationReference", {}), dict)
-            describe(named(everything([res])[0][-1], {}))
+            for part in everything([res])[0]:
+                right = right and isinstance(part["resourceType"], str)
+                describe(named(part, {}))
+            if right and check:
+                check(res)
+        except ValueError:
+            raise
         except Exception:                       # not written as FHIR writes it: as good as not there
             return {}
         if not right:
@@ -321,7 +342,11 @@ def with_listed(results: list[dict], read, server: str = "") -> list[dict]:
 
     for listed in [r for r in found if is_medication_list(r) and _in_use(r)]:
         for entry in _entries(listed):
-            drug = {} if has_modifier(entry) else get(_points_to(entry)).get("medicationReference")
+            reference = _points_to(entry)
+            if has_modifier(entry) or id(listed) in elsewhere and not reference.startswith("http"):
+                continue
+            medicine = get(reference)
+            drug = medicine.get("medicationReference") if id(medicine) not in elsewhere else None
             if isinstance(drug, dict) and isinstance(drug.get("reference"), str):
                 get(drug["reference"].split("/_history/")[0])
     return [*results, *more]
@@ -347,13 +372,25 @@ def said_by_lists(results: list[dict], book: dict[str, dict], server: str) -> di
                 about.setdefault("mark", "REMOVED FROM THE LIST")
             else:
                 on_a_list.add(id(there))
-            if _in_use(res):
+            if _in_use(res) and there["resourceType"] in MEDICINES:
                 about["listed"] = True
-                if _title(res):
+                if _title(res) and not entry.get("deleted"):
                     about.setdefault("titles", []).append(_title(res))
     for one in on_a_list:                       # another list still has it
-        if said[one].get("mark") != "UNCERTAIN, ASK THE DENTAL OFFICE":
+        if said[one].get("mark") == "REMOVED FROM THE LIST":
+            said[one]["mark"] = "REMOVED FROM ONE LIST, STILL ON ANOTHER"
+        elif said[one].get("mark") != "UNCERTAIN, ASK THE DENTAL OFFICE":
             said[one].pop("mark", None)
+    known = [(r, said[id(r)]) for r in results if id(r) in said]
+    for res in results:
+        for other, about in known:
+            if res is not other and res == other:           # the same medicine came twice
+                said.setdefault(id(res), about)
+        drug = res.get("medicationReference")
+        there = _there(drug["reference"].split("/_history/")[0], book, server) if isinstance(drug, dict) and isinstance(drug.get("reference"), str) else None
+        mark = said.get(id(there), {}).get("mark") if there else None
+        if mark:                                            # the list names the drug, and this is the order for it
+            said.setdefault(id(res), {}).setdefault("mark", mark)
     return said
 
 
@@ -379,7 +416,7 @@ def _describe_list(res: dict, book: dict[str, dict], server: str) -> tuple[list[
         said.insert(0, "ONLY WHAT CHANGED, not all medication")
     why = res.get("emptyReason") or {}
     if not entries:
-        none = any(c.get("code") == "nilknown" for c in why.get("coding", []))
+        none = res.get("mode") != "changes" and any(c.get("code") == "nilknown" for c in why.get("coding", []))
         said.insert(0, "the dental side knows of no medication" if none else
                     "sent without any medication. This alone does not say that the patient takes none" + (f". Reason: {words(why)}" if words(why) else ""))
     lines, loss, unread, unclear = ["Medication list: " + " | ".join(said)] if said else [], [], 0, 0
@@ -389,7 +426,11 @@ def _describe_list(res: dict, book: dict[str, dict], server: str) -> tuple[list[
         name = (words(there.get("code") or there.get("medicationCodeableConcept") or named(there.get("medicationReference"), book)) if there else "") or words(_item(entry))
         kind, flag = there["resourceType"] if there else _kind(entry), words(entry.get("flag"))
         beside = (f" | {flag}" if flag else "") + of_list
-        if kind and kind not in MEDICINES:
+        marks = ": ".join([*(marks_of(there) if there else []), name or "no name given"])
+        if kind == "List" and not there:
+            unread += 1
+            loss.append(f"Medication list: another list on it, {_points_to(entry) or name}, could not be read: not carried.")
+        elif kind and kind not in MEDICINES:
             if not there:
                 loss.append(f"Medication list: {kind} '{name or 'without a name'}' is no medication: not carried.")
         elif has_modifier(entry):
@@ -403,9 +444,9 @@ def _describe_list(res: dict, book: dict[str, dict], server: str) -> tuple[list[
             if not name:
                 loss.append("Medication list: a medication that was removed from the list has no name.")
         elif there and kind == "Medication":
-            lines.append(f"Medication: {name or 'no name given'}{beside}")
+            lines.append(f"Medication: {marks}{beside}")
         elif there:                             # it has its own line
-            lines += [f"Medication list: {name or 'no name given'}{beside}"] if flag else []
+            lines += [f"Medication list: {marks}{beside}"] if flag else []
         elif name:
             lines.append(f"Medication: {name}{beside} | only the name on the list was received")
             loss.append(f"Medication list: only the name of '{name}' is carried, the medication itself could not be read.")
