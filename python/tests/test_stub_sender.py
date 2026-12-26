@@ -99,7 +99,7 @@ def test_full_round_trip_stub_to_adapter_to_stub():
     task = {"resourceType": "Task", "status": "completed",
             "identifier": [{"system": "urn:ohia:referral-id", "value": "REF-5001"}]}
     outcome = adapter.handle_task_event(
-        task, patient={"name": [{"given": ["John"], "family": "Smith"}]},
+        task, patient={"name": [{"given": ["Wilma"], "family": "Stonewright"}]},
         result_resources=[{"resourceType": "ClinicalImpression",
                            "summary": "no active oral infection"}])
     assert outcome["transaction"] == "PCC-57"

@@ -61,7 +61,7 @@ class Rig:
             self.adapter.handle_inbound(build_referral_request(ref))
         return self.adapter.handle_task_event(
             task, result_resources=resources if resources is not None else self.resources(),
-            patient={"name": [{"given": ["A"], "family": "B"}]})
+            patient={"name": [{"given": ["Wilma"], "family": "Stonewright"}]})
 
 
 def cda_of(out) -> ET.Element:
@@ -90,6 +90,14 @@ def test_small_image_pulled_verified_and_embedded_as_observation_media():
     assert len(rig.dental.token_requests) == 1
     assert not [r for r in rig.dental.requests if r[1].endswith("/big")]
     assert any("ARex finding SIGNATURE_NOT_VERIFIED" in n for n in out["loss_notes"])
+
+
+def test_a_manifest_entered_in_error_sends_none_of_its_files():
+    rig = Rig()
+    text, manifest, *entries = rig.resources()
+    out = rig.event([text, manifest | {"status": "entered-in-error"}, *entries])
+    assert media(cda_of(out)) == [] and not rig.dental.token_requests and "linkHtml" not in out["packaged"]["documents"][0]["content"]
+    assert any("its files are not sent" in n for n in out["loss_notes"])
 
 
 def test_embed_threshold_is_configurable():

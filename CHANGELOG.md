@@ -1,11 +1,23 @@
 # Changelog
 
+## Unreleased — answers that go back to the doctor (#48)
+- **Fixed, Python:** a procedure that was not done, or was entered in error, was sent as if it was done.
+- **Fixed, Python:** problems, medications, allergies, reports, orders and most findings were left out of the answer
+  without a word. Every result is now one line of text with its status, date, notes and other details.
+- **Fixed, Python:** a finding such as "no" or "absent" lost its value.
+- **Python:** an answer about another patient than the referral's is refused. The document names the patient that the
+  bridge has on record.
+- **Python:** a referral that is declined without a reason gives a loss note. A code and its explanation are both sent.
+- **Python:** no appointment can be booked on a cancelled or declined referral, or end before it starts.
+
 ## Unreleased — .NET and Java refuse 360X messages (#44)
 - **Changed, .NET and Java:** both refuse every 360X message with the reason, and their READMEs say so at the top.
   The .NET host answers `501`. The Python bridge is the one to use.
+
 ## Unreleased — a cancellation that could not be finished (#32)
 - **Fixed, Python:** if the FHIR server fails after a cancellation is confirmed, the same answer can be given again.
   The bridge then closes the Task and the ServiceRequest, and sends no second 360X message.
+
 ## Unreleased — every note in a package, and the order field by field (#43)
 - **Python:** every C-CDA in a package is read, not only the first. Each problem, medication and allergy says which
   note it is from. What two notes say in exactly the same way is carried once; a loss note says where they do not agree.
@@ -19,9 +31,11 @@
 - **Fixed, Python:** a second name, address or phone number in the order ran into the first ("Angela~Smith").
 - **Spec:** `spec/mapping/v2-to-fhir.md` shows, for each field of the order, what HL7's guide says and what we do.
 - **Build:** tests against `ohia-test-data` `84ce0df`, where no referral says "urgent".
+
 ## Unreleased — how long a referral is kept (#40)
 - The Docker setup and the setup steps offer `ODE_ADAPTER_STORE_KEEP_DAYS`. The default stays 90 days.
 - **Python:** a value that is not a number of days stops the bridge with a message that names the setting.
+
 ## Unreleased — the license (#39)
 - The license is Apache 2.0. The `LICENSE` file said CC0, while the README and the packages said Apache 2.0.
 

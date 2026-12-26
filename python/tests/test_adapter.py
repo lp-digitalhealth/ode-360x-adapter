@@ -63,7 +63,7 @@ def _find(bundle, rtype) -> dict | None:
 DENTAL_RESULTS = [
     {"resourceType": "ClinicalImpression",
      "summary": "Active disease treated; no active oral infection."},
-    {"resourceType": "Procedure",
+    {"resourceType": "Procedure", "status": "completed",
      "code": {"coding": [{"system": "http://www.ada.org/cdt", "code": "D7140",
                           "display": "Extraction, erupted tooth"}],
               "text": "Extraction, erupted tooth"},
@@ -77,7 +77,7 @@ MEDICAL_ONLY = [
     {"resourceType": "ClinicalImpression", "summary": "No active oral infection."},
     {"resourceType": "CarePlan", "description": "Routine follow-up."},
 ]
-PATIENT = {"identifier": [{"system": "2.16.840.1.113883.19.5", "value": "MRN-1"}],
+PATIENT = {"identifier": [{"system": "2.16.840.1.113883.19.5", "value": "MRN-558211"}],
            "name": [{"given": ["Wilma"], "family": "Stonewright"}]}
 
 

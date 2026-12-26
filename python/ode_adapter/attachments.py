@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
 
-from . import arex_common as ac
+from . import answer_text, arex_common as ac
 from .capability_links import CapabilityLinks
 from .config import Settings
 from .ports import (ContentEntry, ContentFetcher, ContentPublisher, PublishObject)
@@ -225,15 +225,33 @@ def prepare_outbound(result_resources: list[dict], *, cfg: Settings,
     out = OutboundResult()
     res = flatten(result_resources)
     manifests = [r for r in res if ac.is_manifest(r)]
-    drs = [r for r in res if r.get("resourceType") == "DocumentReference"]
+    drs, held = [], set()
+    for d in (r for r in res if r.get("resourceType") == "DocumentReference"):
+        att = ((d.get("content") or [{}])[0] or {}).get("attachment") or {}
+        name = att.get("title") or d.get("description") or d.get("id") or "attachment"
+        if "entered-in-error" in (d.get("status"), d.get("docStatus")) or answer_text.has_modifier(d):
+            why = "has an extension that changes its meaning" if answer_text.has_modifier(d) else "was entered in error"
+            out.loss_notes.append(f"Attachment '{name}' {why}: not sent.")
+            held.add(f"DocumentReference/{d.get('id')}")
+            continue
+        if d.get("status") == "superseded":
+            out.loss_notes.append(f"Attachment '{name}' was replaced by a newer one. It is sent, and marked as replaced.")
+            d = d | {"content": [d["content"][0] | {"attachment": att | {"title": f"REPLACED BY A NEWER ONE: {name}"}}, *d["content"][1:]]} if att else d
+        if len(d.get("content") or []) > 1:
+            out.loss_notes.append(f"Attachment '{name}' has {len(d['content'])} files. Only the first is sent.")
+        drs.append(d)
     threshold = cfg.attachment_embed_max_bytes
     claimed: set[str] = set()
 
     for man in manifests:
         facts = ac.ManifestFacts.of(man)
+        if man.get("status") == "entered-in-error" or answer_text.has_modifier(man):
+            out.loss_notes.append(f"ARex manifest {man.get('id')} was entered in error, or has an extension that changes its meaning: its files are not sent.")
+            claimed |= set(facts.entries)
+            continue
         by_id = {f"DocumentReference/{d.get('id')}": d for d in drs if d.get("id")}
         entries: list[ContentEntry] = []
-        for ref in sorted(facts.entries):
+        for ref in sorted(set(facts.entries) - held):
             dr = by_id.get(ref)
             ce = content_entry_of(dr) if dr else None
             if ce is None:
@@ -257,6 +275,19 @@ def prepare_outbound(result_resources: list[dict], *, cfg: Settings,
             out.findings.append({"code": "ENTRY_NOT_IN_A_MANIFEST", "message": d.get("id")})
             out.loss_notes.append(f"Attachment '{title}' is an ARex content entry that no "
                                   "manifest lists (ENTRY_NOT_IN_A_MANIFEST); not pulled.")
+        else:
+            out.loss_notes.append(f"Attachment '{title}' has no file that the bridge can send: not carried.")
+    for r in res:
+        if answer_text.is_held_back(r):
+            continue                            # its text is not sent either, and a loss note says so
+        for att in r.get("presentedForm") or []:            # a report as a file
+            title = att.get("title") or (r.get("code") or {}).get("text") or "report"
+            if att.get("data"):
+                _handle_inline(out, att, title, threshold)
+            else:
+                out.loss_notes.append(f"Report '{title}' has no file that the bridge can send: not carried.")
+    out.loss_notes += [f"{r['resourceType']} '{r.get('id') or 'without a number'}' is not carried: send a file as a DocumentReference."
+                       for r in res if r.get("resourceType") in ("Media", "Binary")]
     return out
 
 

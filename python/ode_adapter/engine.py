@@ -21,7 +21,7 @@ from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import quote
 
-from . import (attachments, ccda_to_fhir, cow, fhir_to_ccda, hl7v2, referral_fhir,
+from . import (answer_text, attachments, ccda_to_fhir, cow, fhir_to_ccda, hl7v2, referral_fhir,
                registry, request_to_fhir, state_machine)
 from .audit import AuditLog, NotAudited, NotRecorded, audited, fingerprint, where
 from .capability_links import CapabilityLinks, LinkExpired, LinkInvalid
@@ -483,6 +483,11 @@ class Adapter:
         notes, loss_notes = _reply_notes(task)
         if event in ("decline", "cancel-request"):
             reason = _task_status_reason(task)
+            if not reason:
+                what = "declined" if event == "decline" else "cancelled"
+                loss_notes.append(f"The referral is {what} without a reason: the doctor is not told why.")
+        elif _task_status_reason(task):
+            notes.append(f"Reason: {_task_status_reason(task)}")
         v2 = hl7v2.build_status(event, context, reason=reason, notes=notes)
 
         tx = state_machine.transaction(event, accepted=ep.accepted)
@@ -490,10 +495,12 @@ class Adapter:
         if event in state_machine.WITH_DOCUMENT:
             # Attachments (cases 2/3): pull via ARex and embed, or mint a capability link.
             prepared = attachments.prepare_outbound(
-                result_resources or [], cfg=self.config, fetcher=self.fetcher,
+                answer_text.everything(result_resources or [])[0], cfg=self.config, fetcher=self.fetcher,
                 links=self.links)
+            on_record = request_to_fhir.patient_of(context.patient)
+            loss_notes += _about_the_same_patient(patient, on_record, result_resources or [])
             cda, cda_notes = fhir_to_ccda.build_consultation_note(
-                patient=patient, result_resources=result_resources or [],
+                patient=(patient or {}) | {k: v for k, v in on_record.items() if v}, result_resources=result_resources or [],
                 interim=interim, attachments=prepared.attachments)
             loss_notes = loss_notes + cda_notes + prepared.loss_notes
             documents.append(XdmDocument(id=f"{referral_id}-{tx}", mime_type="text/xml",
@@ -682,16 +689,24 @@ class Adapter:
         if ep.initiated_by == "dental":
             raise ValueError("the practice that receives the referral books the appointment; "
                              f"referral {referral_id} was placed by the dental side")
+        # "closing": the cancellation is confirmed, and still has to reach the FHIR server.
+        if ep.cancellation in ("confirmed", "closing") or ep.business_status in ("cancelled", "declined"):
+            raise ValueError(f"referral {referral_id} is closed: no appointment can be booked or changed")
         booked = ep.appointment or {}
         if name != "appointment-booked" and not booked:
             raise ValueError(f"no appointment was booked for referral {referral_id}")
         # A moved appointment needs its new time; the others repeat the time that was booked.
         moved = name in ("appointment-booked", "appointment-moved")
         start = appointment_start if moved else appointment_start or booked["start"]
-        end = appointment_end if moved else appointment_end or booked.get("end")
+        # The booked end belongs to the booked start.
+        end = appointment_end if moved or appointment_start else appointment_end or booked.get("end")
         if not start:
             raise ValueError("the appointment time is missing")
-        who = hl7v2.Provider.read(provider) if provider else booked.get("provider")
+        if end and hl7v2.to_utc(end) < hl7v2.to_utc(start):
+            raise ValueError("the appointment ends before it starts")
+        # A name in words is a name, not a number: "Dr. Samuel Okafor, DDS".
+        plain = provider and "^" not in provider and not provider.strip().isdigit()
+        who = hl7v2.Provider(family=provider.strip()) if plain else hl7v2.Provider.read(provider) if provider else booked.get("provider")
         if name == "appointment-booked":
             booked = {"id": uuid.uuid4().hex, "authority": f"{self.config.organization_oid}.3"}
         notes = [n for n in (
@@ -869,7 +884,7 @@ def _reason_text(service_request: dict | None) -> str | None:
 def _reply_notes(task: dict) -> tuple[list[str], list[str]]:
     """What the dental side said on the Task that 360X has no field for. It is sent as
     comments (NTE), and reported."""
-    notes = [n["text"] for n in task.get("note") or [] if n.get("text")]
+    notes = list(dict.fromkeys(n["text"] for n in task.get("note") or [] if n.get("text")))
     loss = []
     if task.get("status") in ("accepted", "in-progress"):
         owner = (task.get("owner") or {}).get("display")
@@ -885,8 +900,46 @@ def _reply_notes(task: dict) -> tuple[list[str], list[str]]:
 def _task_status_reason(task: dict) -> str | None:
     """The reason in words: 360X carries it as text (ORC-16)."""
     reason = task.get("statusReason") or {}
-    for coding in reason.get("coding", []):
-        words = DECLINE_REASONS.get(coding.get("code")) or coding.get("display")
-        if words:
-            return words
-    return reason.get("text")
+    coded = [DECLINE_REASONS.get(c.get("code")) or c.get("display") or f"code {c['code']}" for c in reason.get("coding", []) if c.get("code") or c.get("display")]
+    return ": ".join(dict.fromkeys(x for x in (*coded, reason.get("text")) if x)) or None
+
+
+def _about_the_same_patient(patient: dict | None, on_record: dict, results: list[dict]) -> list[str]:
+    """The answer goes into this patient's record at the doctor's: another patient's result is refused. Where the
+    bridge can not compare, it says so."""
+    everything, book = answer_text.everything(results)
+    what, loss = "the answer and the referral", []
+    for p in ([patient] if patient else []) + [r for r in everything if r.get("resourceType") == "Patient"]:
+        loss += request_to_fhir.same_patient(p, on_record, what)
+    family = ((on_record.get("name") or [{}])[0].get("family") or "").casefold()
+    mine, seen = f"Patient/{patient['id']}" if patient and patient.get("id") else "", {}
+    for r in everything:
+        subject = r.get("subject") or r.get("patient")
+        if not isinstance(subject, dict):
+            continue
+        if subject.get("identifier"):
+            loss += request_to_fhir.same_patient({"identifier": [subject["identifier"]]}, on_record, what)
+        address = answer_text.address_of(subject.get("reference") or "")
+        kind = answer_text.about(subject)
+        if kind not in ("", "Patient"):
+            loss.append(f"A result ({r['resourceType']}) is about a {kind}, not about the patient.")
+            continue
+        number = subject.get("identifier") or {}
+        fits = mine and address == mine or any((i["system"], i["value"]) == (number.get("system"), number.get("value")) for i in on_record.get("identifier", []))
+        name = (subject.get("display") or "").casefold()
+        if len(name.split()) > 1 and not re.search(r"\d", name) and name not in ("dental patient", "the patient", "test patient") and family and family not in name:
+            if not fits and not any(g.casefold() in name for g in on_record["name"][0].get("given", [])):
+                raise ValueError(f"{what} are about different patients: a {r['resourceType']} is about somebody with another name")
+            loss.append(f"Check the patient: a result ({r['resourceType']}) gives another name than the referral.")
+        if not address or book.get(address, {}).get("resourceType") == "Patient":
+            continue                            # that Patient was compared above
+        if mine and address.startswith("Patient/") and address != mine:
+            raise ValueError(f"{what} are about different patients: a {r['resourceType']} is about {address}, and the patient is {mine}")
+        if address != mine:
+            seen.setdefault(address.split("/")[0] if address.startswith("Patient/") else "urn", set()).add(address)
+    if any(len(x) > 1 for x in seen.values()):
+        raise ValueError("the results are about more than one patient")
+    if seen:
+        loss.append("The bridge can not check that the results are about the patient of the referral: they only point to "
+                    + ", ".join(sorted(a for x in seen.values() for a in x)) + ".")
+    return list(dict.fromkeys(loss))
