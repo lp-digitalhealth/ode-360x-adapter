@@ -93,11 +93,11 @@ def transform_request(documents: list[XdmDocument], *, referral_id: str,
     if not documents:
         raise ValueError("PCC-55 came with no document: a referral needs a note or a letter")
     trees = [parse_cda(d.content) if "xml" in d.mime_type else None for d in documents]
-    # The referral note: the C-CDA that calls itself one, else the first with sections, else the first, else the first file.
+    # The referral note: the newest C-CDA that calls itself one, else the first with sections, else the first, else the first file.
     notes = [i for i, t in enumerate(trees) if t is not None]
     with_sections = [i for i in notes if trees[i].find("v3:component/v3:structuredBody", NS) is not None]
-    main = next((i for i in with_sections if trees[i].find(f"v3:code[@code='{config.DOC_REFERRAL_NOTE}']", NS) is not None),
-                (with_sections or notes or [0])[0])
+    named = [i for i in with_sections if trees[i].find(f"v3:code[@code='{config.DOC_REFERRAL_NOTE}']", NS) is not None]
+    main = max(named, key=lambda i: _date(trees[i].find("v3:effectiveTime", NS)) or "", default=(with_sections or notes or [0])[0])
     request = _Request(referral_id, v2, trees[main], documents[main],
                        [(trees[i], documents[i]) for i in notes if i != main])
     for i, doc in enumerate(documents):
@@ -283,6 +283,10 @@ class _Request:
             known = {i["system"] for i in patient.get("identifier", [])}
             patient.setdefault("identifier", []).extend(
                 i for i in order.pop("identifier", []) if i["system"] not in known)
+            for key, what in (("address", "address"), ("telecom", "phone or email")):
+                new = [x for x in order.get(key, []) if patient.get(key) and not _is_among(x, patient[key])]
+                if new:
+                    self.loss.append(f"The order gives another {what} than the note: {'; '.join(' '.join(_words_in(x)) for x in new)}. The note's is carried.")
             for key, value in order.items():
                 patient.setdefault(key, value)
         if not patient.get("name"):
@@ -342,7 +346,9 @@ class _Request:
         author = _read_person(find(".//v3:author/v3:assignedAuthor"), "assignedPerson",
                               "representedOrganization")
         if orderer and orderer.other_id:
-            self.loss.append(f"The number of {orderer.display() or 'the orderer'} ({orderer.other_id}) is not a US NPI: not carried.")
+            self.loss.append(f"The number of {orderer.display() or 'the orderer'} ({orderer.other_id}) is not a US NPI: not carried."
+                             if not _social_security(self.v2.get("ORC", 12)) and not _social_security(self.v2.get("OBR", 16)) else
+                             f"The number of {orderer.display() or 'the orderer'} is a social security number: not carried.")
         # The author wrote the note; who orders the referral is in the order (ORC-12). The two are one
         # person only when nothing says otherwise: a number is never lent to somebody else.
         wrote, asks = author["name"].get("family", ""), orderer.family if orderer else ""
@@ -424,6 +430,10 @@ class _Request:
             if (relation or said) and not own and relation not in PATIENT_IS:
                 self.loss.append(f"Insurance {n}: the order gives the relationship as \"{said}\", without saying who is "
                                  "whose. Kept as the sender wrote it, without a code.")
+            for f in (36, 49):
+                if _social_security(row[f] if f < len(row) else ""):
+                    row = [*row[:f], "", *row[f + 1:]]
+                    self.loss.append(f"Insurance {n}: the member's number is a social security number: not carried.")
             subscriber = self._insured(row, own, relation, said, n)
             self._add_coverage(n, payer=get(4), payer_id=payer_id, plan=get(2, 2) or get(2),
                                member=get(36) or get(49), group=get(8), start=self._covered("start", get(12), n),
@@ -1129,9 +1139,8 @@ class _Request:
     def _contact_differs(self, other: dict, title: str) -> None:
         """Another address, phone or language in a further note: said, not carried."""
         patient = self.entries[0]["resource"]
-        plain = lambda x: json.dumps(x, sort_keys=True).casefold()
         for key, what in (("address", "address"), ("telecom", "phone or email"), ("communication", "language")):
-            new = [x for x in other.get(key, []) if plain(x) not in {plain(y) for y in patient.get(key, [])}]
+            new = [x for x in other.get(key, []) if not _is_among(x, patient.get(key, []))]
             if new:
                 said = "; ".join(" ".join(_words_in(x)) for x in new)
                 self.loss.append(f"The patient has another {what} in {title}: {said}. " + (
@@ -1169,7 +1178,11 @@ class _Request:
             first = seen.setdefault(fact, url)
             if self.source[first] == title:
                 continue                    # the first one, or twice in one note: that is the sender's
-            self.by_url[first]["note"].append({"text": f"The same in {title}."})
+            when = res.get("recordedDate") or next((n["text"].split(" on ")[1].rstrip(".") for n in res.get("note", []) if n["text"].startswith("Recorded by the sender on ")), "")
+            who = self._resource(res["recorder"]["reference"]).get("name", [{}])[0] if res.get("recorder") else {}
+            who = who.get("text") or " ".join([*who.get("given", []), who.get("family", "")]).strip()
+            self.by_url[first]["note"].append({"text": f"The same in {title}" + (
+                ", recorded" + (f" by {who}" if who else "") + (f" on {when}" if when else "") if who or when else "") + "."})
             self.by_url[first].setdefault("identifier", []).extend(
                 i for i in res.get("identifier", []) if i not in self.by_url[first].get("identifier", []))
             if not self.by_url[first]["identifier"]:
@@ -1762,6 +1775,21 @@ def _no_number(repetition: str) -> str:
     return SOCIAL_SECURITY.sub("(a social security number, not repeated here)", repetition)
 
 
+def _social_security(field: str) -> bool:
+    """Whether the first repetition of a field (CX, XCN) is one."""
+    first = first_of(field)
+    return bool(first) and _no_number(first).startswith("a social")
+
+
+def _is_among(new: dict, known: list[dict]) -> bool:
+    """The same phone, email, address or language, also if one of the two says less, such as no country."""
+    def plain(x: dict) -> set[str]:
+        said = " ".join(_words_in(x)).casefold()
+        digits = re.sub(r"\D", "", said)
+        return {digits[-10:]} if x.get("system") == "phone" and len(digits) >= 10 else set(re.findall(r"\w+", said))
+    return any(plain(new) <= plain(x) or plain(x) <= plain(new) for x in known)
+
+
 def _words_in(x) -> list[str]:
     """The words of an address, a phone or a language, for a person."""
     if isinstance(x, dict):
@@ -1806,7 +1834,7 @@ def _patient_from_pid(v2: V2Message) -> dict:
     birth = read_date(v2.get("PID", 7, 1), partial=True, birth=True)
     if birth:
         out["birthDate"] = birth.iso
-    sex = {"M": "male", "F": "female", "O": "other", "U": "unknown"}.get(v2.get("PID", 8))
+    sex = {"M": "male", "F": "female", "O": "other", "U": "unknown"}.get(v2.get("PID", 8, 1))
     if sex:
         out["gender"] = sex
     address = {k: v2.get("PID", 11, n) for k, n in (("city", 3), ("state", 4), ("postalCode", 5), ("country", 6))

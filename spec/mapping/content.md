@@ -47,7 +47,7 @@ All are read, if they are about the same patient. Otherwise the package is refus
 
 | What | How |
 |---|---|
-| Which one is the referral note | The C-CDA whose code is `Referral note` (57133-1), else the first with sections. It says what is asked, who asks and why |
+| Which one is the referral note | The newest C-CDA whose code is `Referral note` (57133-1), else the first with sections. It says what is asked, who asks and why |
 | Problems, medications, allergies | From every note. Each says in `note` which note it is from: title, day and place in the package |
 | The same drug, problem or allergy in two notes | Carried once if both notes say exactly the same, and it names both. With any difference, both stay and a loss note says so |
 | "No known allergies" in one note, an allergy in another | Both are carried, and a loss note asks to check |
@@ -122,7 +122,7 @@ The order, field by field, beside HL7's guide: [v2-to-fhir.md](v2-to-fhir.md).
 - A new request for a referral that is already accepted or being cancelled. The same message again
   is answered with `already_received`, and nothing is written.
 
-**Not read:** HL7 v2 segments other than MSH, PID, IN1, ORC, TQ1, OBR, NTE, DG1 and AL1 (reported by name), and other
+**Not read:** the envelope's own fields (MSH), beyond who sends, who receives and when. HL7 v2 segments other than MSH, PID, IN1, ORC, TQ1, OBR, NTE, DG1 and AL1 (reported by name), and other
 fields in these (reported word for word).
 
 Billing rail and the Medicare linkage never travel in 360X. The bridge says so in the loss notes and

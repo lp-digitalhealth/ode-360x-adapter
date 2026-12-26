@@ -1201,6 +1201,15 @@ def test_the_note_that_calls_itself_a_referral_note_is_the_referral_note(sent):
     assert "note 1 of 2" in str([d for d in every(b, "DocumentReference")]) or 'From "Summary"' in str(one(b, "ServiceRequest")["note"])
 
 
+def test_of_two_referral_notes_the_newest_counts(sent):
+    a_note = lambda title, day, why: (lambda d: d | {"content": d["content"].replace("<title>", '<code code="57133-1" codeSystem="2.16.840.1.113883.6.1"/><title>', 1)})(
+        paper(title, day, "Voss", section("42349-1", "Reason", why)))
+    old, new = a_note("Old", "20200115", "Wisdom tooth"), a_note("New", "20270202", "Oral evaluation")
+    for order in ((old, new), (new, old)):
+        b, _ = read(sent, *order)
+        assert [r["text"] for r in one(b, "ServiceRequest")["reasonCode"]] == ["Oral evaluation"]
+
+
 def test_no_allergy_in_one_note_and_one_in_the_other(sent):
     _, loss = read(sent, paper("New", "20270202", "Voss", reacts_to("No known allergies")), paper("Old", "20260110", "Heart", reacts_to("Penicillin")))
     assert "do not agree about allergies" in loss and "No known allergies" in loss and "Penicillin" in loss

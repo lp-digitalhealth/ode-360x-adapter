@@ -220,7 +220,7 @@ def test_a_social_security_number_is_never_repeated():
     second = "123456789^^^SSA&2.16.840.1.113883.4.1&ISO^SS"
     for changes in ({"IN1-36": f"M-5~{second}"}, {"IN1-2": f"P1~{second}"}, {"IN1-49": f"M-5~{second}"}, {"IN1-19": f"1 Main St~{second}"},
                     {"PID-3": f"A-1^^^&2.999.6&ISO^MR~{second}"}, {"PID-3": "A-1^^^&2.999.6&ISO^MR~123456789^^^&2.999.7&ISO^SS"},
-                    {"ORC-12": f"^Lee^Ann~{second}"}, {"PID-16": "M^123-45-6789"}):
+                    {"ORC-12": f"^Lee^Ann~{second}"}, {"ORC-12": "123456789^Roe^Bob^^^^^^SSA&2.16.840.1.113883.4.1&ISO^L^^^SS"}, {"IN1-36": second}, {"PID-16": "M^123-45-6789"}):
         b, loss = order(changes)
         assert "123456789" not in json.dumps(b) + loss and "123-45-6789" not in json.dumps(b) + loss, changes
 
@@ -246,3 +246,10 @@ def test_the_rest_of_a_name_an_address_and_an_email():
     assert who["name"][0]["given"] == ["Angela", "May"] and who["name"][0]["suffix"] == ["Jr"]
     assert who["address"][0]["line"] == ["1 Main St", "Apt 2"] and {"system": "email", "value": "a@example.org"} in who["telecom"]
     assert "B-7" in loss
+
+
+def test_another_address_or_phone_in_the_order_than_in_the_note():
+    _, loss = order({"PID-11": "9 Elm St^^Troy^OH^45373", "PID-13": "^PRN^PH^^1^617^5550199"}, note=True)
+    assert "another address than the note" in loss and "9 Elm St" in loss and "another phone or email than the note" in loss
+    assert "than the note:" not in order({}, note=True)[1]
+    assert one(order({"PID-8": "~F"})[0], "Patient")["gender"] == "female"
