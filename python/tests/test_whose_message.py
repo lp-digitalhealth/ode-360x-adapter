@@ -10,7 +10,7 @@ import pytest
 from kidney import REFERRAL, adapter, envelope, need_messages
 from ode_adapter import registry
 from ode_adapter.config import Settings
-from ode_adapter.engine import _reply_notes
+from ode_adapter.engine import _part_of, _reply_notes
 from ode_adapter.request_to_fhir import check_patient
 
 NAME, BORN, NUMBER = ("Brooks^Angela", "Smith^John"), ("19680912", "19500101"), ("KHC-0061142", "OTHER-9")
@@ -147,6 +147,23 @@ def test_the_same_check_is_written_once(folder, before, tmp_path):
     assert len(list(tmp_path.iterdir())) == files + 1
 
 
+def test_the_same_words_about_another_message_are_new(tmp_path):
+    a = on_files(tmp_path)                          # an unknown referral: the words are the same each time
+    pdf = lambda text: {"id": "2", "mime_type": "application/pdf", "encoding": "base64", "content": base64.b64encode(text).decode()}
+    for n, env in enumerate([message("04-accept"), message("08a-decline"), message("08a-decline", NAME, BORN, NUMBER),
+                             message("08a-decline") | {"documents": [pdf(b"one")]}, message("08a-decline") | {"documents": [pdf(b"two")]}], 1):
+        for _ in range(2):
+            a.handle_inbound(env)
+            assert len(list(tmp_path.iterdir())) == n
+
+
+def test_a_repeated_cancellation_with_the_same_check_writes_nothing(tmp_path):
+    a = on_files(tmp_path, "01-request-coded")
+    for _ in range(2):
+        a.handle_inbound(message("08f-cancel-request", NAME))
+    assert len(list(tmp_path.iterdir())) == 2
+
+
 def test_the_message_says_which_numbers_are_one_person():
     """The message has the number of the referral and the doctor's own; the document only the doctor's own."""
     env = with_document(message("07-outcome", ("KHC-0061142^", f"NS-77^^^&{OTHER_OID}&ISO^MR~KHC-0061142^")),
@@ -155,7 +172,7 @@ def test_the_message_says_which_numbers_are_one_person():
     assert "same patient number, and a different family name" in told(out) and "in common" not in told(out)
 
 
-@pytest.mark.parametrize("ssn", ["219099999", "***-**-9999"])
+@pytest.mark.parametrize("ssn", ["219099999", "***-**-6781"])
 def test_a_social_security_number_can_be_written_in_two_ways(ssn):
     with_ssn = lambda n: ("KHC-0061142^", f"{n}^^^&2.16.840.1.113883.4.1&ISO^SS~KHC-0061142^")
     a = adapter()
@@ -259,6 +276,23 @@ def test_a_second_document_in_an_answer_is_compared_and_told(tmp_path):
         assert "1 document in this message was not carried over" in " ".join(out["loss_notes"])
 
 
+def test_a_damaged_second_document_does_not_stop_the_answer():
+    env = envelope("07-outcome")
+    env["documents"].append({"id": "2", "mime_type": "text/xml", "content": "<ClinicalDocument>"})
+    out = adapter("01-request-coded").handle_inbound(env)
+    assert out["event"] == "outcome" and "1 document in this message was not carried over" in " ".join(out["loss_notes"])
+
+
+def test_a_request_with_too_little_to_compare_is_told():
+    """Between the order and the note, and between two notes."""
+    few = [(NUMBER[0], "NS-77"), (OUR_OID, OTHER_OID), ('<birthTime value="19680912"', '<birthTime nullFlavor="UNK"')]
+    first = envelope("01-request-coded")
+    assert "the order and the document have no patient number in common, and the date of birth" in told(adapter().handle_inbound(with_document(first, *few)))
+    second = with_document(first, *few)["documents"][0] | {"id": "2"}
+    assert "two of the documents have no patient number in common, and the date of birth" in told(
+        adapter().handle_inbound(first | {"documents": first["documents"] + [second]}))
+
+
 def test_a_file_inside_the_document_of_an_answer_is_for_a_person_to_check():
     env = with_document(envelope("07-outcome"), ("<structuredBody>", '<nonXMLBody><text mediaType="text/plain">Letter</text></nonXMLBody><structuredBody>'))
     assert "whose name is in the file inside the document" in told(adapter("01-request-coded").handle_inbound(env))
@@ -312,6 +346,11 @@ def test_the_practice_is_never_guessed(two):
     for other in ("2.999.5", "2.999.360.8.1.7", "2.999"):       # also another clinic of the same organization
         with pytest.raises(ValueError, match="from another practice"):
             adapter("01-request-coded").handle_task_event(its_task(other))
+
+
+@pytest.mark.parametrize("a, b, part", [("2.999.1", "2.999.1", True), ("2.999.1.7", "2.999.1", True), ("2.999.10", "2.999.1", False), ("2.999.1", "", False)])
+def test_an_oid_under_another(a, b, part):
+    assert _part_of(a, b) is part
 
 
 @pytest.mark.parametrize("near", ["2.999.360.8.1", "2.999.360.8.1.7", f"{Settings().organization_oid}.7", "2.999.360.8.2"])

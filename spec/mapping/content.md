@@ -123,7 +123,7 @@ the Communication or the DocumentReference (`description`): for a letter, a PDF,
 another family name or sex that is not refused; an answer to an unknown referral; no number in common, and no name or date of
 birth to compare; a corrected referral with another date of birth and the same number. Also there: a document in an answer that
 is not carried over. If a message writes nothing else, a Communication is written for it. These notes have the author
-`360X bridge`, are written once, and are not sent on to the doctor.
+`360X bridge`, and are not sent on to the doctor. The Communication is not written again when the same message comes again.
 
 **When the bridge refuses (422)**
 

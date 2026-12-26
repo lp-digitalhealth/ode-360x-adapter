@@ -12,6 +12,7 @@ Outbound (ODE Native Task change -> medical 360X):
 from __future__ import annotations
 
 import functools
+import hashlib
 import logging
 import re
 import threading
@@ -219,7 +220,7 @@ class Adapter:
         told = _same_patient_as_the_request(ep, v2, env.documents)
         if ep and ep.cancellation:              # the same request again: one Task is enough
             state = "requested" if ep.cancellation == "requested" else "confirmed"
-            if _new_checks(ep, told):
+            if _new_checks(ep, told, env, v2):
                 self._write_checks(referral_id, ep, told, f"Task/{ep.task_id}" if ep.task_id else None)
                 self.store.save(ep)
             return {**out, "action": f"cancellation_already_{state}",
@@ -241,7 +242,7 @@ class Adapter:
                                    "without a link to the referral's Task."] + told}
         ep.cancellation_task_id, _ = _ids_from_response(response)
         ep.cancellation = "requested"
-        _new_checks(ep, told)
+        _new_checks(ep, told, env, v2)
         ep.note("PCC-58 received: the sender asks to cancel; waiting for the receiver")
         self.store.save(ep)
         return {**out, "action": "cancellation_requested", "task_id": ep.task_id,
@@ -301,7 +302,7 @@ class Adapter:
             status_reason = cow.decline_reason_concept(v2.status_reason)
 
         outputs = cow.task_output(produced) or None
-        if _new_checks(ep, told) and not produced:       # no other resource can carry it
+        if _new_checks(ep, told, env, v2) and not produced:       # no other resource can carry it
             produced = [self._write_checks(referral_id, ep, told, task_ref)]
         if ep.task_id:
             task_snapshot = self._fhir("update_task_status", ep.task_id, decision.task_status, reason=f"{tx} received",
@@ -880,9 +881,11 @@ def _same_patient_as_before(patient: str, v2: hl7v2.V2Message) -> list[str]:
 BRIDGE = "360X bridge"
 
 
-def _new_checks(ep: Episode, told: list[str]) -> bool:
-    """False if they were written before: the same message can come again. The record keeps only a fingerprint."""
-    mark = fingerprint("\n".join(told))
+def _new_checks(ep: Episode, told: list[str], env: InboundEnvelope, v2: hl7v2.V2Message) -> bool:
+    """False if they were written before: the same message can come again, also with another message number.
+    The same words about another event, patient or file are new. The record keeps only a fingerprint."""
+    mark = fingerprint("\n".join([v2.event, *(v2.get("PID", n) for n in (3, 5, 7)),
+                                  *(hashlib.sha256(d.data).hexdigest() for d in env.documents), *told]))
     if not told or mark in ep.checks:
         return False
     ep.checks.append(mark)
@@ -915,7 +918,7 @@ def _can_mean(practice: str, ep: Episode, our_oid: str) -> bool:
     side itself, which may give its Task the same number? Another number list of the practice is another clinic's."""
     sender, receiver = (ep.context.initiator, ep.context.recipient) if ep.context else (hl7v2.Party(), hl7v2.Party())
     ours = [our_oid] + ([receiver.oid] if ep.initiated_by == "medical" else [])
-    return (practice in (sender.oid, _bare(ep.authority).rpartition(".")[0]) or any(_part_of(practice, x) for x in ours)
+    return (practice in (sender.oid, _bare(ep.authority).rpartition(".")[0]) or any(_part_of(practice, x) and not _part_of(practice, sender.oid) for x in ours)
             or request_to_fhir.plain(practice) in {request_to_fhir.plain(x) for x in (ep.authority, sender.name) if x})
 
 
