@@ -101,7 +101,8 @@ summarized in [transactions.md](transactions.md).
   order references, the clinical context needed to diagnose/treat/bill: `Condition`
   (diagnoses, via `ServiceRequest.reasonReference`), the current medication list as an
   **`ODEMedicationList` (`List`, LOINC `10160-0`) whose entries reference US Core
-  `MedicationRequest` (RxNorm)**, and `AllergyIntolerance` (both via
+  `MedicationRequest` (RxNorm)** (what the bridge writes; another sender's list may also
+  hold a `MedicationStatement`, and a receiver looks in both), and `AllergyIntolerance` (both via
   `ServiceRequest.supportingInfo`). These decompose from / recompose to the C-CDA
   Problems (`11450-4`), Medications (`10160-0`) and Allergies (`48765-2`) sections (see
   [content.md](content.md)).

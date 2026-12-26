@@ -58,6 +58,7 @@ def test_what_was_entered_in_error_is_not_sent(wrong):
     ({"resourceType": "MedicationRequest", "status": "active", "medicationCodeableConcept": concept("Amoxicillin"), "dosageInstruction": [{"text": "500 mg, 3 times a day"}]},
      "Medication: Amoxicillin | dose: 500 mg, 3 times a day"),
     ({"resourceType": "MedicationRequest", "status": "stopped", "medicationCodeableConcept": concept("Clopidogrel")}, "Medication: STOPPED: Clopidogrel"),
+    ({"resourceType": "MedicationStatement", "status": "active", "medicationCodeableConcept": concept("Clopidogrel")}, "Medication: Clopidogrel"),
     ({"resourceType": "MedicationRequest", "status": "active", "doNotPerform": True, "medicationCodeableConcept": concept("Ibuprofen")}, "DO NOT GIVE OR DO: Ibuprofen"),
     ({"resourceType": "AllergyIntolerance", "code": concept("Penicillin"), "reaction": [{"manifestation": [concept("Hives")], "severity": "severe"}]},
      "Allergy or intolerance: Penicillin | reaction: manifestation: Hives, severity: severe"),
