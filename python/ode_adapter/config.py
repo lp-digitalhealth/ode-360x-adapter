@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import os
+import re
 
 
 # --- Pinned dependency versions (see README / architecture spec section 3.9) ---
@@ -40,6 +41,35 @@ OID_TO_SYSTEM = {
     "2.16.840.1.113883.6.101": SYS_NUCC,            # NUCC taxonomy
     "2.16.840.1.113883.3.26.1.1": "http://ncicb.nci.nih.gov/xml/owl/EVS/Thesaurus.owl",     # NCI Thesaurus (routes)
 }
+
+SYSTEM_TO_OID = {system: oid for oid, system in OID_TO_SYSTEM.items()}
+
+# The short names that an intake form uses, in small letters without spaces and signs.
+_SHORT_NAMES = {
+    "icd10": SYS_ICD10, "icd10cm": SYS_ICD10, "snomed": SYS_SNOMED, "snomedct": SYS_SNOMED, "sct": SYS_SNOMED,
+    "cdt": SYS_CDT, "cpt": SYS_CPT, "cpt4": SYS_CPT, "hcpcs": SYS_HCPCS, "loinc": SYS_LOINC, "rxnorm": SYS_RXNORM,
+}
+_ADDRESSES = {re.sub(r"^https?://(www\.)?", "", s).lower(): s for s in OID_TO_SYSTEM.values()}
+
+
+def code_system(said: str | None) -> str | None:
+    """The FHIR system for a short name, an address or an OID. An address that is not known here stays as it
+    was sent. None: nobody can tell which system it is, so the code must not get the label of another one."""
+    said = str(said or "").strip()
+    oid = said.lower().removeprefix("urn:oid:")
+    if re.fullmatch(r"[0-2](\.\d+)+", oid):
+        return OID_TO_SYSTEM.get(oid, f"urn:oid:{oid}")
+    if re.match(r"(https?://|urn:)", said, re.I):
+        return _ADDRESSES.get(re.sub(r"^https?://(www\.)?", "", said.lower()).rstrip("/"), said)
+    return _SHORT_NAMES.get(re.sub(r"[^a-z0-9]", "", said.lower()))
+
+
+def diagnosis_system(dx: dict) -> str | None:
+    """Without a system, only a code that is written as ICD-10-CM writes it is taken for one."""
+    if str(dx.get("system") or "").strip():
+        return code_system(dx["system"])
+    return SYS_ICD10 if re.fullmatch(r"[A-Z]\d[0-9AB](\.[0-9A-Z]{1,4})?", str(dx.get("code") or "").strip().upper()) else None
+
 
 # --- LOINC document type codes (C-CDA on FHIR document profiles) ---
 DOC_REFERRAL_NOTE = "57133-1"         # Referral Note  -> inbound PCC-55

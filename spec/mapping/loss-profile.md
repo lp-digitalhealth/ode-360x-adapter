@@ -10,6 +10,7 @@ never dropped. This asymmetry is the argument for ODE Native end-to-end.
 | Tooth numbering (Universal / FDI ISO 3950) | bodySite.coding (Universal) | narrative only |
 | Periodontal observations | ODE perio Observation | narrative only |
 | Dental diagnoses | Condition.code: text, SNOMED CT optional | narrative only |
+| A code whose system is not known | text only, never labelled as another system | narrative, and a loss note names the code |
 | Radiographs / images | DocumentReference (ARex content entry) / Media | embedded or linked attachment; manifest, digest and retrieval metadata reduced to a loss note (see `attachments.md`) |
 | Billing rail (`ODEBillingRail`) | extension on ServiceRequest / Claim / Task | **does not travel in 360X v2**; loss-noted outbound, lossless on FHIR |
 | Coverage and inextricable linkage (`ODEInextricableLinkage`) | Coverage, extension | **does not travel in 360X v2**; loss-noted outbound, lossless on FHIR |

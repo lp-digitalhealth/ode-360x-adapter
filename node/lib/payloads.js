@@ -274,9 +274,10 @@ function xhtmlList(items) {
   return "<list>" + items.filter(Boolean).map((i) => "<item>" + esc(i) + "</item>\n").join("") + "</list>";
 }
 
-function dxOid(system) { return OID[(system || "icd10").toLowerCase()] || OID.icd10; }
-function svcOid(system) { return OID[(system || "cpt").toLowerCase()] || OID.cpt; }
-function medOid(system) { return OID[(system || "rxnorm").toLowerCase()] || OID.rxnorm; }
+// "" for a system that the page does not know: its code is then sent in words only, never under another system's name.
+function dxOid(system) { return OID[(system || "icd10").toLowerCase()] || ""; }
+function svcOid(system) { return OID[(system || "cpt").toLowerCase()] || ""; }
+function medOid(system) { return OID[(system || "rxnorm").toLowerCase()] || ""; }
 
 // Enriched Referral Note C-CDA carrying the referral-grade dataset (referring +
 // rendering providers in the header, coded diagnoses, requested service, coverage,
@@ -322,14 +323,14 @@ function referralNoteCda(rich) {
   const dxLines = [], dxEntries = [], dentalDx = [];
   (rich.diagnoses || []).forEach((dx) => {
     if ((dx.system || "").toLowerCase() === "cdt") { dentalDx.push("Dental diagnosis (CDT): " + (dx.display || dx.code)); return; }
-    if (dx.code) dxEntries.push('<entry><observation classCode="OBS" moodCode="EVN"><value code="' + esc(dx.code) + '" codeSystem="' + dxOid(dx.system) + '" displayName="' + esc(dx.display || "") + '"/></observation></entry>');
+    if (dx.code && dxOid(dx.system)) dxEntries.push('<entry><observation classCode="OBS" moodCode="EVN"><value code="' + esc(dx.code) + '" codeSystem="' + dxOid(dx.system) + '" displayName="' + esc(dx.display || "") + '"/></observation></entry>');
     dxLines.push((dx.display || "") + (dx.code ? " (" + dx.code + ")" : ""));
   });
   if (dxLines.length) sections.push(sectionEntries("11450-4", "Problem List", "Problems / Diagnoses", dxLines, dxEntries));
 
   const medLines = [], medEntries = [];
   (rich.medications || []).forEach((m) => {
-    if (m.code) {
+    if (m.code && medOid(m.system)) {
       medEntries.push('<entry><substanceAdministration classCode="SBADM" moodCode="EVN">' +
         '<consumable><manufacturedProduct><manufacturedMaterial>' +
         '<code code="' + esc(m.code) + '" codeSystem="' + medOid(m.system) + '" displayName="' + esc(m.display || "") + '"/>' +
@@ -341,7 +342,7 @@ function referralNoteCda(rich) {
   if (medLines.length) sections.push(sectionEntries("10160-0", "Medications", "Current Medications", medLines, medEntries));
 
   if (svc.code || svc.display) {
-    const codeAttr = svc.code ? 'code="' + esc(svc.code) + '" codeSystem="' + svcOid(svc.system) + '" ' : "";
+    const codeAttr = svc.code && svcOid(svc.system) ? 'code="' + esc(svc.code) + '" codeSystem="' + svcOid(svc.system) + '" ' : "";
     const svcEntry = '<entry><procedure classCode="PROC" moodCode="RQO"><code ' + codeAttr + 'displayName="' + esc(svc.display || "") + '"/></procedure></entry>';
     sections.push(sectionEntries("18776-5", "Plan of Treatment", "Requested Service",
       ["Requested: " + (svc.display || svc.code) + (svc.code ? " (" + svc.code + ")" : "")], [svcEntry]));

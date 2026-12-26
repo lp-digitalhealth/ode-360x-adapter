@@ -36,11 +36,11 @@ def _entry(resource: dict, rtype: str | None = None) -> dict:
             "request": {"method": "POST", "url": rtype}}
 
 
-def _codeable(code: str | None, system: str, display: str | None) -> dict | None:
+def _codeable(code: str | None, system: str | None, display: str | None) -> dict | None:
     if not code and not display:
         return None
     cc: dict = {}
-    if code:
+    if code and system:                         # without a known system it is no code, only words
         cc["coding"] = [{"system": system, "code": code, "display": display}]
     cc["text"] = display or code
     return cc
@@ -217,14 +217,8 @@ def _build_coverage(cov: dict, patient_url: str, payer_url: str) -> dict:
     return res
 
 
-def _dx_system(dx: dict) -> str:
-    sys = (dx.get("system") or "icd10").lower()
-    return {"icd10": config.SYS_ICD10, "icd-10": config.SYS_ICD10,
-            "snomed": config.SYS_SNOMED, "cdt": config.SYS_CDT}.get(sys, config.SYS_ICD10)
-
-
 def _build_condition(dx: dict, patient_url: str) -> dict | None:
-    code = _codeable(dx.get("code"), _dx_system(dx), dx.get("display"))
+    code = _codeable(dx.get("code"), config.diagnosis_system(dx), dx.get("display"))
     if not code:
         return None
     return {"resourceType": "Condition", "_fullUrl": _urn(),
@@ -243,7 +237,7 @@ def _build_condition(dx: dict, patient_url: str) -> dict | None:
 def _build_medication(med: dict, patient_url: str) -> dict | None:
     """A current-medication-list entry -> MedicationRequest (RxNorm), mirroring the
     inbound ccda_to_fhir._build_medication so the two directions round-trip."""
-    code = _codeable(med.get("code"), config.SYS_RXNORM, med.get("display"))
+    code = _codeable(med.get("code"), config.code_system(med.get("system") or "rxnorm"), med.get("display"))
     if not code:
         return None
     return {"resourceType": "MedicationRequest", "_fullUrl": _urn(),
@@ -255,11 +249,8 @@ def _build_medication(med: dict, patient_url: str) -> dict | None:
             "subject": {"reference": patient_url}}
 
 
-def _service_system(svc: dict) -> str:
-    sys = (svc.get("system") or "cpt").lower()
-    return {"cpt": config.SYS_CPT, "hcpcs": config.SYS_HCPCS,
-            "loinc": config.SYS_LOINC, "cdt": config.SYS_CDT,
-            "snomed": config.SYS_SNOMED}.get(sys, config.SYS_CPT)
+def _service_system(svc: dict) -> str | None:
+    return config.code_system(svc.get("system") or "cpt")
 
 
 def _drop_cdt_coding(code: dict) -> dict:
