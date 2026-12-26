@@ -130,6 +130,17 @@ SECTION_LOINC = {
 }
 
 
+def _keep_days() -> float:
+    value = os.getenv("ODE_ADAPTER_STORE_KEEP_DAYS", "").strip() or "90"
+    try:
+        days = float(value)
+    except ValueError:
+        days = -1
+    if not days >= 0:                           # "nan" is neither
+        raise ValueError(f"ODE_ADAPTER_STORE_KEEP_DAYS must be a number of days, 0 or more, not {value!r}")
+    return days
+
+
 @dataclass
 class Settings:
     # Base URL of the ODE Native (FHIR R4) server this adapter drives.
@@ -175,8 +186,7 @@ class Settings:
     store_file: str = field(default_factory=lambda: os.getenv(
         "ODE_ADAPTER_STORE_FILE", "./ode-data/referrals.sqlite3"))
     # How long a record is kept after its referral closes.
-    store_keep_days: float = field(default_factory=lambda: float(
-        os.getenv("ODE_ADAPTER_STORE_KEEP_DAYS", "90")))
+    store_keep_days: float = field(default_factory=lambda: _keep_days())
     # The audit log (audit.py). Empty = none.
     audit_file: str = field(default_factory=lambda: os.getenv("ODE_ADAPTER_AUDIT_FILE", "./ode-data/audit.jsonl"))
     # The shared token a sender signs in with at POST /360x/inbound. Empty = every push is

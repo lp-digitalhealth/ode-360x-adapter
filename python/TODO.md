@@ -107,7 +107,7 @@ to a **complete, fully-documented reference implementation (v1.0)**.
 - [ ] `P0` **Developer guide** (`docs/extending.md`) — how to add a transaction, extend the content map, implement a transport.
 - [ ] `P1` **Conformance statement** — formalize §"Conformance" in README into a statement + a FHIR `CapabilityStatement` for the FHIR face.
 - [ ] `P1` **Architecture doc** — embed the layer/sequence diagrams (link to the ODE architecture spec).
-- [ ] `P1` **CONTRIBUTING.md**, **LICENSE** (Apache-2.0 suggested), **CHANGELOG.md**, sample-data catalog.
+- [ ] `P1` **CONTRIBUTING.md**, **CHANGELOG.md**, sample-data catalog.
 - [ ] `P1` Keep **README** "implemented vs. stubbed" current as functions land (remove stubs as they're completed).
 
 ## 10. Packaging & release

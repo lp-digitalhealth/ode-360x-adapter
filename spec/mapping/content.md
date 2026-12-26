@@ -41,7 +41,27 @@ Python: `python/ode_adapter/request_to_fhir.py`. Tested with the reference messa
 | C-CDA around a text block or a PDF | none; the text goes to `ServiceRequest.note`, a PDF is attached and not read | "Not standard 360X" |
 | A plain letter or PDF beside the order | the same | "Not standard 360X" |
 
+**More than one C-CDA in a package**
+
+All are read, if they are about the same patient. Otherwise the package is refused.
+
+| What | How |
+|---|---|
+| Which one is the referral note | The newest C-CDA whose code is `Referral note` (57133-1), else the first with sections. It says what is asked, who asks and why |
+| Problems, medications, allergies | From every note. Each says in `note` which note it is from: title, day and place in the package |
+| The same drug, problem or allergy in two notes | Carried once if both notes say exactly the same, and it names both. With any difference, both stay and a loss note says so |
+| "No known allergies" in one note, an allergy in another | Both are carried, and a loss note asks to check |
+| The reason and other sections of a further note | `ServiceRequest.note`, with the name of the note |
+| Medication lists | One `List` for each note, with that note's date. Whether a drug is over is judged by the newest note's date |
+| A note that is older than the newest one | A loss note says so, and names what only that note gives as current |
+| Problems of a further note | `ServiceRequest.supportingInfo`, not `reasonReference` |
+| Another address, phone or language of the patient in a further note | A loss note. The referral note's is carried |
+| Who wrote it, and when | Each `DocumentReference` has its own author and date. Each author has a Provenance for the facts of that note |
+| A letter, PDF or image beside the notes | Attached for a person to read. A letter's text is also in `ServiceRequest.note` |
+
 **Where the main facts go**
+
+The order, field by field, beside HL7's guide: [v2-to-fhir.md](v2-to-fhir.md).
 
 | From | To |
 |---|---|
@@ -52,9 +72,10 @@ Python: `python/ode_adapter/request_to_fhir.py`. Tested with the reference messa
 | A date that is not in HL7's form (TQ1-8, ORC-9, PID-7, IN1-12, 13, 18) | ISO's form (`2026-12-25`), or as people in the US write it, month first: `12-25-2026`, `1/5/2027`, `12/25/26`, `Friday, December 25, 2026`, `Dec. 25, 2026`. A loss note shows both forms, and says so if the weekday does not fit. A date of birth needs a year of four digits. A date of birth or of coverage can be a year or a month, as in HL7 v2. What is still no date is quoted, never guessed |
 | Priority flag in the order (TQ1-9) | `ServiceRequest.note`, as written, and a loss note. Never a priority: in 360X the date tells how urgent it is |
 | First date, condition or instruction in the order (TQ1-7, 10, 11) | `ServiceRequest.note`, as written, and a loss note |
-| Priority in the note | `ServiceRequest.priority`, from a code, or from a line that says only "Priority: urgent" (or routine, asap, stat) |
+| Priority in the note, as a code or in words | `ServiceRequest.reasonCode`, as written, and a loss note. Never a priority, as in the order |
 | Time of the order (ORC-9) | `ServiceRequest.authoredOn`. Without it: the time of the note, else of the message |
 | Language (PID-15) | `Patient.communication.language`, if the note has none. A code only if the sender names ISO 639 and the code is one of the usual ones. If it differs from the note: a loss note |
+| Race, ethnicity, birth sex, if sent | US Core's extensions on Patient. A code only from the CDC's list, else the words. "No information" is not carried. If the order or a further note differs: a loss note |
 | Who wrote, sent and converted it | `Provenance.agent` (US Core provenance) |
 | Insurance (IN1) | Coverage in `ServiceRequest.insurance` |
 | Insured person, if not the patient (IN1-16, 18) | RelatedPerson, as `Coverage.subscriber` |
@@ -101,8 +122,8 @@ Python: `python/ode_adapter/request_to_fhir.py`. Tested with the reference messa
 - A new request for a referral that is already accepted or being cancelled. The same message again
   is answered with `already_received`, and nothing is written.
 
-**Not read:** a second C-CDA in one package (attached only, and reported), race and ethnicity codes,
-and HL7 v2 segments other than MSH, PID, IN1, ORC, TQ1, OBR, NTE, DG1 and AL1 (reported by name).
+**Not read:** the envelope's own fields (MSH), beyond who sends, who receives and when. HL7 v2 segments other than MSH, PID, IN1, ORC, TQ1, OBR, NTE, DG1 and AL1 (reported by name), and other
+fields in these (reported word for word).
 
 Billing rail and the Medicare linkage never travel in 360X. The bridge says so in the loss notes and
 does not fill them in.

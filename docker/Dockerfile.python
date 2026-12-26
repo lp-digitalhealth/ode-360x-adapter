@@ -7,6 +7,8 @@ ENV ODE_ADAPTER_DRY_RUN=false
 # The record of each referral and the audit log (python/README.md). Mount a volume here.
 ENV ODE_ADAPTER_STORE_FILE=/data/referrals.sqlite3
 ENV ODE_ADAPTER_AUDIT_FILE=/data/audit.jsonl
+# Days to keep the record of a referral after it closes: -e ODE_ADAPTER_STORE_KEEP_DAYS=30
+ENV ODE_ADAPTER_STORE_KEEP_DAYS=90
 VOLUME /data
 EXPOSE 8000
 CMD ["uvicorn", "ode_adapter.app:app", "--host", "0.0.0.0", "--port", "8000"]

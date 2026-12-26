@@ -3,6 +3,24 @@
 ## Unreleased — a cancellation that could not be finished (#32)
 - **Fixed, Python:** if the FHIR server fails after a cancellation is confirmed, the same answer can be given again.
   The bridge then closes the Task and the ServiceRequest, and sends no second 360X message.
+## Unreleased — every note in a package, and the order field by field (#43)
+- **Python:** every C-CDA in a package is read, not only the first. Each problem, medication and allergy says which
+  note it is from. What two notes say in exactly the same way is carried once; a loss note says where they do not agree.
+  An older note is named as older, and keeps its own medication list with its own date.
+- **Fixed, Python:** a social security number in the order is not carried and not repeated in a loss note.
+- **Python:** the middle name, the suffix, the second address line and an email in the order are carried.
+- **Changed, Python:** a word such as "urgent" in a note is no longer turned into a FHIR priority. It is carried as text.
+- **Python:** race, ethnicity and birth sex are carried when the sender gives them.
+- **Python:** whatever an order says that the bridge does not read is in the loss notes, word for word. The number of
+  a social security card or driver's license is not repeated.
+- **Fixed, Python:** a second name, address or phone number in the order ran into the first ("Angela~Smith").
+- **Spec:** `spec/mapping/v2-to-fhir.md` shows, for each field of the order, what HL7's guide says and what we do.
+- **Build:** tests against `ohia-test-data` `84ce0df`, where no referral says "urgent".
+## Unreleased — how long a referral is kept (#40)
+- The Docker setup and the setup steps offer `ODE_ADAPTER_STORE_KEEP_DAYS`. The default stays 90 days.
+- **Python:** a value that is not a number of days stops the bridge with a message that names the setting.
+## Unreleased — the license (#39)
+- The license is Apache 2.0. The `LICENSE` file said CC0, while the README and the packages said Apache 2.0.
 
 ## Unreleased — what an order says about time and language (#37)
 - **Changed, Python:** the date to be seen by tells how urgent a referral is, as 360X says. A priority flag in the
