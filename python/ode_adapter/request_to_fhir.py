@@ -1060,6 +1060,7 @@ class _Request:
         seen_by = v2.seen_by if v2 else None
         timed = bool(seen_by or v2 and v2.segments.get("TQ1"))
         if seen_by and not self._see_by():
+            seen_by = _as_read(v2.get("TQ1", 8)) if "~" in v2.get("TQ1", 8) else seen_by      # all that stands there
             self.loss.append(f"The order says to see the patient by \"{seen_by}\", which is not a date: not carried as one.")
             self._note("See the patient by", seen_by)
             seen_by = None

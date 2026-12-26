@@ -883,7 +883,7 @@ def test_only_a_missing_date_is_reported(sent):
 @pytest.mark.parametrize("timing, said", [
     ("TQ1||||||||ASAP", 'by "ASAP"'), ("TQ1||||||||02/16/2027", 'by "02/16/2027"'),
     ("TQ1||||||||2027-02-16T12:00", 'by "2027-02-16T12:00"'), ("TQ1||||||||2027-02-16Tmorning", 'by "2027-02-16Tmorning"'),
-    ("TQ1||||||||ASAP~20270210", 'by "ASAP"'), ("TQ1||||||||within 2 weeks", 'by "within 2 weeks"'), ("TQ1||||||||20270231", 'by "2027-02-31"'), ("TQ1|||||||||S^STAT", '"S STAT"')])
+    ("TQ1||||||||ASAP~20270210", 'by "ASAP, 20270210"'), ("TQ1||||||||within 2 weeks", 'by "within 2 weeks"'), ("TQ1||||||||20270231", 'by "2027-02-31"'), ("TQ1|||||||||S^STAT", '"S STAT"')])
 def test_a_timing_that_can_not_be_read_is_not_called_no_urgency(sent, timing, said):
     sr, _, loss = order_only(sent, (SEEN_BY, timing))
     assert said in loss and "ask the sender how soon" in loss and "no special urgency" not in loss and "occurrencePeriod" not in sr
