@@ -109,6 +109,7 @@ class _Request:
         self.planned: list[dict] = []       # procedures in the plan section
         self.documents: list[str] = []
         self.priority: str | None = None    # only what the note states
+        self.noted = False                  # the note says something about how soon
         self._flag()
         self.ordered = self._ordered()
         self.written = (_time(root.find("v3:effectiveTime", NS)) if root is not None else None
@@ -162,15 +163,21 @@ class _Request:
             if flag:
                 self._note("Priority flag in the order", flag)
                 self.loss.append(f"The order has a priority flag: \"{flag}\". It is passed on as written, not read as a priority.")
-            if "~" in date or len(date.strip()) > 8 and re.match(r"\s*\d{8}\d", date):
+            if self._see_by() and ("~" in date or len(date.strip()) > 8 and re.match(r"\s*\d{8}\d", date)):
                 self.loss.append(f"The date to be seen by is \"{field(row, 8)}\" in the order. Only the first day is carried.")
-            for n, what in ((7, "a first date"), (10, "a condition"), (11, "an instruction")):
+            for n, what in ((6, "how long it is valid"), (7, "a first date"), (10, "a condition"), (11, "an instruction"),
+                            (14, "a number of visits")):
                 if field(row, n):
                     self._note(f"The order gives {what}", field(row, n))
                     self.loss.append(f"The order gives {what}: \"{field(row, n)}\". It is passed on as text.")
         for row in rows[1:]:
-            said = "; ".join(x for x in (field(row, n) for n in (7, 8, 9, 10, 11)) if x)
+            said = "; ".join(x for x in (field(row, n) for n in (6, 7, 8, 9, 10, 11, 14)) if x)
             self.loss.append(f"The order has more than one timing segment (TQ1). 360X allows one, so this one is not read: \"{said}\".")
+
+    def _see_by(self) -> str | None:
+        """The day to be seen by, if the order has one that exists."""
+        day = self.v2.seen_by if self.v2 else None
+        return day if day and re.fullmatch(r"\d{4}-\d\d-\d\d", day) and _real(day) else None
 
     def _ordered(self) -> str | None:
         """ORC-9: when the order was placed. Without a zone of its own it has that of the message (360X's field guide)."""
@@ -457,6 +464,7 @@ class _Request:
         code = (coded.get("code") or "").upper() if coded is not None else ""
         if coded is not None and code not in CDA_PRIORITY and (said := coded.get("displayName") or _text(coded) or code):
             self.loss.append(f"The note has a priority that FHIR has no word for: \"{said}\".")
+        self.noted = coded is not None or bool(stated)
         self.priority = CDA_PRIORITY.get(code) or (
             stated[0][1].lower() if stated else None)
         text = "\n".join(x for x in lines if not priority.fullmatch(x)).strip() or words.text
@@ -1051,13 +1059,13 @@ class _Request:
             sr["priority"] = task["priority"] = self.priority
         seen_by = v2.seen_by if v2 else None
         timed = bool(seen_by or v2 and v2.segments.get("TQ1"))
-        if seen_by and not _real(seen_by):
+        if seen_by and not self._see_by():
             self.loss.append(f"The order says to see the patient by \"{seen_by}\", which is not a date: not carried as one.")
             self._note("See the patient by", seen_by)
             seen_by = None
         if not seen_by:
             self.loss.append("The order gives no date to be seen by that can be read. Read the note, or ask the sender how soon."
-                             if timed or self.priority else
+                             if timed or self.noted else
                              "The order gives no date to be seen by. In 360X that means no special urgency.")
         else:
             sr["occurrencePeriod"], task["restriction"] = {"end": seen_by}, {"period": {"end": seen_by}}

@@ -268,7 +268,7 @@ class V2Message:
     @property
     def seen_by(self) -> str | None:
         """TQ1-8 of a request: the day the patient should be seen by, or what stands there if it is not a day."""
-        value = self.get("TQ1", 8).split("~")[0].strip().replace('""', "")
+        value = next((x for x in (v.strip().replace('""', "") for v in self.get("TQ1", 8).split("~")) if x), "")
         return to_iso(value[:8]) if re.match(r"\d{8}(\d{2,6}(\.\d+)?)?([+-]\d{4})?$", value) else value or None
 
     @property

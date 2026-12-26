@@ -882,14 +882,17 @@ def test_only_a_missing_date_is_reported(sent):
 
 @pytest.mark.parametrize("timing, said", [
     ("TQ1||||||||ASAP", 'by "ASAP"'), ("TQ1||||||||02/16/2027", 'by "02/16/2027"'),
-    ("TQ1||||||||within 2 weeks", 'by "within 2 weeks"'), ("TQ1||||||||20270231", 'by "2027-02-31"'), ("TQ1|||||||||S^STAT", '"S STAT"')])
+    ("TQ1||||||||2027-02-16T12:00", 'by "2027-02-16T12:00"'), ("TQ1||||||||2027-02-16Tmorning", 'by "2027-02-16Tmorning"'),
+    ("TQ1||||||||ASAP~20270210", 'by "ASAP"'), ("TQ1||||||||within 2 weeks", 'by "within 2 weeks"'), ("TQ1||||||||20270231", 'by "2027-02-31"'), ("TQ1|||||||||S^STAT", '"S STAT"')])
 def test_a_timing_that_can_not_be_read_is_not_called_no_urgency(sent, timing, said):
     sr, _, loss = order_only(sent, (SEEN_BY, timing))
     assert said in loss and "ask the sender how soon" in loss and "no special urgency" not in loss and "occurrencePeriod" not in sr
+    assert "Only the first day" not in loss
 
 
 @pytest.mark.parametrize("timing, date, said", [
-    ("TQ1|||||||| 20270216", "2027-02-16", ""), ("TQ1||||||||2027-02-16", "2027-02-16", ""), ("TQ1||||||||202702161200-0500", "2027-02-16", "202702161200-0500"),
+    ("TQ1|||||||| 20270216", "2027-02-16", ""), ("TQ1||||||||2027-02-16", "2027-02-16", ""), ("TQ1||||||||~20270216", "2027-02-16", ""),
+    ("TQ1||||||90^D||20270216", "2027-02-16", "90 D"), ("TQ1||||||||20270216||||||3", "2027-02-16", "a number of visits"), ("TQ1||||||||202702161200-0500", "2027-02-16", "202702161200-0500"),
     ("TQ1||||||||20270216~20270210", "2027-02-16", "20270216, 20270210"), ("TQ1||||||||20270216||before dialysis|call first", "2027-02-16", "call first")])
 def test_the_rest_of_the_timing_is_not_lost(sent, timing, date, said):
     sr, _, loss = order_only(sent, (SEEN_BY, timing))
@@ -952,3 +955,15 @@ def test_a_second_language_or_timing_is_not_dropped_in_silence(sent):
     assert "more than one language" in order_only(sent, (PHONE, f"{PHONE}||en^English^ISO639~es^Spanish^ISO639"))[2]
     sr, _, loss = order_only(sent, (SEEN_BY, f"{SEEN_BY}|R\rTQ1||||||||20270210|S"))
     assert sr["occurrencePeriod"] == {"end": "2027-02-16"} and "more than one timing segment" in loss and "20270210; S" in loss
+
+
+def test_a_priority_that_fhir_does_not_have_is_still_an_urgency(sent):
+    """The order has no date, and the note says something: that is not "no special urgency"."""
+    import base64
+    doc = sent["documents"][0]
+    text, n = re.subn(r'(moodCode="INT">.*?<effectiveTime value="20270202"/>)(<priorityCode[^>]*/>)?', r'\1<priorityCode code="CR" codeSystem="2.16.840.1.113883.5.7" displayName="next week"/>',
+                      base64.b64decode(doc["content"]).decode(), count=1, flags=re.S)
+    assert n == 1
+    env = change(sent, SEEN_BY + "\r", "") | {"documents": [doc | {"content": base64.b64encode(text.encode()).decode()}]}
+    loss = " ".join(adapter().handle_inbound(env)["loss_notes"])
+    assert '"next week"' in loss and "ask the sender how soon" in loss and "no special urgency" not in loss
