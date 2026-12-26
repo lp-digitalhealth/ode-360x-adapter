@@ -32,6 +32,10 @@ TERMS = "http://terminology.hl7.org/CodeSystem/"
 CDA_PRIORITY = {"R": "routine", "UR": "urgent", "A": "asap", "S": "stat", "EM": "stat"}
 V2_PRIORITY = {"R": "routine", "A": "asap", "S": "stat"}
 RELATIONSHIP = {"SEL": "self", "SPO": "spouse", "CHD": "child", "PAR": "parent"}
+# IN1-17 says who the insured person is to the patient. Coverage.relationship says who the patient is to the
+# insured person. "Child" is in neither table: senders write it both ways.
+PATIENT_IS = {"SEL": "self", "SPO": "spouse", "PAR": "child", "MTH": "child", "FTH": "child"}
+INSURED_IS = {"SPO": ("SPS", "spouse"), "PAR": ("PRN", "parent"), "MTH": ("MTH", "mother"), "FTH": ("FTH", "father")}
 # HL7, C-CDA on FHIR, ConceptMap CF-NoKnownAllergies: a negated allergy with no substance.
 NO_KNOWN_ALLERGY = {"414285001": ("429625007", "No known food allergy"),
                     "416098002": ("409137002", "No known drug allergy"),
@@ -254,13 +258,37 @@ class _Request:
                 if get(3, 5):
                     payer_id["type"] = {"coding": [{"system": TERMS + "v2-0203", "code": get(3, 5)}]}
             relation = get(17)
+            said = get(17, 2) or relation
+            if relation and relation not in PATIENT_IS:
+                self.loss.append(f"Insurance {n}: the order gives the relationship as \"{said}\", without saying who is "
+                                 "whose. Kept as the sender wrote it, without a code.")
+            subscriber = None if relation == "SEL" else self._insured(row, relation, said, n)
             self._add_coverage(n, payer=get(4), payer_id=payer_id, plan=get(2, 2) or get(2),
                                member=get(36) or get(49), group=get(8), start=to_iso(get(12)),
-                               end=to_iso(get(13)), relationship=RELATIONSHIP.get(relation),
-                               relationship_text=get(17, 2) or relation)
+                               end=to_iso(get(13)), relationship=PATIENT_IS.get(relation),
+                               relationship_text=said, subscriber=subscriber)
+
+    def _insured(self, row: list[str], relation: str, said: str, n: int) -> dict | None:
+        """The insured person (IN1-16, 18), who is not the patient. HL7 v2 to FHIR: `subscriber(RelatedPerson)`."""
+        name = _name_from_v2(row, 16)
+        if not name:
+            return None
+        if not relation:
+            self.loss.append(f"Insurance {n} names {name['text']} as the insured person, and does not say who that is to "
+                             "the patient: named in the Coverage only.")
+            return {"display": name["text"]}
+        code = {"coding": [{"system": TERMS + "v3-RoleCode", "code": INSURED_IS[relation][0],
+                            "display": INSURED_IS[relation][1]}]} if relation in INSURED_IS else {"text": said}
+        born = to_iso(_part(row, 18, 1)[:8])
+        person = {"resourceType": "RelatedPerson", "_fullUrl": _urn(),
+                  "meta": {"profile": [US_CORE + "relatedperson"]}, "active": True, "patient": _ref(self.patient),
+                  "relationship": [code], "name": [name]} | ({"birthDate": born} if born and _real(born) else {})
+        if _part(row, 19, 1):
+            self.loss.append(f"Insurance {n}: the address of the insured person is in the original order only.")
+        return {"person": person}
 
     def _add_coverage(self, n: int, *, payer="", payer_id=None, plan="", member="", group="", start=None,
-                      end=None, relationship=None, relationship_text="") -> None:
+                      end=None, relationship=None, relationship_text="", subscriber=None) -> None:
         if not payer or not member:
             self.loss.append(f"Insurance {n} names no {'member number' if payer else 'payer'}: "
                              "not carried as a Coverage; see the original document.")
@@ -281,6 +309,8 @@ class _Request:
             cov["relationship"] = {"text": relationship_text}
         if relationship == "self":
             cov["subscriber"] = _ref(self.patient)
+        elif subscriber:
+            cov["subscriber"] = _ref(self.add(subscriber["person"])) if "person" in subscriber else subscriber
         period = {k: v for k, v in (("start", start), ("end", end)) if v}
         if period:
             cov["period"] = period
@@ -956,7 +986,8 @@ class _Request:
         self.add(sr)
         self.add(task)
         told = [e["fullUrl"] for e in self.entries if e["resource"]["resourceType"] in (
-            "ServiceRequest", "Task", "Condition", "MedicationRequest", "AllergyIntolerance", "DocumentReference", "Coverage", "List")]
+            "ServiceRequest", "Task", "Condition", "MedicationRequest", "AllergyIntolerance", "DocumentReference", "Coverage", "RelatedPerson",
+            "List")]
         self.add(self._provenance(told))
         return {"resourceType": "Bundle", "type": "transaction", "entry": self.entries}
 
@@ -1289,6 +1320,17 @@ def _contact(el) -> dict:
 
 def _part(row: list[str], field: int, component: int) -> str:
     return _component(row[field], component) if field < len(row) else ""
+
+
+def _name_from_v2(row: list[str], field: int) -> dict | None:
+    """A person's name (XPN)."""
+    row = [row[field].split("~")[0] if field < len(row) else ""]        # the first of several names
+    family, given, prefix = _part(row, 0, 1).split("&")[0], [_part(row, 0, n) for n in (2, 3)], _part(row, 0, 5)
+    given = [g for g in given if g]
+    if not family and not given:
+        return None
+    return {"text": " ".join([*given, *([family] if family else [])])} | (
+        {"family": family} if family else {}) | ({"given": given} if given else {}) | ({"prefix": [prefix]} if prefix else {})
 
 
 def _patient_from_pid(v2: V2Message) -> dict:

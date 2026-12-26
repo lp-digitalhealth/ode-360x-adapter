@@ -10,6 +10,7 @@ import pytest
 
 from kidney import MESSAGES, REFERRAL, REQUESTS, adapter, envelope, need_messages, package, raw
 from ode_adapter import app as app_module, registry
+from ode_adapter.config import SYS_REFERRAL_ID
 from ode_adapter.engine import Adapter
 from ode_adapter.plugins.fhir.file_out import FileBackend
 
@@ -110,6 +111,23 @@ def test_writes_a_package_that_it_can_read(status, before, folder):
 
 
 # ------------------------------------------------------------------------- the file
+def test_later_files_say_whose_they_are(tmp_path):
+    """Two practices, one number. What is said later about each goes beside its own file."""
+    backend = FileBackend(output_dir=str(tmp_path))
+
+    def about(kind, practice, number=REFERRAL):
+        return {"entry": [{"resource": {"resourceType": kind, "identifier": [
+            {"system": SYS_REFERRAL_ID, "value": number}, {"system": f"urn:oid:{practice}", "value": number}]}}]}
+    names = [backend.submit_referral_bundle(about(kind, practice))["_file"] for kind, practice in (
+        ("ServiceRequest", "2.999.1"), ("ServiceRequest", "2.999.2"), ("Task", "2.999.2"), ("Task", "2.999.1"), ("Task", "2.999.2"))]
+    assert names == [f"{REFERRAL}.json", f"{REFERRAL}@2.999.2.json", f"{REFERRAL}@2.999.2.update-1.json",
+                     f"{REFERRAL}.update-1.json", f"{REFERRAL}@2.999.2.update-2.json"]
+    assert len(backend.find_by_referral(REFERRAL)) == 5
+    # without a request here: a referral that the dental side placed
+    names = [backend.submit_referral_bundle(about("Task", p, "D-1"))["_file"] for p in ("2.999.3", "2.999.4")]
+    assert names == ["D-1.update-1.json", "D-1@2.999.4.update-1.json"]
+
+
 def test_one_file_for_each_referral(tmp_path):
     a = adapter(fhir=FileBackend(output_dir=str(tmp_path)))
     out = a.handle_inbound(package("01-request-coded"))

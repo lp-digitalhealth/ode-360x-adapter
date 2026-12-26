@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased — the insured person (#35)
+- **Fixed, Python:** a child on a parent's insurance was written as the parent. `IN1-17` and FHIR's
+  `Coverage.relationship` look from opposite sides.
+- **Python:** an insured person who is not the patient is carried with name and date of birth, as HL7's *v2 to FHIR* says.
+- **File output:** later files of a second practice with the same referral number carry the practice in their name.
+
 ## Unreleased — an audit log (#33)
 - **Python:** one line for each thing the bridge did, with IDs, result and SHA-256, and no clinical content
   (`ODE_ADAPTER_AUDIT_FILE`). What can not be logged is not done.

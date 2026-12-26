@@ -732,3 +732,49 @@ def test_the_fingerprint_is_of_the_message_as_received():
     need_messages()
     a = adapter("01-request-coded")
     assert a.store.get(REFERRAL).received_sha256 == hashlib.sha256(raw("01-request-coded").encode()).hexdigest()
+
+
+# --------------------------------------------------------- the insured person
+def insured(sent, relation: str, name: str = "Brooks^Dana^R^^Ms.", born: str = "19481103") -> dict:
+    """The first insurance of the order, held by someone else."""
+    rows = sent["hl7v2"].replace("\n", "\r").split("\r")
+    at = next(i for i, r in enumerate(rows) if r.startswith("IN1|1|"))
+    row = rows[at].split("|")
+    row[16], row[17], row[18] = name, relation, born
+    rows[at] = "|".join(row)
+    result = adapter().handle_inbound(sent | {"hl7v2": "\r".join(rows)})
+    by_url = {e["fullUrl"]: e["resource"] for e in result["bundle"]["entry"]}
+    coverage = next(r for r in by_url.values() if r["resourceType"] == "Coverage")
+    who = coverage.get("subscriber", {})
+    return {"coverage": coverage, "relationship": coverage.get("relationship"), "display": who.get("display"),
+            "person": by_url.get(who.get("reference")), "loss": " ".join(result["loss_notes"])}
+
+
+@pytest.mark.parametrize("code, patient_is, insured_is", [
+    ("SPO^Spouse^HL70063", "spouse", "SPS"), ("PAR^Parent^HL70063", "child", "PRN"), ("MTH", "child", "MTH"), ("FTH", "child", "FTH")])
+def test_insurance_of_someone_else(sent, code, patient_is, insured_is):
+    got = insured(sent, code)
+    assert got["relationship"]["coding"][0]["code"] == patient_is
+    person = got["person"]
+    assert person["resourceType"] == "RelatedPerson" and person["birthDate"] == "1948-11-03"
+    assert person["name"] == [{"text": "Dana R Brooks", "family": "Brooks", "given": ["Dana", "R"], "prefix": ["Ms."]}]
+    assert person["relationship"][0]["coding"][0]["code"] == insured_is
+    assert person["patient"] == got["coverage"]["beneficiary"]
+
+
+def test_child_is_said_both_ways(sent):
+    """By the standard the insured person is the patient's child. Many senders mean that the patient is the child."""
+    got = insured(sent, "CHD^Child^HL70063")
+    assert got["relationship"] == {"text": "Child"} == got["person"]["relationship"][0]
+    assert "without saying who is whose" in got["loss"]
+
+
+def test_an_insured_person_without_a_relationship(sent):
+    got = insured(sent, "")
+    assert got["display"] == "Dana R Brooks" and got["person"] is None and "relationship" not in got["coverage"]
+    assert "Dana R Brooks" in got["loss"]
+
+
+def test_the_patients_own_insurance(sent):
+    got = insured(sent, "SEL^Self^HL70063", name="", born="")
+    assert got["person"]["resourceType"] == "Patient" and got["relationship"]["coding"][0]["code"] == "self"

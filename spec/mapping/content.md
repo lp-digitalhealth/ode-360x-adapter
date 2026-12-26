@@ -52,6 +52,8 @@ Python: `python/ode_adapter/request_to_fhir.py`. Tested with the reference messa
 | Priority | `ServiceRequest.priority`, from a code, or from a line that says only "Priority: urgent" (or routine, asap, stat) |
 | Who wrote, sent and converted it | `Provenance.agent` (US Core provenance) |
 | Insurance (IN1) | Coverage in `ServiceRequest.insurance` |
+| Insured person, if not the patient (IN1-16, 18) | RelatedPerson, as `Coverage.subscriber` |
+| Relationship (IN1-17: the insured person to the patient) | `RelatedPerson.relationship` as written; `Coverage.relationship` the other way round (patient to insured person). "Child" stays text: senders use it both ways |
 | Any other section | `ServiceRequest.note`, under the section's title |
 | Name the sender gave a code | `text`, or a `note` if the text says something else. Not `coding.display`: that is for the code system's own name |
 

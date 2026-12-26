@@ -3,6 +3,8 @@
 `<referral id>.json` in ODE_ADAPTER_OUTPUT_DIR. The same referral sent again replaces its file.
 Later resources about a referral (a cancellation request, an answer) go beside it, as
 `<referral id>.update-1.json` and so on: the referral's own file is never changed by them.
+A referral id is unique only within the practice that gave it. The files of a second practice with the same
+id are named `<referral id>@<practice>.json` and `<referral id>@<practice>.update-1.json`.
 A change of status only (`update_task_status`) is returned, not written.
 """
 from __future__ import annotations
@@ -29,14 +31,13 @@ class FileBackend(GenericR4Backend):
     def submit_referral_bundle(self, bundle: dict) -> dict:
         request = _first(bundle, "ServiceRequest")
         about = request or next((e["resource"] for e in bundle["entry"] if _number(e["resource"])), {})
-        name = _safe(_number(about) or "unknown")
+        number, whose = _number(about) or "unknown", _authority(about)
+        name = _safe(number)
         self.folder.mkdir(parents=True, exist_ok=True)
+        if any(_authority(r) != whose for f in self._files(name, "") for r in f[1] if _number(r) == number):
+            name = f"{name}@{_safe(whose or 'other')}"          # "@": in no id's name
         path = self.folder / f"{name}.json"
-        if request:
-            # A referral id is unique only within the practice that gave it.
-            if path.exists() and _authority(_first(json.loads(path.read_text("utf-8")), "ServiceRequest")) != _authority(request):
-                path = self.folder / f"{name}@{_safe(_authority(request) or 'other')}.json"     # "@": in no id's name
-        else:
+        if not request:
             n = 1
             while (path := self.folder / f"{name}.update-{n}.json").exists():
                 n += 1
@@ -48,17 +49,19 @@ class FileBackend(GenericR4Backend):
 
     def find_by_referral(self, referral_id: str) -> list[dict]:
         """What is in the files of this referral: the request first, then each update."""
-        name, found = _safe(referral_id), []
-        for path in self.folder.glob("*.json"):
-            m = re.fullmatch(re.escape(name) + r"(?:@.*|\.update-(\d+))?\.json", path.name)
-            if m:
-                found.append((int(m[1] or 0), path.name, path))
         out: list[dict] = []
-        for *_, path in sorted(found):
-            resources = [e["resource"] for e in json.loads(path.read_text("utf-8"))["entry"]]
+        for _, resources in self._files(_safe(referral_id), "(?:@.*?)?"):
             if any(_number(r) == referral_id for r in resources):   # a name can look like another's update
                 out.extend(resources)
         return out
+
+    def _files(self, name: str, practice: str) -> list[tuple[str, list[dict]]]:
+        found = []
+        for path in self.folder.glob("*.json"):
+            m = re.fullmatch(re.escape(name) + practice + r"(?:\.update-(\d+))?\.json", path.name)
+            if m:
+                found.append((int(m[1] or 0), path.name, path))
+        return [(n, [e["resource"] for e in json.loads(path.read_text("utf-8"))["entry"]]) for _, n, path in sorted(found)]
 
     def _write(self, path: Path, bundle: dict) -> None:
         """All or nothing: a reader never sees half a file."""
