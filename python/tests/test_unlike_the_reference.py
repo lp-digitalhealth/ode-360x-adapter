@@ -807,13 +807,13 @@ def test_an_emptied_field_says_nothing(sent):
     assert "subscriber" not in got["coverage"] and "relationship" not in got["coverage"] and '""' not in got["loss"]
 
 
-@pytest.mark.parametrize("born", ["1948-11-03", "194813", "19481332", "194"])
+@pytest.mark.parametrize("born", ["194813", "19481332", "194"])
 def test_a_date_of_birth_that_can_not_be_read(sent, born):
     got = insured(sent, "PAR^Parent^HL70063", born=born)
     assert "birthDate" not in got["person"] and f'not a date: "{born}"' in got["loss"]
 
 
-@pytest.mark.parametrize("born, want", [("1948", "1948"), ("194811", "1948-11"), ("19481103120000-0500", "1948-11-03")])
+@pytest.mark.parametrize("born, want", [("1948", "1948"), ("1948-11-03", "1948-11-03"), ("194811", "1948-11"), ("19481103120000-0500", "1948-11-03")])
 def test_a_date_of_birth_can_be_short_or_long(sent, born, want):
     assert insured(sent, "PAR^Parent^HL70063", born=born)["person"]["birthDate"] == want
 
@@ -841,3 +841,238 @@ def test_what_else_is_said_about_the_insured_person(sent):
     result = adapter().handle_inbound(change(sent, row, "|".join(cells) + "\r" + "|".join(second)))
     assert "original order only: address, sex." in " ".join(result["loss_notes"])
     assert [e["resource"]["resourceType"] for e in result["bundle"]["entry"]].count("RelatedPerson") == 1            # one person, two insurances
+
+
+# ------------------------------------------------ what an order says about time and language
+def order_only(sent, *changes, attached: str = "letter") -> tuple[dict, dict, str]:
+    """The order with only a letter or a form: a person can read it, and the bridge can not."""
+    import base64
+    env = sent
+    for old, new in changes:
+        env = change(env, old, new)
+    doc = {"letter": {"id": "letter.txt", "mime_type": "text/plain", "content": "Please see this patient."},
+           "form": {"id": "form.pdf", "mime_type": "application/pdf", "encoding": "base64",
+                    "content": base64.b64encode(b"%PDF-1.4 a form").decode()},
+           "scan": {"id": "form.png", "mime_type": "image/png", "encoding": "base64",
+                    "content": base64.b64encode(b"\x89PNG a form").decode()}}[attached]
+    result = adapter().handle_inbound(env | {"documents": [doc]})
+    return one(result["bundle"], "ServiceRequest"), one(result["bundle"], "Patient"), " ".join(result["loss_notes"])
+
+
+SEEN_BY = "TQ1||||||||20270216"
+
+
+@pytest.mark.parametrize("attached", ["letter", "form", "scan"])
+@pytest.mark.parametrize("flag, words", [("U", "U"), ("Urgent", "Urgent"), ("S^STAT^HL70485", "S STAT"), ("R^Rush", "R Rush"), ("A~U", "A, U"),
+                                         ("^^^^Urgent", "Urgent"), ("U^^HL70485^^^^^^Within 2 days", "U Within 2 days")])
+def test_a_flag_is_passed_on_and_the_date_counts(sent, attached, flag, words):
+    sr, _, loss = order_only(sent, (SEEN_BY, f"{SEEN_BY}|{flag}"), attached=attached)
+    assert "priority" not in sr and sr["occurrencePeriod"] == {"end": "2027-02-16"}
+    assert f'priority flag: "{words}"' in loss and words in " ".join(n["text"] for n in sr["note"])
+
+
+def test_only_a_missing_date_is_reported(sent):
+    assert "no date to be seen by" not in order_only(sent)[2]
+    sr, _, loss = order_only(sent, (SEEN_BY + "\r", ""))
+    assert "no special urgency" in loss and "occurrencePeriod" not in sr and "priority" not in sr
+    result = adapter().handle_inbound(change(sent, SEEN_BY + "\r", ""))           # with the coded note
+    urgent = one(result["bundle"], "ServiceRequest").get("priority") == "urgent"
+    assert ("no special urgency" in " ".join(result["loss_notes"])) is not urgent
+
+
+@pytest.mark.parametrize("timing, said", [
+    ("TQ1||||||||ASAP", 'by "ASAP"'),
+    ("TQ1||||||||2027-02-16T12:00", 'by "2027-02-16T12:00"'), ("TQ1||||||||2027-02-16Tmorning", 'by "2027-02-16Tmorning"'),
+    ("TQ1||||||||ASAP~20270210", 'by "ASAP, 20270210"'), ("TQ1||||||||within 2 weeks", 'by "within 2 weeks"'), ("TQ1||||||||20270231", 'by "20270231"'), ("TQ1||||||||1850-01-01", 'by "1850-01-01"'), ("TQ1|||||||||S^STAT", '"S STAT"')])
+def test_a_timing_that_can_not_be_read_is_not_called_no_urgency(sent, timing, said):
+    sr, _, loss = order_only(sent, (SEEN_BY, timing))
+    assert said in loss and "ask the sender how soon" in loss and "no special urgency" not in loss and "occurrencePeriod" not in sr
+    assert "Only the first day" not in loss
+
+
+@pytest.mark.parametrize("timing, date, said", [
+    ("TQ1|||||||| 20270216", "2027-02-16", ""), ("TQ1||||||||2027-02-16", "2027-02-16", ""), ("TQ1||||||||~20270216", "2027-02-16", ""),
+    ("TQ1||||||90^D||20270216", "2027-02-16", "90 D"), ("TQ1||||||||20270216||||||3", "2027-02-16", "a number of visits"), ("TQ1||||||||202702161200-0500", "2027-02-16", "202702161200-0500"),
+    ("TQ1||||||||20270216~20270210", "2027-02-16", "20270216, 20270210"), ("TQ1||||||||20270216||before dialysis|call first", "2027-02-16", "call first")])
+def test_the_rest_of_the_timing_is_not_lost(sent, timing, date, said):
+    sr, _, loss = order_only(sent, (SEEN_BY, timing))
+    assert sr["occurrencePeriod"] == {"end": date} and said in loss
+
+
+@pytest.mark.parametrize("code, name, said", [("EL", "elective", '"elective"'), ("CR", "", '"CR"'), ("ur", "", None)])
+def test_a_priority_in_the_note_that_fhir_does_not_have(code, name, said):
+    from ode_adapter.request_to_fhir import CDA_PRIORITY
+    b, loss = note("42349-1", "<paragraph>Please examine.</paragraph>",
+                   f'<entry><act classCode="PCPR" moodCode="INT"><priorityCode code="{code}" codeSystem="2.16.840.1.113883.5.7" displayName="{name}"/></act></entry>')
+    assert (said in " ".join(loss)) if said else (one(b, "ServiceRequest")["priority"] == "urgent")
+
+
+@pytest.mark.parametrize("value, zone, want, said", [
+    ("20270201093000-0500", "+0000", "2027-02-01T09:30:00-05:00", ""), ("202702010930", "-0500", "2027-02-01T09:30:00-05:00", ""),
+    ("20270201", "+0000", "2027-02-01", ""), ("202702010930", "", "2027-02-01", 'no time zone: "202702010930"'),
+    ("20270201256000-0500", "+0000", "2027-02-01", "can not be read"), ("20270201240000+0000", "+0000", "2027-02-01", "can not be read"),
+    ("20270201093000+1500", "+0000", "2027-02-01", "can not be read"), ("2027020109-0500", "+0000", "2027-02-01", "not precise enough"),
+    ("2027020109", "+0000", "2027-02-01", 'precise enough: "2027020109"'),
+    ("2027-02-01T09:30:00-05:00", "+0000", "2027-02-02T16:00:00Z", 'can not be read: "2027-02-01T09:30:00-05:00"'),
+    ("yesterday", "+0000", "2027-02-02T16:00:00Z", "can not be read"), ("20270231", "+0000", "2027-02-02T16:00:00Z", "can not be read")])
+def test_the_time_of_the_order(sent, value, zone, want, said):
+    sr, _, loss = order_only(sent, ("20270202160000+0000", f"20270202160000{zone}"), ("^ISO||||||||||2100000241", f"^ISO|||||||{value}|||2100000241"))
+    assert sr["authoredOn"] == want and said in loss
+
+
+def test_the_time_of_the_order_comes_before_that_of_the_note(sent):
+    result = adapter().handle_inbound(change(sent, "^ISO||||||||||2100000241", "^ISO|||||||20270201093000-0500|||2100000241"))
+    assert one(result["bundle"], "ServiceRequest")["authoredOn"] == "2027-02-01T09:30:00-05:00"
+    before = adapter().handle_inbound(sent)["bundle"]
+    assert one(result["bundle"], "DocumentReference")["date"] == one(before, "DocumentReference")["date"]     # the note's own
+
+
+PHONE = "^PRN^PH^^1^513^5550142"
+
+
+@pytest.mark.parametrize("value, want, said", [
+    ("en^English^ISO639", {"text": "English", "coding": [{"system": "urn:ietf:bcp:47", "code": "en"}]}, ""),
+    ("SP^Spanish", {"text": "Spanish"}, "without a code"), ("SP^Spanish^ISO639", {"text": "Spanish"}, "without a code"),
+    ("en^Spanish^ISO639", {"text": "Spanish"}, "without a code"), ("es^ASL^ISO639", {"text": "ASL"}, "without a code"),
+    ("^^^es^Spanish^ISO639", {"text": "Spanish", "coding": [{"system": "urn:ietf:bcp:47", "code": "es"}]}, ""), ("CH", {"text": "CH"}, "without a code")])
+def test_the_language_in_the_order(sent, value, want, said):
+    _, patient, loss = order_only(sent, (PHONE, f"{PHONE}||{value}"))
+    assert patient["communication"] == [{"language": want}] and said in loss
+    note = one(adapter().handle_inbound(change(sent, PHONE, f"{PHONE}||{value}"))["bundle"], "Patient")
+    assert note["communication"][0]["language"]["coding"][0]["code"] == "en"      # the note's own comes first
+
+
+@pytest.mark.parametrize("value, differs", [("es^Spanish^ISO639", True), ("SP^Spanish", True), ("en^English^ISO639", False),
+                                            ("EN", False), ("1^English", False), ("en^Spanish", True),
+                                            ("en^American Sign Language", True), ("^^^es^Spanish^ISO639", True)])
+def test_another_language_than_the_note(sent, value, differs):
+    """It can decide whether an interpreter is booked."""
+    result = adapter().handle_inbound(change(sent, PHONE, f"{PHONE}||{value}"))
+    assert ("may give another language than the note" in " ".join(result["loss_notes"])) is differs
+
+
+def test_a_second_language_or_timing_is_not_dropped_in_silence(sent):
+    assert "more than one language" in order_only(sent, (PHONE, f"{PHONE}||en^English^ISO639~es^Spanish^ISO639"))[2]
+    sr, _, loss = order_only(sent, (SEEN_BY, f"{SEEN_BY}|R\rTQ1||||||||20270210|S"))
+    assert sr["occurrencePeriod"] == {"end": "2027-02-16"} and "more than one timing segment" in loss and "20270210; S" in loss
+
+
+def test_a_priority_that_fhir_does_not_have_is_still_an_urgency(sent):
+    """The order has no date, and the note says something: that is not "no special urgency"."""
+    import base64
+    doc = sent["documents"][0]
+    text, n = re.subn(r'(moodCode="INT">.*?<effectiveTime value="20270202"/>)(<priorityCode[^>]*/>)?', r'\1<priorityCode code="CR" codeSystem="2.16.840.1.113883.5.7" displayName="next week"/>',
+                      base64.b64decode(doc["content"]).decode(), count=1, flags=re.S)
+    assert n == 1
+    env = change(sent, SEEN_BY + "\r", "") | {"documents": [doc | {"content": base64.b64encode(text.encode()).decode()}]}
+    loss = " ".join(adapter().handle_inbound(env)["loss_notes"])
+    assert '"next week"' in loss and "ask the sender how soon" in loss and "no special urgency" not in loss
+
+
+# ------------------------------------------------ dates as people in the US write them
+US_DATES = [("12-25-2026", "2026-12-25"), ("1-5-2027", "2027-01-05"), ("12/25/2026", "2026-12-25"), ("1/5/2027", "2027-01-05"),
+            ("01/05/2027", "2027-01-05"), ("12-25-26", "2026-12-25"), ("12/25/26", "2026-12-25"), ("1/5/27", "2027-01-05"),
+            ("Friday, December 25, 2026", "2026-12-25"), ("Fri, Dec 25, 2026", "2026-12-25"), ("Dec, 26, 2026", "2026-12-26"),
+            ("Dec. 26, 2026", "2026-12-26"), ("Dec 26 2026", "2026-12-26"), ("December 26, 2026", "2026-12-26"),
+            ("DECEMBER 26TH, 2026", "2026-12-26"), ("Sept 1, 2027", "2027-09-01"), ("May 3, 2027", "2027-05-03"), ("2/29/2028", "2028-02-29"),
+            ("Dec 25,2026", "2026-12-25"), ("Friday,December 25, 2026", "2026-12-25"), ("Dec.25, 2026", "2026-12-25")]
+
+
+@pytest.mark.parametrize("said, day", US_DATES)
+def test_a_us_date_is_read_with_the_month_first(sent, said, day):
+    sr, _, loss = order_only(sent, (SEEN_BY, f"TQ1||||||||{said}"))
+    assert sr["occurrencePeriod"] == {"end": day}
+    assert f'"{said}"' in loss and f"read as {day}" in loss and "weekday" not in loss and "can be read" not in loss
+
+
+@pytest.mark.parametrize("said", ["25/12/2026", "2/29/2027", "13-01-2027", "12/2026", "12/25", "Decem 25, 2026", "December 32, 2026",
+                                  "12/25-2026", "before 12/25/2026", "12/25/0026", "12/25/2206", "12252026", "01052027", "2027", "12/25/202", "1/5/27 or 1/6/27"])
+def test_what_is_no_us_date_is_quoted_and_never_guessed(sent, said):
+    sr, _, loss = order_only(sent, (SEEN_BY, f"TQ1||||||||{said}"))
+    assert "occurrencePeriod" not in sr and f'by "{said}"' in loss and "ask the sender how soon" in loss
+
+
+def test_a_weekday_that_does_not_fit_the_date_is_reported(sent):
+    """December 25, 2026 is a Friday."""
+    sr, _, loss = order_only(sent, (SEEN_BY, "TQ1||||||||Thursday, December 25, 2026"))
+    assert sr["occurrencePeriod"] == {"end": "2026-12-25"} and "weekday does not fit" in loss
+    assert "Thursday, December 25, 2026" in " ".join(n["text"] for n in sr["note"])
+
+
+@pytest.mark.parametrize("said, born", [("09/12/1968", "1968-09-12"), ("9-12-1968", "1968-09-12"), ("September 12, 1968", "1968-09-12"),
+                                        ("9/12/68", None), ("12.9.1968", None),
+                                        ("19680912T0800", "1968-09-12"), ("1968-09-12 08:00", "1968-09-12")])
+def test_a_date_of_birth_as_written_in_the_us(sent, said, born):
+    """Two digits do not tell the century of a birth."""
+    _, patient, loss = order_only(sent, ("|19680912|", f"|{said}|"))
+    assert patient.get("birthDate") == born and f'"{said}"' in loss
+    assert ("can not be read" in loss) is (born is None)
+
+
+def test_two_patients_are_told_apart_by_a_us_date_of_birth(sent):
+    adapter().handle_inbound(change(sent, "|19680912|", "|09/12/1968|"))
+    with pytest.raises(ValueError):
+        adapter().handle_inbound(change(sent, "|19680912|", "|09/13/1968|"))
+
+
+@pytest.mark.parametrize("said, start", [("01/01/2027", "2027-01-01"), ("January 1, 2027", "2027-01-01"), ("soon", None),
+                                         ("2027", "2027"), ("202701", "2027-01"), ("2027-01-01", "2027-01-01"),
+                                         ("20270101120000-0500", "2027-01-01"), ("20270101-20271231", None), ("20271332", None), ("99991231", "9999-12-31")])
+def test_other_us_dates_in_the_order(sent, said, start):
+    result = adapter().handle_inbound(change(change(sent, "|20270101|", f"|{said}|"), "^ISO||||||||||2100000241", "^ISO|||||||2/1/2027|||2100000241"))
+    assert {c.get("period", {}).get("start") for c in every(result["bundle"], "Coverage")} == {start}
+    assert one(result["bundle"], "ServiceRequest")["authoredOn"] == "2027-02-01"
+
+
+@pytest.mark.parametrize("said, born", [("1968", "1968"), ("196809", "1968-09"), ("1968-09-12", "1968-09-12"), ("196809120830", "1968-09-12")])
+def test_a_date_of_birth_in_hl7s_form_can_be_less_precise(sent, said, born):
+    _, patient, loss = order_only(sent, ("|19680912|", f"|{said}|"))
+    assert patient["birthDate"] == born and "date of birth" not in loss
+    assert one(adapter().handle_inbound(change(sent, "|19680912|", f"|{said}|"))["bundle"], "Patient")["birthDate"] == "1968-09-12"
+
+
+@pytest.mark.parametrize("said", ["1969", "196810", "1968-09-13", "9/13/1968", "19690912T0800", "19690912 08:00", "19690912garbage", "18990912",
+                                  "19690912080000Z", "21010912"])
+def test_another_date_of_birth_is_another_patient_however_it_is_written(sent, said):
+    with pytest.raises(ValueError, match="different patients: birth date"):
+        adapter().handle_inbound(change(sent, "|19680912|", f"|{said}|"))
+
+
+@pytest.mark.parametrize("damaged", ["1", "19", "196", "1968091"])
+def test_a_damaged_date_of_birth_in_the_note_fits_nobody(sent, damaged):
+    env = change(sent, 'birthTime value="19680912"', f'birthTime value="{damaged}"', document=True)
+    with pytest.raises(ValueError, match="different patients: birth date"):
+        adapter().handle_inbound(env)
+    result = adapter().handle_inbound(change(env, "|19680912|", "||"))
+    assert "birthDate" not in one(result["bundle"], "Patient")
+    assert "date of birth in the document can not be read" in " ".join(result["loss_notes"])
+
+
+@pytest.mark.parametrize("shorter", ["1968", "196809"])
+def test_the_more_exact_date_of_birth_is_carried(sent, shorter):
+    env = change(sent, 'birthTime value="19680912"', f'birthTime value="{shorter}"', document=True)
+    assert one(adapter().handle_inbound(env)["bundle"], "Patient")["birthDate"] == "1968-09-12"
+
+
+def package(sent, *births: str, name: str = "") -> dict:
+    """An order without a date of birth, and a note for each of `births`. The last note can be about another `name`."""
+    notes = [change(sent, 'birthTime value="19680912"', f'birthTime value="{b}"', document=True) for b in births]
+    if name:
+        notes[-1] = change(notes[-1], "<family>Brooks</family>", f"<family>{name}</family>", document=True)
+    return change(sent, "|19680912|", "||") | {"documents": [x["documents"][0] | {"id": str(n)} for n, x in enumerate(notes)]}
+
+
+@pytest.mark.parametrize("births", [("1968091", "19690912"), ("19", "19690912"), ("1968", "19680912", "19681231"),
+                                    ("196809", "19680912", "19680913"), ("", "19680912", "19690912")])
+def test_notes_with_different_dates_of_birth_are_refused(sent, births):
+    with pytest.raises(ValueError, match="two of the documents are about different patients: birth date"):
+        adapter().handle_inbound(package(sent, *births))
+
+
+def test_notes_whose_dates_of_birth_fit_are_accepted(sent):
+    assert adapter().handle_inbound(package(sent, "1968", "196809", "19680912"))["bundle"]
+
+
+def test_another_name_in_a_further_note_is_reported(sent):
+    loss = " ".join(adapter().handle_inbound(package(sent, "19680912", "19680912", name="Miller"))["loss_notes"])
+    assert "two of the documents have the same patient number, and a different family name" in loss
