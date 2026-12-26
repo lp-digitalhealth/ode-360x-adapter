@@ -1920,7 +1920,8 @@ def patient_to_compare(v2: V2Message | str) -> dict:
         oid = (authority.split("&") + ["", ""])[1]
         if oid == SSN_OID or _part([cx], 0, 5).strip().upper() == "SS":
             value = re.sub(r"\D", "", value)        # with or without dashes
-            if len(value) != 9:                     # hidden in part: "***-**-6789"
+            # Hidden in part ("***-**-6789"), or one that nobody has: a filler, which many patients share.
+            if len(value) != 9 or len(set(value)) == 1 or value.startswith(("000", "666", "9")) or value == "123456789":
                 continue
         if value and authority:
             ids.append({"system": oid_system(oid) if oid else authority, "value": value})
@@ -1929,7 +1930,7 @@ def patient_to_compare(v2: V2Message | str) -> dict:
 
 def check_patient(theirs: dict, other: dict, what: str, *, later: bool = False) -> list[str]:
     """`_same_patient`. If there is too little to go by, a person is told. `later`: both already have the
-    same referral number, so a new family name is told, and not refused, if birth date and first name agree."""
+    same referral number, so a new family name is told, and not refused, if all else that is there agrees."""
     told = _same_patient(theirs, other, what, later=later)
     family = lambda p: (p.get("name") or [{}])[0].get("family")
     missing = [word for word, has in (("name", family), ("date of birth", lambda p: p.get("birthDate"))) if not (has(theirs) and has(other))]
@@ -1964,10 +1965,13 @@ def _same_patient(document: dict, order: dict, what: str, *, later: bool = False
     a, b = _first_name(document), _first_name(order)
     same_first = a == b or 1 in (len(a), len(b)) and a[:1] == b[:1]      # "A" can be Angela
     number = same_number(document, order)
-    known_by = "patient number" if number else ("date of birth and first name" if later and a and b and same_first
-                                                and document.get("birthDate") and order.get("birthDate") else "")
+    # People marry. All else must be the same then: the whole date, a first name that is no initial, and not another sex.
+    known_by = "patient number" if number else (
+        "date of birth and first name" if later and len(a) > 1 and a == b and softer == ["family name"]
+        and len(document.get("birthDate", "")) == 10 and document["birthDate"] == order.get("birthDate") else "")
     if differs or softer and not known_by:
-        raise ValueError(f"{what} are about different patients: " + ", ".join(differs + softer) + " differ")
+        first = ["first name"] if a and b and not same_first else []
+        raise ValueError(f"{what} are about different patients: " + ", ".join(differs + softer + first) + " differ")
     told = [f"Check the patient: {what} have the same {known_by}, and a different {' and '.join(softer)}."] if softer else []
     if a and b and not same_first:              # a twin has all else in common
         told.append(f"Check the patient: {what} have a different first name.")

@@ -10,6 +10,7 @@ import pytest
 from kidney import REFERRAL, adapter, envelope, need_messages
 from ode_adapter import registry
 from ode_adapter.config import Settings
+from ode_adapter.engine import _reply_notes
 from ode_adapter.request_to_fhir import check_patient
 
 NAME, BORN, NUMBER = ("Brooks^Angela", "Smith^John"), ("19680912", "19500101"), ("KHC-0061142", "OTHER-9")
@@ -110,6 +111,7 @@ def test_the_bridges_own_notes_do_not_go_to_the_doctor():
     task = task | {"status": "accepted", "note": task["note"] + [{"text": "Please confirm by phone"}]}
     sent = a.handle_task_event(task)["packaged"]["hl7v2"]
     assert "Please confirm by phone" in sent and "Check the patient" not in sent
+    assert "Your own words need a note of their own" in " ".join(a.handle_inbound(message("08f-cancel-request")) and _reply_notes(task)[1])
 
 
 OWN = (f"KHC-0061142^^^&{OUR_OID}&ISO", f"NS-77^^^&{OTHER_OID}&ISO")
@@ -121,6 +123,30 @@ def test_a_new_family_name_with_the_doctors_own_number_is_told_and_not_refused(n
     assert "same date of birth and first name, and a different family name" in told(out)
 
 
+@pytest.mark.parametrize("changes", [
+    [("Brooks^Angela", "Smith^A")], [("Brooks^Angela", "Smith^Angela"), ("19680912", "1968")], [("Brooks^Angela", "Smith^Angela"), ("|F|", "|M|")]])
+def test_a_new_family_name_needs_all_else_to_agree(changes):
+    with pytest.raises(ValueError, match="family name"):
+        adapter("01-request-coded").handle_inbound(message("04-accept", *changes, OWN))
+
+
+def test_a_number_that_nobody_has_links_nobody():
+    with_ssn = lambda n: ("KHC-0061142^", f"{n}^^^&2.16.840.1.113883.4.1&ISO^SS~KHC-0061142^")
+    a = adapter()
+    a.handle_inbound(message("01-request-coded", with_ssn("999999999")))
+    with pytest.raises(ValueError, match="family name"):
+        a.handle_inbound(message("04-accept", NAME, ("19680912", ""), with_ssn("999-99-9999"), (OUR_OID, OTHER_OID)))
+
+
+@pytest.mark.parametrize("folder, before", [("04-accept", []), ("08f-cancel-request", ["08f-cancel-request"])])
+def test_the_same_check_is_written_once(folder, before, tmp_path):
+    a = on_files(tmp_path, "01-request-coded", *before)
+    files = len(list(tmp_path.iterdir()))
+    for _ in range(3):
+        assert "different first name" in told(a.handle_inbound(message(folder, NAME)))
+    assert len(list(tmp_path.iterdir())) == files + 1
+
+
 def test_the_message_says_which_numbers_are_one_person():
     """The message has the number of the referral and the doctor's own; the document only the doctor's own."""
     env = with_document(message("07-outcome", ("KHC-0061142^", f"NS-77^^^&{OTHER_OID}&ISO^MR~KHC-0061142^")),
@@ -129,17 +155,20 @@ def test_the_message_says_which_numbers_are_one_person():
     assert "same patient number, and a different family name" in told(out) and "in common" not in told(out)
 
 
-@pytest.mark.parametrize("ssn", ["123456789", "***-**-6789"])
+@pytest.mark.parametrize("ssn", ["219099999", "***-**-9999"])
 def test_a_social_security_number_can_be_written_in_two_ways(ssn):
     with_ssn = lambda n: ("KHC-0061142^", f"{n}^^^&2.16.840.1.113883.4.1&ISO^SS~KHC-0061142^")
     a = adapter()
-    a.handle_inbound(message("01-request-coded", with_ssn("123-45-6789")))
+    a.handle_inbound(message("01-request-coded", with_ssn("219-09-9999")))
     assert told(a.handle_inbound(message("04-accept", with_ssn(ssn)))) == ""
 
 
 @pytest.mark.parametrize("written", ["1968-09-12", "09/12/1968"])
 def test_a_birth_date_of_the_document_in_another_form_is_not_another_date(written):
     assert told(adapter("01-request-coded").handle_inbound(with_document(envelope("07-outcome"), ("19680912", written)))) == ""
+    with pytest.raises(ValueError, match="birth date"):
+        adapter("01-request-coded").handle_inbound(with_document(envelope("07-outcome"), ("19680912", "01/01/1950")))
+    assert 'can not be read: "about 1968"' in told(adapter("01-request-coded").handle_inbound(with_document(envelope("07-outcome"), ("19680912", "about 1968"))))
 
 
 def test_a_corrected_referral_can_not_be_about_somebody_else(tmp_path):
@@ -280,13 +309,21 @@ def test_the_practice_is_never_guessed(two):
     for task in (its_task(None), its_task("2.999.5")):
         with pytest.raises(ValueError, match="more than one practice.*Say which one"):
             two.handle_task_event(task)
-    with pytest.raises(ValueError, match="from another practice"):
-        adapter("01-request-coded").handle_task_event(its_task("2.999.5"))
+    for other in ("2.999.5", "2.999.360.8.1.7", "2.999"):       # also another clinic of the same organization
+        with pytest.raises(ValueError, match="from another practice"):
+            adapter("01-request-coded").handle_task_event(its_task(other))
+
+
+@pytest.mark.parametrize("near", ["2.999.360.8.1", "2.999.360.8.1.7", f"{Settings().organization_oid}.7", "2.999.360.8.2"])
+def test_with_two_practices_only_who_gave_the_number_counts(two, near):
+    with pytest.raises(ValueError, match="Say which one"):
+        two.handle_task_event(its_task(near))
 
 
 @pytest.mark.parametrize("more", [
     {"system": "urn:oid:2.999.360.8.1", "value": REFERRAL},             # the practice itself, not its list of referrals
     {"system": f"urn:oid:{Settings().organization_oid}.7", "value": REFERRAL},     # the dental side's own
+    {"system": "urn:oid:2.999.360.8.2", "value": REFERRAL},             # the same, as the referral names it
     {"system": None, "value": REFERRAL}, {"value": REFERRAL}])
 def test_a_task_with_more_identifiers_still_works(more):
     task = its_task(None)

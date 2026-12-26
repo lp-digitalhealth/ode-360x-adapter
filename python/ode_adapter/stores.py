@@ -66,6 +66,8 @@ class Episode:
     # `closing`: the other side was told, and the FHIR server has not yet been changed.
     cancellation: str | None = None
     cancellation_task_id: str | None = None
+    # What a person was told to check, as fingerprints: the same is not written twice.
+    checks: list[str] = field(default_factory=list)
     # The appointment last notified: {"id", "authority", "start", "end", "provider"}.
     appointment: dict | None = None
 

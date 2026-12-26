@@ -219,8 +219,9 @@ class Adapter:
         told = _same_patient_as_the_request(ep, v2, env.documents)
         if ep and ep.cancellation:              # the same request again: one Task is enough
             state = "requested" if ep.cancellation == "requested" else "confirmed"
-            if told:
+            if _new_checks(ep, told):
                 self._write_checks(referral_id, ep, told, f"Task/{ep.task_id}" if ep.task_id else None)
+                self.store.save(ep)
             return {**out, "action": f"cancellation_already_{state}",
                     "task_id": ep.task_id, "cancellation_task_id": ep.cancellation_task_id} | (
                         {"loss_notes": told} if told else {})
@@ -240,6 +241,7 @@ class Adapter:
                                    "without a link to the referral's Task."] + told}
         ep.cancellation_task_id, _ = _ids_from_response(response)
         ep.cancellation = "requested"
+        _new_checks(ep, told)
         ep.note("PCC-58 received: the sender asks to cancel; waiting for the receiver")
         self.store.save(ep)
         return {**out, "action": "cancellation_requested", "task_id": ep.task_id,
@@ -299,7 +301,7 @@ class Adapter:
             status_reason = cow.decline_reason_concept(v2.status_reason)
 
         outputs = cow.task_output(produced) or None
-        if told and not produced:                # no other resource can carry it
+        if _new_checks(ep, told) and not produced:       # no other resource can carry it
             produced = [self._write_checks(referral_id, ep, told, task_ref)]
         if ep.task_id:
             task_snapshot = self._fhir("update_task_status", ep.task_id, decision.task_status, reason=f"{tx} received",
@@ -465,17 +467,16 @@ class Adapter:
         """The record that the dental side means. Two practices can use one number: then it has to say which."""
         records = self.store.with_number(referral_id)
         named = {_bare(p) for p in practices} - {""}
-        exact = [e for e in records if _bare(e.authority) in named]
-        found = exact or [e for e in records if any(_belongs_to(p, e) for p in named)]
+        found = [e for e in records if _bare(e.authority) in named]
         if len(found) == 1:
             return found[0]
-        if len(records) > 1:
+        if len(records) > 1:                        # only who gave the number tells them apart: nothing else is tried
             raise ValueError(f"referral id {referral_id} was used by more than one practice. Say which one: in the Task, the "
                              "identifier with the practice's OID, as in the FHIR of the referral; for an appointment, `practice`")
-        ours = self.config.organization_oid         # the dental side's own number for its Task names nobody else
-        if records and records[0].authority and any(not _part_of(p, ours) for p in named):
+        ep = records[0] if records else None
+        if ep and ep.authority and any(not _can_mean(p, ep, self.config.organization_oid) for p in named):
             raise ValueError(f"referral {referral_id} on record is from another practice than the one that is named")
-        return records[0] if records else None
+        return ep
 
     # ----------------------------- OUTBOUND ------------------------------ #
     @audited("task-changed", lambda task, **_: {"referral_id": _referral_id_from_task(task), "status": _one_of(TASK_STATUSES, task.get("status"))})
@@ -849,6 +850,9 @@ def _same_patient_as_the_request(ep: Episode | None, v2: hl7v2.V2Message, docume
         if root is None:
             continue
         theirs = ccda_to_fhir.patient_of(root)
+        born = ccda_to_fhir.birth_as_sent(root)
+        if born and "birthDate" not in theirs:
+            told.append(f"Check the patient: the date of birth in the document can not be read: \"{born}\".")
         told += request_to_fhir.check_patient(theirs, now, "the message and its document", later=True)
         if on_record:
             told += request_to_fhir.check_patient(theirs, on_record, "the document and the referral", later=True)
@@ -876,6 +880,15 @@ def _same_patient_as_before(patient: str, v2: hl7v2.V2Message) -> list[str]:
 BRIDGE = "360X bridge"
 
 
+def _new_checks(ep: Episode, told: list[str]) -> bool:
+    """False if they were written before: the same message can come again. The record keeps only a fingerprint."""
+    mark = fingerprint("\n".join(told))
+    if not told or mark in ep.checks:
+        return False
+    ep.checks.append(mark)
+    return True
+
+
 def _tell_the_reader(resources: list[dict], told: list[str]) -> None:
     """The loss notes go back to the sender. What a person has to check must stand where the receiver reads."""
     words = "\n".join(told)
@@ -897,10 +910,12 @@ def _part_of(a: str, b: str) -> bool:
     return bool(a and b) and (a + ".").startswith(b + ".")
 
 
-def _belongs_to(practice: str, ep: Episode) -> bool:
-    """Names this practice the one of the record? By its OID or its name in the message, not only as it numbers referrals."""
-    sender = ep.context.initiator if ep.context else hl7v2.Party()
-    return (any(_part_of(practice, x) or _part_of(x, practice) for x in (_bare(ep.authority), sender.oid))
+def _can_mean(practice: str, ep: Episode, our_oid: str) -> bool:
+    """With one record: does this name its practice, in another way than as it numbers referrals? Or the dental
+    side itself, which may give its Task the same number? Another number list of the practice is another clinic's."""
+    sender, receiver = (ep.context.initiator, ep.context.recipient) if ep.context else (hl7v2.Party(), hl7v2.Party())
+    ours = [our_oid] + ([receiver.oid] if ep.initiated_by == "medical" else [])
+    return (practice in (sender.oid, _bare(ep.authority).rpartition(".")[0]) or any(_part_of(practice, x) for x in ours)
             or request_to_fhir.plain(practice) in {request_to_fhir.plain(x) for x in (ep.authority, sender.name) if x})
 
 
@@ -1005,8 +1020,10 @@ def _reply_notes(task: dict) -> tuple[list[str], list[str]]:
     """What the dental side said on the Task that 360X has no field for. It is sent as
     comments (NTE), and reported."""
     # The bridge's own notes are for the dental side, and are not sent as the dentist's words.
-    notes = list(dict.fromkeys(n["text"] for n in task.get("note") or [] if n.get("text") and n.get("authorString") != BRIDGE))
-    loss = []
+    there = [n for n in task.get("note") or [] if n.get("text")]
+    notes = list(dict.fromkeys(n["text"] for n in there if n.get("authorString") != BRIDGE))
+    loss = [f"The note by \"{BRIDGE}\" on the Task is not sent to the doctor. Your own words need a note of their own."
+            ] if any(n.get("authorString") == BRIDGE for n in there) else []
     if task.get("status") in ("accepted", "in-progress"):
         owner = (task.get("owner") or {}).get("display")
         end = ((task.get("restriction") or {}).get("period") or {}).get("end")

@@ -123,19 +123,21 @@ the Communication or the DocumentReference (`description`): for a letter, a PDF,
 another family name or sex that is not refused; an answer to an unknown referral; no number in common, and no name or date of
 birth to compare; a corrected referral with another date of birth and the same number. Also there: a document in an answer that
 is not carried over. If a message writes nothing else, a Communication is written for it. These notes have the author
-`360X bridge`, and are not sent on to the doctor.
+`360X bridge`, are written once, and are not sent on to the doctor.
 
 **When the bridge refuses (422)**
 
 - Two patients in one message; an order, a document, an answer or a later message about a different patient. Different means:
   another date of birth, or another number from the same authority; or another family name or sex, if no number is the same.
-  In an answer or a later message these two are told and not refused, if date of birth and first name agree.
+  In an answer or a later message a new family name is told and not refused, if the whole date of birth and the first name
+  (not an initial) are the same, and the sex does not differ.
   A number that the message gives beside the referral's own is the same patient's. A social security number is compared by its
-  digits, and only if it is whole.
+  digits, and only if it is whole and can exist (not 999-99-9999).
   Accents and capitals do not count. An answer's document is compared with its message and with the referral.
 - A corrected referral with the same referral number and another patient number.
 - An answer from the dental side that names another practice than the one that sent the referral, or none if two use the same
-  number. A practice is named by its OID, one above or below it, or by its name. An OID of the dental side itself names nobody.
+  number. A practice is named by who gave the referral number (`ORC-2`). If only one practice uses the number, its OID or name
+  in `MSH-4`, or the OID directly above who gave the number, is as good, and an OID of the dental side itself names nobody.
 - A new request for a referral that is already accepted or being cancelled. The same message again
   is answered with `already_received`, and nothing is written.
 
