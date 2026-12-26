@@ -167,7 +167,7 @@ The bridge does not watch your dental system. **Your system calls the bridge** w
 |---|---|---|
 | The dentist accepts, declines, or has a result; or answers a request to cancel | `POST /ode/task-event` | The answer. A result has a Consultation Note |
 | A visit is booked, moved or cancelled, or the patient did not come | `POST /ode/appointment-event` | The appointment message |
-| The dentist refers a patient to a doctor | `POST /ode/referral` | **Does not work with the settings of this guide**, and leaves a FHIR file that no doctor received: [issue 63](https://github.com/lp-digitalhealth/ode-360x-adapter/issues/63) |
+| The dentist refers a patient to a doctor | `POST /ode/referral` | The referral, with a Referral Note. See [below](#refer-a-patient-to-a-doctor) |
 
 In a new terminal, set `TOKEN` first, as in [part 1](#send-the-sample-referral).
 
@@ -243,6 +243,30 @@ The answer holds the package for the doctor in `packaged.content`, as base64. **
 To carry on with the work, send **the same JSON, with the code `abort`**, and `"status": "rejected"`. **Without that code you decline the whole referral.** 360X has no message for "we carry on", so the answer is `no_outbound_for_status`, and you call the doctor.
 
 The fields of each call are at `http://localhost:8000/docs`, while the bridge runs. FHIR resources are not described there.
+
+### Refer a patient to a doctor
+
+Send this to `POST /ode/referral`:
+
+```json
+{
+  "referral_id": "D-1001",
+  "direction": "dental-to-medical",
+  "needed_by": "2027-03-01",
+  "patient": { "mrn": "M-1", "given": "Test", "family": "Patient", "birthDate": "1961-08-24", "gender": "male" },
+  "referring_provider": { "name": "The dentist's name", "organization": "Your practice" },
+  "rendering_provider": { "name": "The doctor's name", "organization": "The doctor's practice", "organization_oid": "2.999.2" },
+  "reason_text": "The reason, in the dentist's own words",
+  "sender": "dentist@practice.direct.example.org",
+  "recipient": "doctor@practice.direct.example.org"
+}
+```
+
+- **`organization_oid`** is the OID of the doctor's practice. Ask them for it. Without it no real package can be made. `2.999.2` is an example.
+- **`needed_by`** is the date the patient should be seen by. A referral says how soon by a date. "Urgent" is not sent, and is refused if there is no date.
+- **`sender`** and **`recipient`** are the secure email addresses of the dentist and the doctor. Without them the package names example addresses.
+- If something is missing, the answer is `422`, and nothing was written or sent.
+- To correct a referral, send it again with the same number, until the doctor has answered. The patient has to be the same. With `file`, the new file takes the place of the first.
 
 ### What a restart does
 
@@ -351,7 +375,7 @@ Your data is in the volume and stays.
 | Exactly one HL7 v2 message | Type `x-application/hl7-v2+er7` in `METADATA.XML` |
 | In a referral: at least one document | A C-CDA with codes or text, a PDF, or a letter. The [sample folder](https://github.com/lp-digitalhealth/ohia-test-data/tree/main/2026-CMS-Connectathon/360x) has an example of each; the plain letter is there without a package |
 | The referral's number, and who gave it | `ORC-2`, or `SCH-26` in an appointment. Use the same number in every message about it |
-| The OID of both practices | `MSH-4` and `MSH-6`. Without them, and the OID of who gave the referral number, the referral is accepted, but the dentist's answer can not be packed |
+| The OID of both practices | `MSH-4` and `MSH-6`. Without them, and the OID of who gave the referral number, the referral is accepted, but the dentist's answer can not be packed. The bridge says so in `loss_notes` when the referral comes in |
 | One patient | The same number, name and date of birth in the message and in the documents. In later messages, the same patient number |
 | The date to be seen by, if there is one | `TQ1-8`. **A referral says how soon by a date.** Words such as "urgent" are passed on as words only |
 | In a time of an appointment | A time zone. Without one the time is not carried, and a note says so |
@@ -492,7 +516,8 @@ The usual causes of a **422**:
 | `is already under way` | This number was accepted before. A new referral needs a new number |
 | `was used by more than one practice` | Two practices use this number. Say which one you answer. **In a Task:** copy all of its `identifier` from the file of the referral, also the one with `urn:oid:`. **For a visit:** add `"practice"` with that OID. If the doctor's message gave none, call the doctor |
 | `from another practice than the one that is named` | The Task or `practice` names a practice that did not send this referral. Look at the file again |
-| `an XDM package needs the OID of both practices` | **You answer a referral:** the doctor's message gave no OID for a practice. The doctor got nothing: call them. **The dentist's own referral:** see [Answer the doctor](#answer-the-doctor). The FHIR file was written, and the doctor got nothing |
+| `an XDM package needs the OID of both practices` | The end of the message says whose is missing. **You answer a referral:** the doctor's message did not give it. The doctor got nothing: call them. **The dentist's own referral:** add `organization_oid` to `rendering_provider`. Nothing was written or sent |
+| `says how soon by a date, not by a word` | A referral had a `priority` such as "urgent" and no date. Add `needed_by`. Nothing was written or sent |
 | `has no request on record` | You answer a referral that this bridge never got, or whose record was deleted |
 
 ### Before the event

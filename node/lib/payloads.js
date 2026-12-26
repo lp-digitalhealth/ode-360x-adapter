@@ -75,6 +75,8 @@ const OID = {
 };
 const MRN_SYSTEM = "http://hospital.example.org/mrn";
 
+function inDays(n) { return new Date(Date.now() + n * 24 * 3600 * 1000).toISOString().slice(0, 10); }
+
 // --------------------------------------------------------------------------- //
 // Referral-grade defaults per direction. A real referral must carry enough for
 // the receiver to diagnose, treat, AND bill — plus the referring + rendering
@@ -82,7 +84,7 @@ const MRN_SYSTEM = "http://hospital.example.org/mrn";
 // --------------------------------------------------------------------------- //
 // Physician -> dentist: oral evaluation before head & neck radiotherapy.
 const DEFAULT_MED_TO_DENTAL = {
-  priority: "urgent",
+  get needed_by() { return inDays(14); },   // a referral says how soon by a date, never by a word
   patient: { given: "Wilma", family: "Stonewright", mrn: "MRN-558211",
     birthDate: "1975-03-12", gender: "female", phone: "555-0142",
     address: { line: "88 Birch Ln", city: "Aurora", state: "IL", postalCode: "60505" } },
@@ -104,7 +106,7 @@ const DEFAULT_MED_TO_DENTAL = {
 
 // Dentist -> physician: suspicious oral lesion referred to ENT for biopsy.
 const DEFAULT_DENTAL_TO_MED = {
-  priority: "urgent",
+  get needed_by() { return inDays(14); },   // a referral says how soon by a date, never by a word
   patient: { given: "Raymond", family: "Feld", mrn: "MRN-771903",
     birthDate: "1961-08-24", gender: "male", phone: "555-0197",
     address: { line: "12 Kestrel Ct", city: "Naperville", state: "IL", postalCode: "60540" } },
@@ -152,7 +154,7 @@ function richReferral(referralId, form, persona) {
   return {
     referral_id: referralId,
     direction,
-    priority: pick(form.priority, d.priority),
+    needed_by: pick(form.neededBy, d.needed_by),
     patient: {
       given: pick(pf.given, d.patient.given),
       family: pick(pf.family, d.patient.family),
@@ -186,6 +188,7 @@ function richReferral(referralId, form, persona) {
       npi: pick(nf.npi, d.rendering_provider.npi),
       specialty: pick(nf.specialty, d.rendering_provider.specialty),
       organization: pick(nf.organization, d.rendering_provider.organization),
+      organization_oid: persona === "dental" ? MEDICAL_OID : DENTAL_OID,
     },
     service: {
       code: pick(sf.code, d.service.code),
@@ -293,7 +296,7 @@ function oidOf(item, usual) {
 
 // Enriched Referral Note C-CDA carrying the referral-grade dataset (referring +
 // rendering providers in the header, coded diagnoses, requested service, coverage,
-// priority, clinical justification). Structure mirrors
+// date to be seen by, clinical justification). Structure mirrors
 // python/ode_adapter/fhir_to_ccda._build_rich_referral_note so the bridge's
 // transform_referral_note reconstructs the full FHIR the receiver reads.
 function referralNoteCda(rich) {
@@ -330,7 +333,7 @@ function referralNoteCda(rich) {
   // Sections.
   const sections = [];
   sections.push(section("42349-1", "Reason for Referral", "Reason for Referral",
-    xhtmlList(["Priority: " + (rich.priority || "routine"), rich.reason_text || "Referral for evaluation."])));
+    xhtmlList([rich.reason_text || "Referral for evaluation."])));
 
   const dxLines = [], dxEntries = [], dentalDx = [];
   (rich.diagnoses || []).forEach((dx) => {
@@ -354,11 +357,14 @@ function referralNoteCda(rich) {
   });
   if (medLines.length) sections.push(sectionEntries("10160-0", "Medications", "Current Medications", medLines, medEntries));
 
+  const seenBy = rich.needed_by ? ["To be seen by: " + rich.needed_by] : [];
   if (svc.code || svc.display) {
     const codeAttr = svc.code && oidOf(svc, "cpt") ? 'code="' + esc(svc.code) + '" codeSystem="' + oidOf(svc, "cpt") + '" ' : "";
     const svcEntry = '<entry><procedure classCode="PROC" moodCode="RQO"><code ' + codeAttr + 'displayName="' + esc(svc.display || "") + '"/></procedure></entry>';
     sections.push(sectionEntries("18776-5", "Plan of Treatment", "Requested Service",
-      ["Requested: " + (svc.display || svc.code) + (svc.code ? " (" + svc.code + ")" : "")], [svcEntry]));
+      ["Requested: " + (svc.display || svc.code) + (svc.code ? " (" + svc.code + ")" : "")].concat(seenBy), [svcEntry]));
+  } else if (seenBy.length) {
+    sections.push(section("18776-5", "Plan of Treatment", "Requested Service", xhtmlList(seenBy)));
   }
 
   const covLines = [];
@@ -490,8 +496,7 @@ function buildV2(event, rich, initiator, opts) {
     rest = [pid, seg("ORC", { 1: control, 2: id, 5: state,
       12: fromInitiator ? xcn(by) : "", 16: opts.reason ? "^" + v2esc(opts.reason) : "" })];
     if (event === "request") {
-      const d = new Date(Date.now() + 14 * 24 * 3600 * 1000);
-      rest.push(seg("TQ1", { 8: v2Timestamp(d).slice(0, 8) }),
+      rest.push(seg("TQ1", { 8: (rich.needed_by || "").replace(/-/g, "") }),
         seg("OBR", { 2: id, 4: "57133-1^Referral note^LN^^^^^^^^^^^" + LN, 16: xcn(by),
           31: "^" + v2esc(rich.reason_text) }));
     }

@@ -78,10 +78,12 @@ class ReferralInitiation(BaseModel):
     # Referral direction — selects the ODE directional ServiceRequest profile and
     # its must-support. One of: medical-to-dental | dental-to-dental | dental-to-medical.
     direction: str | None = None
-    priority: str | None = "routine"
+    # Not sent: a referral says how soon by a date (needed_by). Another word than "routine" is refused without a date.
+    priority: str | None = None
     patient: dict[str, Any] | None = None
     coverage: dict[str, Any] | None = None
     referring_provider: dict[str, Any] | None = None
+    # With `organization_oid`, the OID of the doctor's practice: a real 360X package can not be made without it.
     rendering_provider: dict[str, Any] | None = None
     service: dict[str, Any] | None = None
     diagnoses: list[dict[str, Any]] = []

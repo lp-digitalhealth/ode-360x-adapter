@@ -2,13 +2,13 @@
 
 A referral has to carry enough for the receiver to **diagnose, treat, and bill**.
 This module turns the harness's structured referral intake (patient, coverage,
-referring + rendering providers, coded diagnoses, requested service, priority,
-clinical justification) into the FHIR resources that express all of that:
+referring + rendering providers, coded diagnoses, requested service, the date
+to be seen by, clinical justification) into the FHIR resources that express all of that:
 
     Patient, Coverage (+ payer Organization), Practitioner/PractitionerRole/
     Organization for BOTH the referring (requester) and rendering (performer)
     providers, Condition(s) with ICD-10-CM/SNOMED, a ServiceRequest that ties them
-    together (code = requested service, priority, reasonCode/reasonReference =
+    together (code = requested service, reasonCode/reasonReference =
     diagnoses, requester, performer, insurance = Coverage, note = justification),
     a COW Task, and a Provenance.
 
@@ -21,8 +21,6 @@ from __future__ import annotations
 import uuid
 
 from . import config, cow
-
-PRIORITY_VALUES = {"routine", "urgent", "asap", "stat"}
 
 
 def _urn() -> str:
@@ -52,7 +50,7 @@ def build_referral_bundle(rich: dict) -> dict:
     direction = (rich.get("direction") or config.DEFAULT_DIRECTION).lower()
     entries: list[dict] = []
 
-    patient = _build_patient(rich.get("patient") or {})
+    patient = _build_patient(rich.get("patient") or {}, config.patient_numbers_oid(rich))
     entries.append(_entry(patient))
 
     # Referring (requester) and rendering (performer) providers.
@@ -117,7 +115,7 @@ def build_referral_bundle(rich: dict) -> dict:
         support_urls)
     entries.append(_entry(service_request))
 
-    task = _build_task(referral_id, patient["_fullUrl"], service_request["_fullUrl"])
+    task = _build_task(referral_id, patient["_fullUrl"], service_request["_fullUrl"], rich.get("needed_by"))
     entries.append(_entry(task))
 
     prov = _build_provenance([service_request["_fullUrl"], task["_fullUrl"]])
@@ -127,11 +125,11 @@ def build_referral_bundle(rich: dict) -> dict:
 
 
 # --------------------------------------------------------------------------- #
-def _build_patient(p: dict) -> dict:
+def _build_patient(p: dict, numbers_oid: str) -> dict:
     res = {"resourceType": "Patient", "_fullUrl": _urn(),
            "meta": {"profile": [
                "http://hl7.org/fhir/us/core/StructureDefinition/us-core-patient"]},
-           "identifier": [{"system": "http://hospital.example.org/mrn",
+           "identifier": [{"system": f"urn:oid:{numbers_oid}",
                            "value": p.get("mrn") or "MRN-UNKNOWN"}]}
     given = [g for g in [p.get("given")] if g]
     res["name"] = [{"family": p.get("family") or "", "given": given}]
@@ -170,6 +168,9 @@ def _build_provider_role(pr: dict) -> tuple[dict, dict | None, dict]:
                "name": pr["organization"],
                "meta": {"profile": [
                    "http://hl7.org/fhir/us/core/StructureDefinition/us-core-organization"]}}
+        if pr.get("organization_oid"):
+            org["identifier"] = [{"system": "urn:ietf:rfc:3986",
+                                  "value": "urn:oid:" + pr["organization_oid"].strip().removeprefix("urn:oid:")}]
 
     role = {"resourceType": "PractitionerRole", "_fullUrl": _urn(),
             "practitioner": {"reference": pract["_fullUrl"]}}
@@ -270,9 +271,6 @@ def _build_service_request(rich, direction, patient_url, requester_url, performe
     # the requested service is still legible.
     if direction in config.MEDICAL_SIDE_DIRECTIONS:
         code = _drop_cdt_coding(code)
-    priority = (rich.get("priority") or "routine").lower()
-    if priority not in PRIORITY_VALUES:
-        priority = "routine"
     reason_codes = []
     if rich.get("reason_text"):
         reason_codes.append({"text": rich["reason_text"]})
@@ -284,8 +282,10 @@ def _build_service_request(rich, direction, patient_url, requester_url, performe
           "meta": {"profile": [profile]},
           "identifier": [{"system": config.SYS_REFERRAL_ID,
                           "value": rich.get("referral_id")}],
-          "status": "active", "intent": "order", "priority": priority,
+          "status": "active", "intent": "order",
           "code": code, "subject": {"reference": patient_url}}
+    if rich.get("needed_by"):                   # in 360X the date says how soon. There is no priority
+        sr["occurrencePeriod"] = {"end": rich["needed_by"]}
     if reason_codes:
         sr["reasonCode"] = reason_codes
     if condition_urls:
@@ -303,8 +303,8 @@ def _build_service_request(rich, direction, patient_url, requester_url, performe
     return sr
 
 
-def _build_task(referral_id, patient_url, service_request_url) -> dict:
-    return {"resourceType": "Task", "_fullUrl": _urn(),
+def _build_task(referral_id, patient_url, service_request_url, needed_by=None) -> dict:
+    task = {"resourceType": "Task", "_fullUrl": _urn(),
             "meta": {"profile": [config.PROFILE_ODE_REFERRAL_TASK]},
             "identifier": [{"system": config.SYS_REFERRAL_ID, "value": referral_id}],
             "status": "requested", "intent": "order",
@@ -314,6 +314,9 @@ def _build_task(referral_id, patient_url, service_request_url) -> dict:
                 "code": "fulfill"}]},
             "focus": {"reference": service_request_url},
             "for": {"reference": patient_url}}
+    if needed_by:
+        task["restriction"] = {"period": {"end": needed_by}}
+    return task
 
 
 def _build_provenance(target_urls: list[str]) -> dict:

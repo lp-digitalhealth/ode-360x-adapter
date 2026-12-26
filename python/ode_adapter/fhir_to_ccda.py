@@ -177,7 +177,7 @@ def build_referral_note(*, patient: dict | None = None,
     When `rich` (the referral intake) is supplied, the note carries a
     referral-grade dataset — referring + rendering providers in the header, the
     coverage/payer, coded diagnoses (ICD-10), the requested service (Plan of
-    Treatment), priority, and clinical justification — i.e. enough for the receiver
+    Treatment), the date to be seen by, and clinical justification — i.e. enough for the receiver
     to diagnose, treat, and bill. Otherwise the legacy FHIR-resource signature is
     used (patient/service_request/conditions/reason_text).
 
@@ -266,12 +266,10 @@ def _build_rich_referral_note(rich: dict) -> tuple[str, list[str]]:
     loss_notes: list[str] = []
     sections: list[str] = []
 
-    priority = (rich.get("priority") or "routine")
     reason = rich.get("reason_text") or "Referral for evaluation."
-    reason_items = [f"Priority: {priority}", reason]
     sections.append(SECTION_TEMPLATE.format(
         code="42349-1", name="Reason for Referral", title="Reason for Referral",
-        text=_list_to_xhtml(reason_items)))
+        text=_list_to_xhtml([reason])))
 
     # --- Problems / diagnoses (coded; ICD-10 for diagnose + bill) ---
     problem_entries: list[str] = []
@@ -311,6 +309,7 @@ def _build_rich_referral_note(rich: dict) -> tuple[str, list[str]]:
 
     # --- Plan of treatment: the requested service (treat + bill) ---
     svc = rich.get("service") or {}
+    seen_by = [f"To be seen by: {rich['needed_by']}"] if rich.get("needed_by") else []
     if svc.get("code") or svc.get("display"):
         oid = _oid_for(svc.get("code"), config.system_of(svc, config.SYS_CPT),
                        f"Requested service '{svc.get('display') or svc.get('code')}'", loss_notes)
@@ -318,7 +317,10 @@ def _build_rich_referral_note(rich: dict) -> tuple[str, list[str]]:
         sections.append(_section_with_entries(
             "18776-5", "Plan of Treatment", "Requested Service",
             [f"Requested: {svc.get('display') or svc.get('code')}"
-             + (f" ({svc.get('code')})" if svc.get("code") else "")], [entry]))
+             + (f" ({svc.get('code')})" if svc.get("code") else "")] + seen_by, [entry]))
+    elif seen_by:
+        sections.append(SECTION_TEMPLATE.format(code="18776-5", name="Plan of Treatment", title="Requested Service",
+                                                text=_list_to_xhtml(seen_by)))
 
     # --- Payers / coverage (bill) ---
     cov = rich.get("coverage") or {}
@@ -353,16 +355,15 @@ def _build_rich_referral_note(rich: dict) -> tuple[str, list[str]]:
 
     cda = REFERRAL_HEADER_TEMPLATE.format(
         doc_code=config.DOC_REFERRAL_NOTE, ts=_ts(),
-        patient=_rich_patient_fragment(rich.get("patient") or {}),
+        patient=_rich_patient_fragment(rich.get("patient") or {}, config.patient_numbers_oid(rich)),
         referring=_provider_fragment(rich.get("referring_provider") or {}, author=True),
         rendering=_provider_fragment(rich.get("rendering_provider") or {}, author=False),
         sections="\n".join(sections))
     return cda, loss_notes
 
 
-def _rich_patient_fragment(p: dict) -> str:
-    mrn_sys = "http://hospital.example.org/mrn"
-    frags = [f'<id root="{_esc(mrn_sys)}" extension="{_esc(p.get("mrn",""))}"/>']
+def _rich_patient_fragment(p: dict, numbers_oid: str) -> str:
+    frags = [f'<id root="{_esc(numbers_oid)}" extension="{_esc(p.get("mrn",""))}"/>']
     addr = p.get("address") or {}
     if any(addr.get(k) for k in ("line", "city", "state", "postalCode")):
         frags.append(
