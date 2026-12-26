@@ -1,0 +1,521 @@
+# Using the bridge
+
+The bridge connects two kinds of systems. A medical practice sends a referral as **IHE 360X**: an HL7 v2 message and a clinical document, in a ZIP package. A dental system reads **FHIR**. The bridge turns the one into the other, in both directions.
+
+OHIA does not run a bridge for everyone. **A team that needs it installs it and owns it.**
+
+| You are | Read |
+|---|---|
+| The team that installs and owns the bridge | Parts 1, 2 and 5 |
+| A practice system that sends 360X | Parts 3 and 5 |
+| A dental system that receives FHIR | Parts 4 and 5 |
+| An architect or a developer | [ARCHITECTURE.md](../ARCHITECTURE.md) |
+
+**Before you rely on it**
+
+- It is a reference for Connectathons and tests. It is not a certified product. No clinician has reviewed its output yet.
+- **Use test data only**, until your own security and privacy people have agreed to more.
+- It does not send or receive secure email (Direct), which is how 360X really travels. See [part 3](#3-for-a-practice-system-that-sends-360x).
+- With a real FHIR server, some things do not work yet: see [Files or a FHIR server](#files-or-a-fhir-server). This guide uses files.
+- The bridge does not check the patient equally well in every message: see [Check the patient](#check-the-patient).
+
+---
+
+## 1. Install it and send a first referral
+
+You need [Git](https://git-scm.com) and either Python 3.10 or newer, or Docker. Work in a new, empty folder. At the end it holds:
+
+| | |
+|---|---|
+| `ode-360x-adapter/` | The bridge's code. An update changes only this folder |
+| `bridge.env` | Your settings, with the token. **Secret** |
+| `ode-data/` | The record of each referral, and the audit log. **Identifies patients** |
+| `ode-out/` | One FHIR file for each referral. **Patient data** |
+
+With Docker, the last two are in a Docker volume instead.
+
+### Get the code and make your settings
+
+Linux or macOS:
+
+```bash
+git clone https://github.com/lp-digitalhealth/ode-360x-adapter.git
+cp ode-360x-adapter/docs/bridge.env.example bridge.env
+echo "ODE_ADAPTER_INBOUND_TOKEN=$(python3 -c 'import secrets; print(secrets.token_hex(32))')" >> bridge.env
+chmod 600 bridge.env
+```
+
+Windows (PowerShell):
+
+```powershell
+git clone https://github.com/lp-digitalhealth/ode-360x-adapter.git
+Copy-Item ode-360x-adapter/docs/bridge.env.example bridge.env
+Add-Content bridge.env ("ODE_ADAPTER_INBOUND_TOKEN=" + (python -c "import secrets; print(secrets.token_hex(32))"))
+```
+
+The last command makes a new random token. With Docker and no Python, put 64 random characters there yourself. Open `bridge.env` and set your practice's name and OID. For a first test, the example values work.
+
+### Start it with Python
+
+Linux or macOS:
+
+```bash
+python3 -m venv .venv
+. .venv/bin/activate
+pip install -e "./ode-360x-adapter/python[server,fhir]"
+uvicorn ode_adapter.app:app --env-file bridge.env
+```
+
+Windows (PowerShell):
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install -e "./ode-360x-adapter/python[server,fhir]"
+uvicorn ode_adapter.app:app --env-file bridge.env
+```
+
+If Windows says that running scripts is disabled, allow it for this window with `Set-ExecutionPolicy -Scope Process RemoteSigned`, and try again.
+
+The bridge runs until you press Ctrl+C. Only this computer can reach it, at `http://localhost:8000`. Do not add `--workers`: one bridge at a time can use its files.
+
+### Or start it with Docker
+
+The same on every system:
+
+```bash
+docker build -f ode-360x-adapter/docker/Dockerfile.python -t ode-bridge ode-360x-adapter
+docker run -d --name ode-bridge -p 127.0.0.1:8000:8000 -v ode-bridge-data:/data --env-file bridge.env -e ODE_ADAPTER_OUTPUT_DIR=/data/fhir ode-bridge
+```
+
+Keep `-e ODE_ADAPTER_OUTPUT_DIR=/data/fhir`: without it, the FHIR files are lost with the container. To copy them to your folder, make the folder `ode-out` once, then: `docker cp ode-bridge:/data/fhir/. ode-out`.
+
+### Send the sample referral
+
+The sample is an invented referral: a kidney specialist asks a dentist for an oral evaluation before a transplant. Open a second terminal in the same folder.
+
+Linux or macOS:
+
+```bash
+curl -fsSL -o package.zip https://raw.githubusercontent.com/lp-digitalhealth/ohia-test-data/e3014ebefebacfa4c992af83fc72f2d5def999cd/2026-CMS-Connectathon/360x/uc08-kidney/01-request-coded/package.zip
+TOKEN=$(grep '^ODE_ADAPTER_INBOUND_TOKEN=' bridge.env | cut -d= -f2)
+curl -sS -o answer.json -w '%{http_code}\n' -X POST http://localhost:8000/360x/inbound -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/zip" --data-binary "@package.zip"
+```
+
+Windows (PowerShell):
+
+```powershell
+curl.exe -fsSL -o package.zip https://raw.githubusercontent.com/lp-digitalhealth/ohia-test-data/e3014ebefebacfa4c992af83fc72f2d5def999cd/2026-CMS-Connectathon/360x/uc08-kidney/01-request-coded/package.zip
+$TOKEN = (Select-String '^ODE_ADAPTER_INBOUND_TOKEN=' bridge.env).Line.Split('=')[1]
+curl.exe -sS -o answer.json -w '%{http_code}\n' -X POST http://localhost:8000/360x/inbound -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/zip" --data-binary "@package.zip"
+```
+
+It prints `200`. **Your referral arrived as FHIR:** the file is `ode-out/REF-2027-008.json`, or `/data/fhir/REF-2027-008.json` in the container. Anything else: see [part 5](#5-when-something-goes-wrong).
+
+Send it again, and the answer says `already_received`. Nothing is written twice.
+
+---
+
+## 2. Own it
+
+### The settings that matter
+
+They are in `bridge.env`. Restart the bridge after a change.
+
+| Setting | Without it | What it does |
+|---|---|---|
+| `ODE_ADAPTER_INBOUND_TOKEN` | **Every push is refused, and the other addresses are open to anyone who can reach them** | The shared token. Always set it |
+| `ODE_ADAPTER_FHIR_BACKEND` | `generic-r4` | Where the FHIR goes: `file`, or a kind of server |
+| `ODE_ADAPTER_OUTPUT_DIR` | `./ode-out` | The folder for `file` |
+| `ODE_ADAPTER_IHE_CODEC` | `json-envelope` | How messages to the doctor are written: `xdm-zip` is a real 360X package. A ZIP that comes in is always read |
+| `ODE_ADAPTER_IHE_TRANSPORT` | `capture` | How they leave. `capture`: **they are not sent**, only given back in the answer. `http`: posted to `ODE_ADAPTER_IHE_OUTBOUND_URL`, without a token |
+| `ODE_ADAPTER_STORE_KEEP_DAYS` | `90` | Days to keep the record of a referral after it closes |
+| `ODE_ADAPTER_STORE_FILE` | `./ode-data/referrals.sqlite3` | The record of each referral. Empty: in memory only, and lost at a restart |
+| `ODE_ADAPTER_AUDIT_FILE` | `./ode-data/audit.jsonl` | The audit log. Empty: no log |
+| `ODE_ADAPTER_ORGANIZATION_NAME`, `_OID` | An example practice, `2.999.1` | Your practice, when it refers a patient itself, and the root of its appointment numbers. **Answers do not use it:** they carry the name and OID that the doctor's message gave you |
+| `ODE_ADAPTER_INBOUND_MAX_BYTES` | 25 MB | The largest package, as sent and unzipped |
+| `ODE_ADAPTER_DRY_RUN` | `true` with Python, `false` in Docker | `true`: nothing is sent to a FHIR server. The `file` way always writes |
+| `ODE_ADAPTER_ODE_BASE_URL` | `http://localhost:8080/fhir` | The address of the FHIR server |
+
+The rest, such as images by ARex and other servers, is in the [bridge's README](../python/README.md).
+
+### The token
+
+- There is **one token**. It opens the address for 360X **and** those for the dental system and for the referral records. A sender that has it can read every referral.
+- So put a web server or gateway in front, with HTTPS. Let the outside reach only `/360x/inbound`, and add your own sign-in there if you have several senders.
+- The bridge itself speaks plain HTTP. Without a gateway, keep it on `localhost`.
+- `/plugins`, `/docs`, `/openapi.json` and `/healthz` need no token. They show no patient data.
+- To change the token, change it in `bridge.env`, restart, and tell each sender. The old one stops at once.
+
+### Files or a FHIR server
+
+| | `file` | `generic-r4` (HAPI and others) |
+|---|---|---|
+| A new referral | One file | Stored on the server |
+| A corrected referral with the same number | Replaces the file | **Stored as a second one.** Close the old one by hand |
+| An answer, a cancellation request | A second file beside it, `REF-2027-008.update-1.json` | Stored |
+| A change of status | **Not written.** It is in the bridge's record and in its answer | **Does not reach HAPI yet** |
+| Read it back (`/episodes/{id}/inbox`) | Works | **Empty with HAPI** |
+
+The two faults with HAPI are in [issue 61](https://github.com/lp-digitalhealth/ode-360x-adapter/issues/61). The other kinds, `onyx`, `medplum` and `ohia-test-server`, were never run against a live server.
+
+### Answer the doctor
+
+The bridge does not watch your dental system. **Your system calls the bridge** when something happens:
+
+| What happened | Call | The doctor gets |
+|---|---|---|
+| The dentist accepts, declines, or has a result; or answers a request to cancel | `POST /ode/task-event` | The answer. A result has a Consultation Note |
+| A visit is booked, moved or cancelled, or the patient did not come | `POST /ode/appointment-event` | The appointment message |
+| The dentist refers a patient to a doctor | `POST /ode/referral` | **Does not work with the settings of this guide**, and leaves a FHIR file that no doctor received: [issue 63](https://github.com/lp-digitalhealth/ode-360x-adapter/issues/63) |
+
+In a new terminal, set `TOKEN` first, as in [part 1](#send-the-sample-referral).
+
+**Accept.** Save this as `accept.json`:
+
+```json
+{
+  "task": {
+    "resourceType": "Task",
+    "identifier": [{ "system": "urn:ohia:referral-id", "value": "REF-2027-008" }],
+    "status": "accepted"
+  }
+}
+```
+
+Linux or macOS:
+
+```bash
+curl -sS -X POST http://localhost:8000/ode/task-event -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" --data-binary "@accept.json"
+```
+
+Windows (PowerShell):
+
+```powershell
+curl.exe -sS -X POST http://localhost:8000/ode/task-event -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" --data-binary "@accept.json"
+```
+
+The answer holds the package for the doctor in `packaged.content`, as base64. **With `capture`, nobody has sent it yet.** That is for your secure email.
+
+**A result** goes to the same address. Send the results with the Task:
+
+```json
+{
+  "task": {
+    "resourceType": "Task",
+    "identifier": [{ "system": "urn:ohia:referral-id", "value": "REF-2027-008" }],
+    "status": "in-progress"
+  },
+  "interim": true,
+  "result_resources": [
+    {
+      "resourceType": "Observation",
+      "status": "final",
+      "code": { "text": "Oral evaluation" },
+      "valueString": "The dentist's findings, in the dentist's own words"
+    }
+  ]
+}
+```
+
+| What you send | What the doctor gets |
+|---|---|
+| `status: in-progress` with `interim: true` | An interim result |
+| `status: in-progress` without `interim: true` | An accept, if there was none yet. Otherwise nothing. **The results are not sent** |
+| `status: completed` | The outcome. Without `result_resources` it says only "Referral completed." |
+| `status: rejected` | A decline. Put the reason in `statusReason.text` |
+
+**After you send a result, check that `event` in the answer is `interim` or `outcome`.** If the answer says `no_outbound_for_status`, the doctor was told nothing, although the number is `200`.
+
+**A request to cancel** comes in as a second file, `REF-2027-008.update-1.json`, with a Task that has the code `abort`. The first file does not change, so look for these files. To agree, send this:
+
+```json
+{
+  "task": {
+    "resourceType": "Task",
+    "identifier": [{ "system": "urn:ohia:referral-id", "value": "REF-2027-008" }],
+    "code": { "coding": [{ "system": "http://hl7.org/fhir/CodeSystem/task-code", "code": "abort" }] },
+    "status": "accepted"
+  }
+}
+```
+
+To carry on with the work, send **the same JSON, with the code `abort`**, and `"status": "rejected"`. **Without that code you decline the whole referral.** 360X has no message for "we carry on", so the answer is `no_outbound_for_status`, and you call the doctor.
+
+The fields of each call are at `http://localhost:8000/docs`, while the bridge runs. FHIR resources are not described there.
+
+### What a restart does
+
+Nothing is lost: the bridge knows its open referrals again from `ode-data`. Two exceptions: an empty `ODE_ADAPTER_STORE_FILE`, and links to images, which stop working if you did not set `ODE_ADAPTER_CAPABILITY_LINK_SECRET`.
+
+### What is yours, and what is OHIA's
+
+| Yours | OHIA's |
+|---|---|
+| The computer, HTTPS, who may reach it, the token | The code, its tests and these documents |
+| Secure email to and from the doctors | The [sample messages](https://github.com/lp-digitalhealth/ohia-test-data/tree/main/2026-CMS-Connectathon/360x) |
+| Patient data: an encrypted disk for `ode-data` and `ode-out`, and who may read them. On Windows, set that on the folders | Fixes, as new versions. There is no support contract |
+| Backups, and a try to restore one | |
+| How long to keep things. Only the record of a closed referral is deleted by itself. **The FHIR files, the audit log and served images are never deleted** | |
+| **The notes on what could not be carried.** The bridge does not keep them: save its answers | |
+
+### Back up
+
+Stop the bridge first: its record is locked while it runs. The copy holds patient data, and `bridge.env` holds the token. Use a new, empty folder for each backup: a copy into an old one can leave old files on top.
+
+Linux or macOS:
+
+```bash
+mkdir backup
+cp -a ode-data ode-out bridge.env backup/
+```
+
+Windows (PowerShell):
+
+```powershell
+mkdir backup
+Copy-Item -Recurse ode-data, ode-out, bridge.env backup
+```
+
+Docker, on every system:
+
+```bash
+docker stop ode-bridge
+docker cp ode-bridge:/data backup-data
+cp bridge.env backup-data
+docker start ode-bridge
+```
+
+To restore, stop the bridge and put the files back.
+
+### Take a new version
+
+There are no numbered releases yet. You take the newest `main`.
+
+1. Read what changed in the [CHANGELOG](../CHANGELOG.md).
+2. Stop the bridge, and back up.
+3. Write down the version that you have, to be able to go back:
+
+```bash
+git -C ode-360x-adapter rev-parse HEAD
+```
+
+4. Get the new one, and install it in the same Python environment:
+
+```bash
+git -C ode-360x-adapter pull
+pip install -e "./ode-360x-adapter/python[server,fhir]"
+```
+
+With Docker: `git pull` as above, then
+
+```bash
+docker build -f ode-360x-adapter/docker/Dockerfile.python -t ode-bridge ode-360x-adapter
+docker rm -f ode-bridge
+docker run -d --name ode-bridge -p 127.0.0.1:8000:8000 -v ode-bridge-data:/data --env-file bridge.env -e ODE_ADAPTER_OUTPUT_DIR=/data/fhir ode-bridge
+```
+
+Your data is in the volume and stays.
+
+5. Start it, and send the sample package again. If it was sent before, `already_received` is right.
+
+**To go back:** stop the bridge, `git -C ode-360x-adapter checkout <the version you wrote down>`, and install again as in step 4, without the `pull`. Before the next update: `git -C ode-360x-adapter checkout main`.
+
+**To change the code,** work on your own fork, and read [ARCHITECTURE.md](../ARCHITECTURE.md) first. A new kind of FHIR server or a new way of sending is a plugin: the rest stays as it is.
+
+---
+
+## 3. For a practice system that sends 360X
+
+### What the bridge does, and does not do
+
+| It does | It does not |
+|---|---|
+| Read a 360X package and pass the referral on as FHIR | Receive **Direct secure email**. In real 360X the package comes that way |
+| Keep your words, and attach your original note unchanged | Diagnose, or add codes that you did not send |
+| Tell you what it could not carry | Fetch a file that your note only points to, or read the text in a PDF |
+| Write the dentist's answer as a 360X package | Send you that answer, unless its owner has set up a way |
+
+**So this push is not 360X's own way of sending.** You send the ZIP package that you would attach to the secure email straight to the bridge, over HTTPS. The package is real 360X. The way it travels is for tests.
+
+### Send a package
+
+1. Ask the team that runs the bridge for its address and the token. Get the token by a private way, not by a mailing list or an issue.
+2. Send the ZIP file as the body of a `POST` to `/360x/inbound`, with `Authorization: Bearer <token>`. The command is in [part 1](#send-the-sample-referral). Start with the sample package, then send your own, with invented patients.
+
+### What a package must contain
+
+| | |
+|---|---|
+| One `IHE_XDM/<folder>/METADATA.XML`, and no more than 200 files | It names every file. If it gives a size and a hash (SHA-1), they must be right |
+| Exactly one HL7 v2 message | Type `x-application/hl7-v2+er7` in `METADATA.XML` |
+| In a referral: at least one document | A C-CDA with codes or text, a PDF, or a letter. The [sample folder](https://github.com/lp-digitalhealth/ohia-test-data/tree/main/2026-CMS-Connectathon/360x) has an example of each; the plain letter is there without a package |
+| The referral's number, and who gave it | `ORC-2`, or `SCH-26` in an appointment. Use the same number in every message about it |
+| The OID of both practices | `MSH-4` and `MSH-6`. Without them, and the OID of who gave the referral number, the referral is accepted, but the dentist's answer can not be packed |
+| One patient | The same number, name and date of birth in the message and in the documents. In later messages, the same patient number |
+| The date to be seen by, if there is one | `TQ1-8`. **A referral says how soon by a date.** Words such as "urgent" are passed on as words only |
+| In a time of an appointment | A time zone. Without one the time is not carried, and a note says so |
+
+What counts is the HL7 message. All messages that the bridge knows are in [transactions.md](../spec/mapping/transactions.md).
+
+**Correct a referral** by sending it again with the same number, before the dentist accepts it. With files, the new one replaces the first. With a FHIR server both are stored, and the dental side has to close the old one. After an accept, call the dental practice.
+
+### Read the answer
+
+`200` means: read, and passed on. It does not mean that a dentist has accepted.
+
+| In the answer | What it is |
+|---|---|
+| `referral_id`, `event` | Your referral, and what the bridge took the message for: `request`, `cancel-request` and so on |
+| `loss_notes` | **Read these.** What could not be carried, or needs a check, in words |
+| `bundle` | The FHIR that was made of a referral |
+| `file` | The name of the file, if the bridge writes files |
+| `action` | For example `already_received`, or `cancellation_requested`: the dental side still has to confirm |
+
+This prints the notes, on every system (on Linux without the environment of part 1, `python3`):
+
+```bash
+python -c "import json; print(*json.load(open('answer.json', encoding='utf-8'))['loss_notes'], sep='\n')"
+```
+
+The first time you send the sample, there is one: `360X has no place for the billing rail or the inextricable linkage: neither is stated here.` It is in every referral, and there is nothing to do.
+
+---
+
+## 4. For a dental system that receives FHIR
+
+### Where it is
+
+With `file`: `ode-out/<referral number>.json`, a FHIR R4 transaction Bundle. Later messages about it are beside it, as `<referral number>.update-1.json` and so on. If two practices use the same number, the second one's file is `<number>@<practice>.json`. With a server: search `Task` or `ServiceRequest` by `identifier`, `urn:ohia:referral-id|<referral number>`.
+
+**Read the file again before you start work.** Until you accept, the doctor can send a corrected referral with the same number, and it replaces the file without a notice.
+
+### What is in it
+
+| Resource | What it tells you |
+|---|---|
+| `Task` | The work: its status, who asks, by when (`restriction.period.end`). **`Task.note` is where to start** |
+| `ServiceRequest` | What is asked, why, and by when (`occurrencePeriod.end`) |
+| `Patient`, `Coverage` | Who, and their insurance |
+| `Condition`, `MedicationRequest`, `AllergyIntolerance` | What the doctor's note lists, as the note says it |
+| `List` | The medicines the patient takes now. One that is over is a `MedicationRequest`, but not on this list |
+| `DocumentReference` | **The original note, unchanged** |
+| `Provenance` | Who wrote it, who sent it, and that the bridge converted it |
+
+A referral may be only a letter or a PDF. Then there are no conditions, medicines or allergies as resources: read the document. **None listed does not mean that the patient has none.**
+
+### Check the patient
+
+A referral that names one patient in the message and another in a C-CDA note is refused. **A letter or a PDF is not compared, and the bridge does not warn you.** For later messages, the check is weaker too ([issue 64](https://github.com/lp-digitalhealth/ode-360x-adapter/issues/64)):
+
+- Only the patient's number is compared with the referral, and only if the same practice or system gave it. Name and date of birth are not.
+- An answer from a doctor is not compared with its own document.
+- An answer to a referral that the bridge does not know is accepted.
+
+**So a person checks the patient before they act:**
+
+| What came in | Compare |
+|---|---|
+| A referral | Name and date of birth in the FHIR with the original document |
+| An answer from a doctor | Name and date of birth in its document with **your own record of the patient you referred** |
+| A visit, a request to cancel | They give only the name. If in doubt, call the doctor |
+
+### "How the bridge read this referral"
+
+`Task.note` begins with these words. Below them is one line for each thing that a person should know. Show it to the person who opens the referral.
+
+| A line that says | What to do |
+|---|---|
+| `Not coded by the sender, carried as text` | Nothing is missing: read the words |
+| `Check with the sender`, `Check the patient` | Ask the doctor before you rely on it |
+| `carried in the note only` | Read it in `ServiceRequest.note` |
+| `Not standard 360X` | The referral is a letter or a file. Read the document |
+| `The order gives no date to be seen by` | Read the note, or ask how soon |
+| `See the original document` | The note says more than the FHIR does |
+
+### Coded, or only words
+
+- In conditions, medicines and allergies, a code (`coding`) is there **only if the doctor's system sent it**. The one exception: "no known allergies" gets its standard code, as HL7's own guide says.
+- The doctor's words are in `text`, or in a `note` beside it. If a code and the words do not agree, trust neither: ask.
+- **A dentist needs no code for a diagnosis.** Write it in words. The bridge sends the words to the doctor.
+
+### Get the original note
+
+It is in the Bundle, as base64. This writes it to `original.xml`, on every system:
+
+```bash
+python -c "import json, base64; b = json.load(open('ode-out/REF-2027-008.json', encoding='utf-8')); d = [e['resource'] for e in b['entry'] if e['resource']['resourceType'] == 'DocumentReference'][0]; open('original.xml', 'wb').write(base64.b64decode(d['content'][0]['attachment']['data']))"
+```
+
+`contentType` says what kind of file it is: `application/xml` for a C-CDA, `application/pdf` for a PDF.
+
+---
+
+## 5. When something goes wrong
+
+The answer has a `detail` that says why, in words.
+
+| Answer | Cause | What to do |
+|---|---|---|
+| **401** | No token, or a wrong one. Or the bridge has none set: then it refuses every push | Send `Authorization: Bearer <token>`. The owner checks `ODE_ADAPTER_INBOUND_TOKEN`, and restarts |
+| **409** | Only when an inbox is read: two practices use the same referral number | Ask both which one it is |
+| **413** | The package as sent has more than 25 MB | Send smaller images, or the owner raises `ODE_ADAPTER_INBOUND_MAX_BYTES` |
+| **415** | Not from the bridge's 360X address. A gateway in front does not accept `application/zip` | The owner allows it there |
+| **422** | The message was read, or tried, and refused. **Sending the same again does not help** | See the next table |
+| **500**, with "Do not send it again before you have checked" | The work **was done**, and the bridge could not write that down. Often a full disk | Look for the referral first |
+| **500**, only `Internal Server Error` | Often the FHIR server, or the receiver of the `http` transport, is down or refused | Look in the bridge's own window or log, and at the other side. What you sent may have arrived |
+| **502** | The OHIA test server did not take the FHIR | Look there before you send again |
+| **503** with "nothing was done" | The audit log can not be written | Free the disk or repair the folder's rights, then send again |
+
+The usual causes of a **422**:
+
+| `detail` says | What to do |
+|---|---|
+| `the package cannot be opened: File is not a zip file` | Send the ZIP itself. With curl: `--data-binary`, not `-d` |
+| `the package is too large` | Unzipped it has more than 25 MB, or more than 200 files |
+| `an XDM package has one METADATA.XML` | It must be at `IHE_XDM/<folder>/METADATA.XML` |
+| `size or hash differs` | A file was changed after `METADATA.XML` was written. Make the package again |
+| `is not a 360X status`, `not a 360X message` | Compare `MSH-9`, `ORC-1` and `ORC-5` with [transactions.md](../spec/mapping/transactions.md) |
+| `carries no referral id` | Fill `ORC-2`, or `SCH-26` in an appointment |
+| `came with no document` | A referral needs a note or a letter |
+| `are about different patients` | The message and the note do not name the same patient. **Stop, and find out which one is right** |
+| `is already under way` | This number was accepted before. A new referral needs a new number |
+| `was used by more than one practice` | Two practices use this number. The bridge can not answer either of them: call the doctor. [issue 64](https://github.com/lp-digitalhealth/ode-360x-adapter/issues/64) |
+| `an XDM package needs the OID of both practices` | **You answer a referral:** the doctor's message gave no OID for a practice. The doctor got nothing: call them. **The dentist's own referral:** see [Answer the doctor](#answer-the-doctor). The FHIR file was written, and the doctor got nothing |
+| `has no request on record` | You answer a referral that this bridge never got, or whose record was deleted |
+
+### Before the event
+
+- [ ] The bridge runs on the computer that you will use, and the sample package gives `200`.
+- [ ] The token is new, and each partner has it by a private way.
+- [ ] A partner sent a package from their own network, over HTTPS.
+- [ ] `/episodes` can not be reached from outside.
+- [ ] You sent one answer back (`accept`), and the doctor's system could read it.
+- [ ] You restarted the bridge, and it still knew the referral.
+- [ ] A dentist looked at one result and found the original note.
+- [ ] You wrote down which version you run (`git -C ode-360x-adapter rev-parse HEAD`), and do not update during the event.
+- [ ] All patients are invented.
+
+### Report a problem without sending patient data
+
+Issues are public: [open one here](https://github.com/lp-digitalhealth/ode-360x-adapter/issues).
+
+**Never send** a message, a package, a FHIR file, `ode-data`, `ode-out`, `bridge.env`, a screenshot, the text of the bridge's window or of `docker logs`, or a referral number. The words in `detail` and `loss_notes` can quote the message: describe them, do not paste them.
+
+**Send these instead:**
+
+1. The number of the answer, such as 422, and what you did.
+2. The version: `git -C ode-360x-adapter rev-parse HEAD`.
+3. The last lines of the audit log, with only the safe fields. This prints them:
+
+```bash
+python -c "import json; [print({k: v for k, v in json.loads(line).items() if k in ('at', 'action', 'result', 'error', 'error_at')}) for line in open('ode-data/audit.jsonl', encoding='utf-8').readlines()[-10:]]"
+```
+
+`error_at` is the place in the code. It is often all that is needed.
+
+4. If you can, the same fault with one of the sample packages.
+
+---
+
+**What was tried, on 2026-12-26.** The commands for Linux and Docker were run as written, on Linux. The PowerShell commands were run in PowerShell 7 on Linux, except the two about `Activate.ps1` and script rights, which exist only on Windows. **Nothing was run on a Windows or macOS computer.**

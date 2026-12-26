@@ -1,32 +1,40 @@
-# ODE Reference Implementations
+# The 360X bridge
 
-Reference implementations of the **360/ODE Adapter** — a pluggable edge server that
+The **360/ODE Adapter**: a pluggable edge server that
 bridges **IHE 360X** (closed-loop referral over Direct/XDM/HL7v2/C-CDA) and **ODE
 Native** (FHIR R4 / Clinical Order Workflows, with oral-health profiles).
 
 This repository accompanies the HL7 FHIR **Oral Health Data Exchange (ODE)** IG. The
-IG is the normative specification; this repo is the proof it works, runnable in a
-container. *(Add the published IG URL here once available.)*
+IG is the specification; this repository shows it at work. *(Add the published IG URL here once available.)*
+
+## Where to start
+
+| You want to | Read |
+|---|---|
+| Install the bridge, send it a referral, or read what comes out | [**docs/ONBOARDING.md**](docs/ONBOARDING.md) |
+| Know how it is built and why, or change it | [**ARCHITECTURE.md**](ARCHITECTURE.md) |
+| Look up every setting and address | [`python/README.md`](python/README.md) |
+| See what each message and field becomes | [`spec/mapping/`](spec/mapping) |
 
 ## Layout
 
 | Path | What |
 |---|---|
-| `spec/` | **the language-neutral contract** — ports, mappings, conformance, use cases (source of truth) |
+| `spec/` | **what the bridge does with each message and field**: ports, mappings, conformance, use cases |
 | `python/` | **the bridge** |
-| `java/` | out of scope since December 2026, kept as it was (`java/STATUS.md`) |
+| `java/` | out of scope since December 2026, kept as it was; refuses every 360X message (`java/STATUS.md`) |
 | `dotnet/` | out of scope since December 2026, kept as it was; refuses every 360X message (`dotnet/STATUS.md`) |
 | `node/` | dual-persona browser demo UI that drives the bridge's HTTP API |
 | `docker/` | `docker compose up` — FHIR server + adapter + demo UI (Connectathon-in-a-box) |
-| `docs/` | FHIR server comparison and a HAPI/Firely run guide |
+| `docs/` | the usage guide, a FHIR server comparison and a HAPI/Firely run guide |
 | `wiki/` | navigation / front door for implementers |
-| `ARCHITECTURE.md` | ports and adapters, layers, repository structure |
+| `ARCHITECTURE.md` | parts, messages, data, installation, security, decisions |
 | `PROGRAM-PLAN.md` | the roadmap and the 3-week sprint plan |
 
 ## Quick start
 
 ```bash
-# Python reference, zero dependencies:
+# A demonstration, nothing to install:
 python python/samples/demo.py
 
 # Everything in containers (FHIR server + adapter + demo UI):
@@ -39,10 +47,15 @@ To run the interactive browser demo (bridge + UI), see
 [`node/README.md`](node/README.md) — it has copy-paste run steps, including a
 Windows/PowerShell variant.
 
-## Principle
+With HAPI, as in the containers above, the referral is stored, but later status changes and
+the inbox do not work yet: [issue 61](https://github.com/lp-digitalhealth/ode-360x-adapter/issues/61).
 
-One contract, three languages. Every implementation satisfies `spec/`; if behavior
-differs, `spec/` is right and the code is wrong. See `CONTRIBUTING.md`.
+## One bridge, in Python
+
+Only `python/` is maintained and tested against `spec/` (owner decision, December 2026).
+`dotnet/` and `java/` do not follow `spec/`: they are kept as they were, and refuse every
+360X message. If `python/` and `spec/` differ, `spec/` is right and the code is wrong. See
+`CONTRIBUTING.md`.
 
 ## License
 
