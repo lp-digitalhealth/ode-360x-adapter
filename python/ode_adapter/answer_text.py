@@ -119,7 +119,7 @@ def everything(results: list[dict]) -> tuple[list[dict], dict[str, dict]]:
         if res.get("resourceType") == "Bundle":
             for e in res.get("entry", []):
                 if e.get("resource"):
-                    take(e["resource"], e.get("fullUrl", ""))
+                    take(e["resource"], e["fullUrl"] if isinstance(e.get("fullUrl"), str) else "")
             return
         if address.startswith("http") and is_medication_list(res):
             res = _with_full_addresses(res, address)
@@ -278,10 +278,10 @@ def _there(reference: str, book: dict[str, dict], server: str) -> dict | None:
     """What a reference points to. The same number on another server is another resource."""
     if not reference:
         return None
-    if _is_elsewhere(reference, server):
-        return book.get(reference)
     address = address_of(reference)
-    return book.get(f"{server}/{address}") or book.get(f"here:{address}") or book.get(address)
+    keys = [reference] if _is_elsewhere(reference, server) else [f"{server}/{address}", f"here:{address}", address]
+    found = next((book[k] for k in keys if k in book), None)
+    return found if found and isinstance(found.get("resourceType"), str) else None
 
 
 def _is_elsewhere(address: str, server: str) -> bool:

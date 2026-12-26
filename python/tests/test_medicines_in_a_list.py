@@ -216,6 +216,17 @@ def test_a_newer_copy_of_a_removed_medicine_is_marked_too():
     assert "Medication: Aspirin" in answer(a_list({"item": {"reference": "MedicationStatement/w"}, "deleted": True}), WARFARIN, inside)[0]
 
 
+@pytest.mark.parametrize("address", [None, 7, [], "", "urn:uuid:1"], ids=str)
+def test_a_bundle_with_a_wrong_address_is_still_sent(address):
+    done = {"resourceType": "Procedure", "status": "completed", "code": concept("Extraction")}
+    assert "Procedure: Extraction" in answer({"resourceType": "Bundle", "entry": [{"fullUrl": address, "resource": done}]})[0]
+
+
+def test_an_entry_without_a_kind_does_not_stop_the_answer():
+    broken = {"resourceType": "Bundle", "entry": [{"fullUrl": "urn:uuid:1", "resource": {"status": "active"}}, {"resource": a_list("urn:uuid:1")}, {"resource": WARFARIN}]}
+    assert "Medication: Warfarin 5 mg" in answer(broken)[0]
+
+
 def test_nothing_on_the_list_goes_without_a_word():
     avoid = {"resourceType": "List", "id": "avoid", "status": "current", "code": concept("Medicines to avoid")}
     loss = answer(a_list("Device/d", "List/avoid"), {"resourceType": "Device", "id": "d"}, avoid)[1]
