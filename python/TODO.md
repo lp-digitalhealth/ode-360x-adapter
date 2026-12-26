@@ -47,7 +47,7 @@ to a **complete, fully-documented reference implementation (v1.0)**.
 - [ ] `P0` **Structured outbound** — build a proper C-CDA Consultation Note with **structured entries** where the data exists, not just narrative; keep the narrative+loss path only for dental-origin data.
 - [ ] `P0` **FHIR profile validation** — done for referral requests (#16, build job `fhir-output`); not yet for results. Validate every generated resource against **US Core 6.1 + ODE profiles** (HL7 validator / HAPI) in tests and optionally at runtime.
 - [ ] `P0` **C-CDA validation** — schema + Schematron validation of generated documents.
-- [ ] `P0` **Loss-profile catalog** — implement the full dental element list (CDT, tooth Universal/FDI, perio, SNODENT, imaging) with explicit handling + emitted loss notes; make it a documented, testable contract.
+- [ ] `P0` **Loss-profile catalog** — implement the full dental element list (CDT, tooth Universal/FDI, perio, imaging) with explicit handling + emitted loss notes; make it a documented, testable contract.
 - [ ] `P1` **Da Vinci CDex framing** — model the structured provider-to-provider return via CDex where applicable (CDex is a core component per the IG).
 - [ ] `P1` **Identity reconciliation** — patient/provider matching between the C-CDA header and FHIR `Patient`/`Practitioner` (id systems, name/DOB fallback), surfaced in the directory.
 - [ ] `P1` **Narrative generation** — generate readable `<text>` for every FHIR resource and every C-CDA section.

@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased — the guide's new version (#52)
+- **Build:** the bridge's output is checked against the guide as merged on 2026-12-26.
+- **Specification:** a dentist's diagnosis is text, kept as written. A SNOMED CT code beside it is optional. SNODENT is not
+  asked for, and ICD-10-CM is not asked of a dentist for a dental diagnosis. A medical condition keeps its ICD-10-CM code.
+
 ## Unreleased — more for US Core (#50)
 - **Python:** a practice's own NPI is carried, and the prescriber of a drug with the date, if the sender names one.
 - **Python:** the name of an insurance group and the number of a plan are carried.

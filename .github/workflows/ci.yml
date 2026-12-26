@@ -38,7 +38,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: lp-digitalhealth/ode-ig
-          ref: 808d4d75c87ebd21859cd49381b26ab959093008
+          ref: d89739716aeb30b8b94d14b3d597f6f95abf9892
           path: ode-ig
       - uses: actions/setup-python@v5
         with: { python-version: "3.12" }

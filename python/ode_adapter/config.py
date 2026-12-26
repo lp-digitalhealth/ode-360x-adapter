@@ -103,7 +103,8 @@ REFERRAL_PROFILE_BY_DIRECTION = {
     "dental-to-medical": PROFILE_ODE_DENTAL_TO_MEDICAL,
 }
 # Directions where the *receiving* clinician acts/bills in the medical world: CDT is
-# NOT must-support; ICD-10-CM reasonCode + CPT/HCPCS code are.
+# NOT must-support; CPT/HCPCS code is. ICD-10-CM reasonCode is must-support only for medical-to-dental:
+# a dentist's diagnosis is text.
 MEDICAL_SIDE_DIRECTIONS = {"medical-to-dental", "dental-to-medical"}
 DEFAULT_DIRECTION = "medical-to-dental"
 

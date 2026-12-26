@@ -17,7 +17,7 @@ Native. Epic Care Everywhere on the source side.
 - Pediatric Patient (birthDate within childhood; correct gender/identifiers).
 - Periodontal Observation(s) (pocket depth, etc.) represented on ODE Native; loss
   profile applied if returned over 360X.
-- Condition coded for periodontitis (SNOMED/SNODENT).
+- Condition for periodontitis in the dentist's own words (a SNOMED CT code is optional).
 
 ## Fixtures (to add — Week 2)
 - `spec/fixtures/uc03_pediatric_referral.xml` (C-CDA) and/or a FHIR bundle for Path B
