@@ -1,4 +1,5 @@
 """A code is never sent under the name of another code system (#56)."""
+import json
 import re
 import xml.etree.ElementTree as ET
 
@@ -40,6 +41,19 @@ def test_icd_stays_icd(system):
     assert ("K13.79", ICD) in pairs and "K13.79" not in loss
 
 
+@pytest.mark.parametrize("code, system", [("K1379", None), ("C01", None), ("K13.79", "ICD"), ("k13.79", "  "), ("S02.5XXA", None)])
+def test_what_was_rightly_icd_before_still_is(code, system):
+    assert (code, ICD) in diagnosis(code, system)[1]
+
+
+@pytest.mark.parametrize("item, usual, system", [
+    ({"code": "99242"}, config.SYS_CPT, config.SYS_CPT), ({"code": "0001F"}, config.SYS_CPT, config.SYS_CPT), ({"code": "D7140"}, config.SYS_CPT, None),
+    ({"code": "306206005"}, config.SYS_CPT, None), ({"code": "1116635"}, config.SYS_RXNORM, config.SYS_RXNORM), ({"code": "0093-7146-56"}, config.SYS_RXNORM, None),
+    ({"code": "99242", "system": " "}, config.SYS_CPT, config.SYS_CPT)])
+def test_a_code_without_a_system_must_look_like_the_usual_one(item, usual, system):
+    assert config.system_of(item, usual) == system
+
+
 @pytest.mark.parametrize("code, system", [("12345", "house codes"), ("K13.79", "icd9"), ("109564008", None), ("D0150", None), ("109564008", "  ")])
 def test_an_unknown_system_gets_no_label(code, system):
     concepts, pairs, text, loss = diagnosis(code, system)
@@ -71,10 +85,20 @@ def test_services_and_medications():
     assert "1" not in {c for c, _ in pairs} and "Medication 'Warfarin': the code 1 is not sent as a code" in loss
     _, pairs, text, loss = sent(service={"code": "77", "system": "house codes", "display": "Evaluation"})
     assert "77" not in {c for c, _ in pairs} and "Requested: Evaluation (77)" in text and "77" in loss
+    assert 'displayName="77"' in fhir_to_ccda.build_referral_note(rich={"service": {"code": "77", "system": "house"}})[0]
 
 
-def test_the_demo_page_does_the_same():
-    form = {"diagnoses": [{"code": "12345", "system": "house codes", "display": "Words"}, {"code": "109564008", "system": "snomed", "display": "Caries"}]}
-    import json
-    cda = page(f"P.referralNoteCda(P.richReferral('REF-UI', {json.dumps(form)}, 'medical'))")
-    assert 'code="12345"' not in cda and "Words (12345)" in cda and f'code="109564008" codeSystem="{SNOMED}"' in cda
+@pytest.mark.parametrize("kind, code, system", [
+    ("diagnoses", c, s) for c, s in [("12345", "house codes"), ("109564008", "snomed"), ("109564008", "SNOMED CT"), ("109564008", config.SYS_SNOMED), ("K13.79", "ICD-10"),
+                                    ("K1379", ""), ("D0150", ""), ("109564008", ""), ("D0150", config.SYS_CDT), ("K13.79", ICD), ("K13.79", "ICD")]] + [
+    ("medications", c, s) for c, s in [("855332", ""), ("0093-7146-56", ""), ("387458008", "snomed"), ("855332", config.SYS_RXNORM)]] + [
+    ("service", c, s) for c, s in [("99242", ""), ("D7140", ""), ("D7140", "cdt"), ("G0101", config.SYS_HCPCS)]])
+def test_the_demo_page_labels_a_code_as_the_bridge_does(kind, code, system):
+    item = {"code": code, "system": system, "display": "Words"}
+    form = {kind: item if kind == "service" else [item]}
+    if kind == "service" and not system:            # the page fills in the system of its example
+        rich = f"Object.assign(P.richReferral('R', {{}}, 'medical'), {json.dumps(form)})"
+    else:
+        rich = f"P.richReferral('R', {json.dumps(form)}, 'medical')"
+    found = {(x.get("code"), x.get("codeSystem")) for x in ET.fromstring(page(f"P.referralNoteCda({rich})")).iter() if x.get("code") == code}
+    assert found == {pair for pair in sent(**form)[1] if pair[0] == code}

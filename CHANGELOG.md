@@ -5,7 +5,8 @@
   code's system, also SNOMED CT sent as `http://snomed.info/sct`. The same happened with services (CPT) and medications
   (RxNorm). A system is now known by its short name, its address or its OID. A code whose system is not known is not sent
   as a code: the words are sent, and a loss note names the code.
-- **Changed, Python:** a diagnosis code without any system is taken for ICD-10-CM only if it is written like one (`K13.79`).
+- **Changed, Python:** a code without any system is taken for ICD-10-CM (diagnosis), CPT (service) or RxNorm (medication)
+  only if it is written like one, such as `K13.79`. `D7140` as a service is no longer called CPT.
 - **Fixed, demo page:** the page does the same in the 360X messages that it builds.
 
 ## Unreleased — the guide's new version (#54)

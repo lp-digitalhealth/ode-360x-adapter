@@ -64,11 +64,21 @@ def code_system(said: str | None) -> str | None:
     return _SHORT_NAMES.get(re.sub(r"[^a-z0-9]", "", said.lower()))
 
 
-def diagnosis_system(dx: dict) -> str | None:
-    """Without a system, only a code that is written as ICD-10-CM writes it is taken for one."""
-    if str(dx.get("system") or "").strip():
-        return code_system(dx["system"])
-    return SYS_ICD10 if re.fullmatch(r"[A-Z]\d[0-9AB](\.[0-9A-Z]{1,4})?", str(dx.get("code") or "").strip().upper()) else None
+# How a code of each system is written. Undotted ICD-10-CM is common, but "D0150" can be a CDT code too.
+_WRITTEN = {
+    SYS_ICD10: r"(?!D\d{4}$)[A-Z]\d[0-9AB]\.?[0-9A-Z]{0,4}",
+    SYS_CPT: r"\d{4}[0-9A-Z]",
+    SYS_RXNORM: r"\d{1,8}",
+}
+
+
+def system_of(item: dict, usual: str) -> str | None:
+    """The system of a code from an intake form. If none is stated, only a code that is written like the `usual`
+    system's is taken for one."""
+    said = str(item.get("system") or "").strip()
+    if said and not (usual == SYS_ICD10 and said.lower() == "icd"):
+        return code_system(said)
+    return usual if re.fullmatch(_WRITTEN[usual], str(item.get("code") or "").strip().upper()) else None
 
 
 # --- LOINC document type codes (C-CDA on FHIR document profiles) ---

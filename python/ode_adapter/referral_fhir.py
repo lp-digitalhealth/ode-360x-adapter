@@ -218,7 +218,7 @@ def _build_coverage(cov: dict, patient_url: str, payer_url: str) -> dict:
 
 
 def _build_condition(dx: dict, patient_url: str) -> dict | None:
-    code = _codeable(dx.get("code"), config.diagnosis_system(dx), dx.get("display"))
+    code = _codeable(dx.get("code"), config.system_of(dx, config.SYS_ICD10), dx.get("display"))
     if not code:
         return None
     return {"resourceType": "Condition", "_fullUrl": _urn(),
@@ -237,7 +237,7 @@ def _build_condition(dx: dict, patient_url: str) -> dict | None:
 def _build_medication(med: dict, patient_url: str) -> dict | None:
     """A current-medication-list entry -> MedicationRequest (RxNorm), mirroring the
     inbound ccda_to_fhir._build_medication so the two directions round-trip."""
-    code = _codeable(med.get("code"), config.code_system(med.get("system") or "rxnorm"), med.get("display"))
+    code = _codeable(med.get("code"), config.system_of(med, config.SYS_RXNORM), med.get("display"))
     if not code:
         return None
     return {"resourceType": "MedicationRequest", "_fullUrl": _urn(),
@@ -247,10 +247,6 @@ def _build_medication(med: dict, patient_url: str) -> dict | None:
             "status": "active", "intent": "order",
             "medicationCodeableConcept": code,
             "subject": {"reference": patient_url}}
-
-
-def _service_system(svc: dict) -> str | None:
-    return config.code_system(svc.get("system") or "cpt")
 
 
 def _drop_cdt_coding(code: dict) -> dict:
@@ -266,7 +262,7 @@ def _build_service_request(rich, direction, patient_url, requester_url, performe
                            condition_urls, dx_codes, coverage_url,
                            support_urls=None) -> dict:
     svc = rich.get("service") or {}
-    code = (_codeable(svc.get("code"), _service_system(svc), svc.get("display"))
+    code = (_codeable(svc.get("code"), config.system_of(svc, config.SYS_CPT), svc.get("display"))
             or {"coding": [{"system": config.SYS_SNOMED, "code": "306206005",
                             "display": "Referral to service"}], "text": "Referral"})
     # Must-support: where the receiving clinician bills medically (medical-to-dental,

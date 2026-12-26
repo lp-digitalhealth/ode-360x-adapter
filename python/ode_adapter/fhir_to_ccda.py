@@ -265,7 +265,7 @@ def _build_rich_referral_note(rich: dict) -> tuple[str, list[str]]:
     for dx in (rich.get("diagnoses") or []):
         code = dx.get("code")
         display = dx.get("display") or code or ""
-        system = config.diagnosis_system(dx)
+        system = config.system_of(dx, config.SYS_ICD10)
         if system == config.SYS_CDT:
             dental_lines.append(f"Dental diagnosis (CDT): {display}")
             loss_notes.append(f"Dental diagnosis '{display}' -> narrative only")
@@ -285,7 +285,7 @@ def _build_rich_referral_note(rich: dict) -> tuple[str, list[str]]:
     for med in (rich.get("medications") or []):
         code = med.get("code")
         display = med.get("display") or code or ""
-        oid = _oid_for(code, config.code_system(med.get("system") or "rxnorm"), f"Medication '{display}'", loss_notes)
+        oid = _oid_for(code, config.system_of(med, config.SYS_RXNORM), f"Medication '{display}'", loss_notes)
         if code and oid:
             med_entries.append(_medication_entry(code, oid, display))
         med_lines.append(f"{display} ({code})" if code else display)
@@ -297,9 +297,9 @@ def _build_rich_referral_note(rich: dict) -> tuple[str, list[str]]:
     # --- Plan of treatment: the requested service (treat + bill) ---
     svc = rich.get("service") or {}
     if svc.get("code") or svc.get("display"):
-        oid = _oid_for(svc.get("code"), config.code_system(svc.get("system") or "cpt"),
+        oid = _oid_for(svc.get("code"), config.system_of(svc, config.SYS_CPT),
                        f"Requested service '{svc.get('display') or svc.get('code')}'", loss_notes)
-        entry = _requested_service_entry(svc.get("code") if oid else None, oid or "", svc.get("display"))
+        entry = _requested_service_entry(svc.get("code") if oid else None, oid or "", svc.get("display") or svc.get("code"))
         sections.append(_section_with_entries(
             "18776-5", "Plan of Treatment", "Requested Service",
             [f"Requested: {svc.get('display') or svc.get('code')}"
