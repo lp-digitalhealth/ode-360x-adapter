@@ -3,6 +3,7 @@
 ## Unreleased — how long a referral is kept (#40)
 - The Docker setup and the setup steps offer `ODE_ADAPTER_STORE_KEEP_DAYS`. The default stays 90 days.
 - **Python:** a value that is not a number of days stops the bridge with a message that names the setting.
+
 ## Unreleased — what an order says about time and language (#37)
 - **Changed, Python:** the date to be seen by tells how urgent a referral is, as 360X says. A priority flag in the
   order (`TQ1-9`) is passed on as written, and is no longer turned into a FHIR priority.
