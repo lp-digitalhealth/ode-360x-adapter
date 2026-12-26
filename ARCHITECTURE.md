@@ -142,7 +142,7 @@ sequenceDiagram
     else accepted before, or being cancelled
         E-->>M: 422
     else new
-        Note over E,S: also a corrected referral with the same number,<br/>until it is accepted: it replaces the first
+        Note over E,S: also a corrected referral with the same number,<br/>until it is accepted: with files it replaces the first,<br/>on a FHIR server it is a second one
         E->>E: order + notes to one FHIR Bundle and loss notes
         Note over E: two different patients: 422
         E->>F: submit_referral_bundle
@@ -364,7 +364,7 @@ flowchart TB
 
 - It checks the token before it reads the body, in constant time. Refused sign-ins are logged, at most two entries a minute.
 - It limits the package before and after unzipping (25 MB) and to 200 files, refuses XML that declares a DTD, and stops at XML that is nested too deeply.
-- In a referral it compares the message with each C-CDA, and refuses two different patients. In a later message it compares only the patient's number, and only if the same authority gave it. An answer is not compared with its own document ([issue 64](https://github.com/lp-digitalhealth/ode-360x-adapter/issues/64)).
+- In a referral it compares the message with each C-CDA, and refuses two different patients. A letter or a PDF is not compared. In a later message it compares only the patient's number, and only if the same authority gave it. An answer is not compared with its own document ([issue 64](https://github.com/lp-digitalhealth/ode-360x-adapter/issues/64)).
 - A file name never comes straight from a referral number: other characters are replaced, and a fingerprint is added.
 - When it gets images, it accepts only HTTPS and public addresses, follows no redirect, and checks size and SHA-256.
 - The bridge does not log tokens or keys. **`uvicorn` logs each address that is called:** that shows referral numbers, and image links that work until they end. Treat its output as patient data, or start it with `--no-access-log`. The record and the audit log can be read only by the user that the bridge runs as (on Windows, set that on the folder).
@@ -422,7 +422,9 @@ The bridge works on three systems that share no transaction: its record, the FHI
 |---|---|
 | With HAPI (`generic-r4`), a change of status does not reach the server, the inbox is empty, and a server fault gives a bare `500` | [Issue 61](https://github.com/lp-digitalhealth/ode-360x-adapter/issues/61) |
 | A referral that the dentist places can not be sent as a real package, and "urgent" becomes a priority | [Issue 63](https://github.com/lp-digitalhealth/ode-360x-adapter/issues/63) |
-| Patient checks are weaker for answers and later messages. Two practices with the same referral number: neither can be answered | [Issue 64](https://github.com/lp-digitalhealth/ode-360x-adapter/issues/64) |
+| On a FHIR server, a corrected referral is stored as a second one | [Issue 61](https://github.com/lp-digitalhealth/ode-360x-adapter/issues/61) |
+| A doctor's message without the OIDs of both practices is accepted, and can then not be answered with `xdm-zip` | [Issue 63](https://github.com/lp-digitalhealth/ode-360x-adapter/issues/63) |
+| Patient checks are weaker for letters, PDFs, answers and later messages. Two practices with the same referral number: neither can be answered | [Issue 64](https://github.com/lp-digitalhealth/ode-360x-adapter/issues/64) |
 | Not tried with real 360X messages from a product, only with OHIA's own samples | [Issue 13](https://github.com/lp-digitalhealth/ode-360x-adapter/issues/13) |
 | Direct (secure email) is not built | [python/TODO.md](python/TODO.md) |
 | The FHIR is for the draft ODE guide, which is not published. HL7's validator runs on the output in the build | [ode-ig](https://github.com/lp-digitalhealth/ode-ig) |

@@ -152,6 +152,7 @@ The rest, such as images by ARex and other servers, is in the [bridge's README](
 | | `file` | `generic-r4` (HAPI and others) |
 |---|---|---|
 | A new referral | One file | Stored on the server |
+| A corrected referral with the same number | Replaces the file | **Stored as a second one.** Close the old one by hand |
 | An answer, a cancellation request | A second file beside it, `REF-2027-008.update-1.json` | Stored |
 | A change of status | **Not written.** It is in the bridge's record and in its answer | **Does not reach HAPI yet** |
 | Read it back (`/episodes/{id}/inbox`) | Works | **Empty with HAPI** |
@@ -220,13 +221,13 @@ The answer holds the package for the doctor in `packaged.content`, as base64. **
 | What you send | What the doctor gets |
 |---|---|
 | `status: in-progress` with `interim: true` | An interim result |
-| `status: in-progress` without `interim: true`, after an accept | **Nothing**, even if you sent results |
+| `status: in-progress` without `interim: true` | An accept, if there was none yet. Otherwise nothing. **The results are not sent** |
 | `status: completed` | The outcome. Without `result_resources` it says only "Referral completed." |
 | `status: rejected` | A decline. Put the reason in `statusReason.text` |
 
-**If the answer says `no_outbound_for_status`, the doctor was told nothing**, although the number is `200`.
+**After you send a result, check that `event` in the answer is `interim` or `outcome`.** If the answer says `no_outbound_for_status`, the doctor was told nothing, although the number is `200`.
 
-**A request to cancel** comes in as a second file, `REF-2027-008.update-1.json`, with a Task that has the code `abort`. The first file does not change, so look for these files. To agree, send this. To carry on with the work, send `rejected`: 360X has no message for that, so call the doctor.
+**A request to cancel** comes in as a second file, `REF-2027-008.update-1.json`, with a Task that has the code `abort`. The first file does not change, so look for these files. To agree, send this:
 
 ```json
 {
@@ -238,6 +239,8 @@ The answer holds the package for the doctor in `packaged.content`, as base64. **
   }
 }
 ```
+
+To carry on with the work, send **the same JSON, with the code `abort`**, and `"status": "rejected"`. **Without that code you decline the whole referral.** 360X has no message for "we carry on", so the answer is `no_outbound_for_status`, and you call the doctor.
 
 The fields of each call are at `http://localhost:8000/docs`, while the bridge runs. FHIR resources are not described there.
 
@@ -348,13 +351,14 @@ Your data is in the volume and stays.
 | Exactly one HL7 v2 message | Type `x-application/hl7-v2+er7` in `METADATA.XML` |
 | In a referral: at least one document | A C-CDA with codes or text, a PDF, or a letter. The [sample folder](https://github.com/lp-digitalhealth/ohia-test-data/tree/main/2026-CMS-Connectathon/360x) has an example of each; the plain letter is there without a package |
 | The referral's number, and who gave it | `ORC-2`, or `SCH-26` in an appointment. Use the same number in every message about it |
+| The OID of both practices | `MSH-4` and `MSH-6`. Without them, and the OID of who gave the referral number, the referral is accepted, but the dentist's answer can not be packed |
 | One patient | The same number, name and date of birth in the message and in the documents. In later messages, the same patient number |
 | The date to be seen by, if there is one | `TQ1-8`. **A referral says how soon by a date.** Words such as "urgent" are passed on as words only |
 | In a time of an appointment | A time zone. Without one the time is not carried, and a note says so |
 
 What counts is the HL7 message. All messages that the bridge knows are in [transactions.md](../spec/mapping/transactions.md).
 
-**Correct a referral** by sending it again with the same number, before the dentist accepts it. The new one replaces the first. After that, call the dental practice.
+**Correct a referral** by sending it again with the same number, before the dentist accepts it. With files, the new one replaces the first. With a FHIR server both are stored, and the dental side has to close the old one. After an accept, call the dental practice.
 
 ### Read the answer
 
@@ -402,13 +406,13 @@ A referral may be only a letter or a PDF. Then there are no conditions, medicine
 
 ### Check the patient
 
-A referral that names one patient in the message and another in the note is refused. **For later messages, the check is weaker** ([issue 64](https://github.com/lp-digitalhealth/ode-360x-adapter/issues/64)):
+A referral that names one patient in the message and another in a C-CDA note is refused. **A letter or a PDF is not compared, and the bridge does not warn you.** For later messages, the check is weaker too ([issue 64](https://github.com/lp-digitalhealth/ode-360x-adapter/issues/64)):
 
-- Only the patient's number is compared with the referral, not the name or the date of birth.
+- Only the patient's number is compared with the referral, and only if the same practice or system gave it. Name and date of birth are not.
 - An answer from a doctor is not compared with its own document.
 - An answer to a referral that the bridge does not know is accepted.
 
-So a person checks name and date of birth before they act on a cancellation, an answer or a visit.
+**So a person compares name and date of birth with the original document before they act on a referral, an answer or a visit.** A cancellation gives only the name. If in doubt, call the doctor.
 
 ### "How the bridge read this referral"
 
@@ -471,7 +475,7 @@ The usual causes of a **422**:
 | `are about different patients` | The message and the note do not name the same patient. **Stop, and find out which one is right** |
 | `is already under way` | This number was accepted before. A new referral needs a new number |
 | `was used by more than one practice` | Two practices use this number. The bridge can not answer either of them: call the doctor. [issue 64](https://github.com/lp-digitalhealth/ode-360x-adapter/issues/64) |
-| `an XDM package needs the OID of both practices` | A referral from the dentist: see [Answer the doctor](#answer-the-doctor). The FHIR file was written, and the doctor got nothing |
+| `an XDM package needs the OID of both practices` | **You answer a referral:** the doctor's message gave no OID for a practice. The doctor got nothing: call them. **The dentist's own referral:** see [Answer the doctor](#answer-the-doctor). The FHIR file was written, and the doctor got nothing |
 | `has no request on record` | You answer a referral that this bridge never got, or whose record was deleted |
 
 ### Before the event
