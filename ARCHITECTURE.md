@@ -142,6 +142,7 @@ sequenceDiagram
     else accepted before, or being cancelled
         E-->>M: 422
     else new
+        Note over E,S: also a corrected referral with the same number,<br/>until it is accepted: it replaces the first
         E->>E: order + notes to one FHIR Bundle and loss notes
         Note over E: two different patients: 422
         E->>F: submit_referral_bundle
@@ -169,15 +170,15 @@ sequenceDiagram
     participant T as IheOutboundTransport
     D->>E: POST /ode/task-event: Task, results
     E->>S: record of this referral
-    Note over E,S: none: 422, there is nothing correct to repeat
     E->>E: Task status to 360X event
     alt nothing to tell the doctor
-        E-->>D: 200 no_outbound_for_status
+        E-->>D: 200 no_outbound_for_status, nothing is sent
     else
+        Note over E,S: no record: 422, there is nothing correct to repeat
         opt interim result or outcome
             E->>F: read medicines that a list only points to
-            E->>E: same patient? If not: 422
             E->>X: get small images
+            E->>E: same patient? If not: 422
             E->>E: Consultation Note, one line for each result
         end
         E->>T: send the package
@@ -215,7 +216,7 @@ If the dentist rejects the cancellation, work goes on. 360X has no message for t
 
 ### The dentist refers a patient to a doctor
 
-`POST /ode/referral`. The bridge builds the 360X order first, so that a missing fact stops it before anything is written. Then it hands the FHIR referral on, writes the Referral Note, sends the package and saves the record. Answers come in at `/360x/inbound`. Their documents and visits become FHIR, and the `Task` and `ServiceRequest` get their new status.
+`POST /ode/referral`. The bridge builds the 360X order first, so that most missing facts stop it before anything is written. Then it hands the FHIR referral on, writes the Referral Note, makes and sends the package, and saves the record. **With `xdm-zip` this fails today:** the package needs the receiver's OID, which the call can not give, and by then the FHIR is written ([issue 63](https://github.com/lp-digitalhealth/ode-360x-adapter/issues/63)). With `json-envelope` it works. Answers come in at `/360x/inbound`. Their documents and visits become FHIR, and the `Task` and `ServiceRequest` get their new status.
 
 ## 4. The states of a referral
 
@@ -363,10 +364,10 @@ flowchart TB
 
 - It checks the token before it reads the body, in constant time. Refused sign-ins are logged, at most two entries a minute.
 - It limits the package before and after unzipping (25 MB) and to 200 files, refuses XML that declares a DTD, and stops at XML that is nested too deeply.
-- It refuses a message that names two patients, and a later message about another patient than the referral's.
+- In a referral it compares the message with each C-CDA, and refuses two different patients. In a later message it compares only the patient's number, and only if the same authority gave it. An answer is not compared with its own document ([issue 64](https://github.com/lp-digitalhealth/ode-360x-adapter/issues/64)).
 - A file name never comes straight from a referral number: other characters are replaced, and a fingerprint is added.
 - When it gets images, it accepts only HTTPS and public addresses, follows no redirect, and checks size and SHA-256.
-- Tokens and keys are not logged. The record and the audit log can be read only by the user that the bridge runs as (on Windows, set that on the folder).
+- The bridge does not log tokens or keys. **`uvicorn` logs each address that is called:** that shows referral numbers, and image links that work until they end. Treat its output as patient data, or start it with `--no-access-log`. The record and the audit log can be read only by the user that the bridge runs as (on Windows, set that on the folder).
 
 **What is left to you**
 
@@ -388,10 +389,11 @@ The bridge works on three systems that share no transaction: its record, the FHI
 | When | Answer | State after it |
 |---|---|---|
 | The audit log can not be written at the start | `503` | Nothing was done |
-| The message is refused | `422` | Nothing went out. The log has the kind of error and the place in the code, not its words |
+| The message is refused | `422` | Nothing went out, except for a dentist's own referral with `xdm-zip` ([issue 63](https://github.com/lp-digitalhealth/ode-360x-adapter/issues/63)). The log has the kind of error and the place in the code, not its words |
 | The FHIR server fails | `502` with `ohia-test-server`; a bare `500` with the others | **Unknown:** it may have arrived. The log says `result: unknown`. No record was saved, so the same referral sent again is treated as new |
 | The work is done, and the record or the log can not be saved | `500`, "Do not send it again before you have checked" | Done, and not recorded |
-| The FHIR server fails after a cancellation was confirmed | As above | The record stays `closing`. The same answer again closes the FHIR, and sends no second message |
+| The receiver of the `http` transport fails | A bare `500` | **Unknown:** the message may have arrived. The new status is not saved |
+| The FHIR server fails after a cancellation was confirmed | `502`, or a bare `500` | Here the caller should send the same answer again. The record stays `closing`. That second time closes the FHIR, and sends no second message |
 
 - **There is no queue and no automatic second try.** The caller has the answer, and decides.
 - Only a repeated **request** is recognized. Another message that comes twice is worked on twice; a repeated request to cancel makes no second Task.
@@ -409,7 +411,7 @@ The bridge works on three systems that share no transaction: its record, the FHI
 | **No code is made up** (one exception from HL7's own map: no known allergies) | A guessed code looks as sure as a real one | Less is coded |
 | **Loss notes, instead of silence or refusal** | A person can only check what they are told | More to read |
 | **Refuse when the patient is in doubt** | A wrong patient is worse than no referral | Some correct messages need a person |
-| **"Urgent" does not become a FHIR priority** | In 360X the date to be seen by says how soon. The word means different things to different practices | The words are only a note |
+| **"Urgent" in a referral that comes in does not become a FHIR priority.** In one that the dentist places it still does ([issue 63](https://github.com/lp-digitalhealth/ode-360x-adapter/issues/63)) | In 360X the date to be seen by says how soon. The word means different things to different practices | The words are only a note |
 | **The audit entry comes first** | Nothing happens without a trace | A full disk stops the bridge |
 | **The dental system calls the bridge**, no Subscription | Works with every FHIR server, and with files | The dental system has to be changed to call |
 | **Python only** | One version that is tested well is better than three that differ | Others start from `spec/` and the tests |
@@ -419,6 +421,8 @@ The bridge works on three systems that share no transaction: its record, the FHI
 | Limit | Tracked in |
 |---|---|
 | With HAPI (`generic-r4`), a change of status does not reach the server, the inbox is empty, and a server fault gives a bare `500` | [Issue 61](https://github.com/lp-digitalhealth/ode-360x-adapter/issues/61) |
+| A referral that the dentist places can not be sent as a real package, and "urgent" becomes a priority | [Issue 63](https://github.com/lp-digitalhealth/ode-360x-adapter/issues/63) |
+| Patient checks are weaker for answers and later messages. Two practices with the same referral number: neither can be answered | [Issue 64](https://github.com/lp-digitalhealth/ode-360x-adapter/issues/64) |
 | Not tried with real 360X messages from a product, only with OHIA's own samples | [Issue 13](https://github.com/lp-digitalhealth/ode-360x-adapter/issues/13) |
 | Direct (secure email) is not built | [python/TODO.md](python/TODO.md) |
 | The FHIR is for the draft ODE guide, which is not published. HL7's validator runs on the output in the build | [ode-ig](https://github.com/lp-digitalhealth/ode-ig) |
@@ -449,9 +453,9 @@ class MyHisp(IheOutboundTransport):
         ...            # bytes with the codec xdm-zip, a dict with json-envelope
 ```
 
-Put it in a package of your own with an entry point in the group `ode_adapter.plugins`, and set `ODE_ADAPTER_IHE_TRANSPORT=my-hisp`. Then you change nothing in this repository. `GET /plugins` shows which plugins the bridge knows, and which are chosen. The kinds are `fhir`, `codec`, `transport`, `fetcher` and `publisher`.
+Put it in a package of your own with an entry point in the group `ode_adapter.plugins`, and set `ODE_ADAPTER_IHE_TRANSPORT=my-hisp`. Then you change nothing in this repository. `GET /plugins` shows which plugins the bridge knows, and which are chosen. If yours could not be loaded, the bridge stops at the start with `no 'transport' plugin named ...`, and does not say why: import your package by hand to see the error. The kinds are `fhir`, `codec`, `transport`, `fetcher` and `publisher`.
 
-**The layering rule.** `engine.py` and the translation never use a plugin or an HTTP package directly. Only `Adapter.from_config` loads the plugins, by name. Plugins may use the ports and the core.
+**The layering rule.** `engine.py` and the translation never use a plugin or an HTTP package directly. The engine asks the registry for a plugin by its name. Plugins may use the ports and the core.
 
 **What the build checks:** the tests; each sample message against the bridge, field by field; and the output with HL7's validator against the ODE guide.
 
