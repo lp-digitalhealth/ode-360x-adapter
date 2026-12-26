@@ -50,6 +50,7 @@ Python: `python/ode_adapter/request_to_fhir.py`. Tested with the reference messa
 | Reason for referral | `ServiceRequest.reasonCode` |
 | "Seen by" date (TQ1-8) | `ServiceRequest.occurrencePeriod.end` |
 | Priority flag in the order (TQ1-9) | `ServiceRequest.note`, as written, and a loss note. Never a priority: in 360X the date tells how urgent it is |
+| First date, condition or instruction in the order (TQ1-7, 10, 11) | `ServiceRequest.note`, as written, and a loss note |
 | Priority in the note | `ServiceRequest.priority`, from a code, or from a line that says only "Priority: urgent" (or routine, asap, stat) |
 | Time of the order (ORC-9) | `ServiceRequest.authoredOn`. Without it: the time of the note, else of the message |
 | Language (PID-15) | `Patient.communication.language`, if the note has none. A code only if the sender names ISO 639 and the code is one of the usual ones. If it differs from the note: a loss note |

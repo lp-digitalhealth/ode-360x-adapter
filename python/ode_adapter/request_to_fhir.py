@@ -156,14 +156,21 @@ class _Request:
         """TQ1-9 of the order. 360X: such words mean different things to different practices, so the sender turns them
         into a date (TQ1-8). The date counts. The flag is passed on as written, and is never read as a priority."""
         rows = self.v2.segments.get("TQ1", []) if self.v2 else []
-        flag = rows[0][9] if rows and len(rows[0]) > 9 else ""
-        said = ", ".join(" ".join(dict.fromkeys(x for x in (_part([f], 0, 1).strip(), _part([f], 0, 2).strip())
-                                               if x and x != '""')) for f in flag.split("~")).strip(", ")
-        if said:
-            self._note("Priority flag in the order", said)
-            self.loss.append(f"The order has a priority flag: \"{said}\". It is passed on as written. The date to be seen by is what counts.")
-        if len(rows) > 1:
-            self.loss.append("The order has more than one timing segment (TQ1). 360X allows one: only the first is read.")
+        field = lambda row, n: _as_read(row[n]) if len(row) > n else ""
+        for row in rows[:1]:
+            flag, date = field(row, 9), row[8] if len(row) > 8 else ""
+            if flag:
+                self._note("Priority flag in the order", flag)
+                self.loss.append(f"The order has a priority flag: \"{flag}\". It is passed on as written, not read as a priority.")
+            if "~" in date or len(date.strip()) > 8 and re.match(r"\s*\d{8}\d", date):
+                self.loss.append(f"The date to be seen by is \"{field(row, 8)}\" in the order. Only the first day is carried.")
+            for n, what in ((7, "a first date"), (10, "a condition"), (11, "an instruction")):
+                if field(row, n):
+                    self._note(f"The order gives {what}", field(row, n))
+                    self.loss.append(f"The order gives {what}: \"{field(row, n)}\". It is passed on as text.")
+        for row in rows[1:]:
+            said = "; ".join(x for x in (field(row, n) for n in (7, 8, 9, 10, 11)) if x)
+            self.loss.append(f"The order has more than one timing segment (TQ1). 360X allows one, so this one is not read: \"{said}\".")
 
     def _ordered(self) -> str | None:
         """ORC-9: when the order was placed. Without a zone of its own it has that of the message (360X's field guide)."""
@@ -216,20 +223,22 @@ class _Request:
 
     def _language(self, order: dict, patient: dict) -> None:
         """PID-15. A code only if the sender says that it is one of ISO 639, and it is: many systems have their own."""
-        first, *more = self.v2.get("PID", 15).split("~")
-        code, name, system = (_part([first], 0, n).strip().replace('""', "") for n in (1, 2, 3))
-        if any(x.strip('^" ') for x in more):
-            self.loss.append(f"The order names more than one language. Only the first is read: \"{name or code}\".")
+        first, *more = [x for x in self.v2.get("PID", 15).split("~") if _as_read(x)] or [""]
+        code, name, system, *other = (_part([first], 0, n).strip().replace('""', "") for n in range(1, 7))
+        if not code and not name:
+            code, name, system = other          # the alternate code stands alone
         if not code and not name:
             return
+        if more:
+            self.loss.append(f"The order names more than one language. Only the first is read: \"{_as_read(first)}\".")
         iso = code.lower() if re.match(r"ISO[\s-]*639", system, re.I) and code.lower() in LANGUAGES else None
-        if iso and name and name.casefold() in LANGUAGES.values() and LANGUAGES[iso] != name.casefold():
-            iso = None                          # the code and the name are two languages
+        if name and iso and LANGUAGES[iso] != name.casefold():
+            iso = None                          # the name is another language, or one that the bridge does not know
         known = [c["language"] for c in patient.get("communication", [])]
         if known:
             codes = {x["code"].lower().split("-")[0] for k in known for x in k.get("coding", [])}
-            if not (iso or code.lower()) in codes and not name.casefold() in {LANGUAGES.get(c, c) for c in codes}:
-                self.loss.append(f"The order gives another language than the note: \"{name or code}\". The note's is carried.")
+            if (name.casefold() not in {LANGUAGES.get(c) for c in codes}) if name else (code.lower() not in codes):
+                self.loss.append(f"The order may give another language than the note: \"{_as_read(first)}\". The note's is carried.")
             return
         language = {"text": name or code}
         if iso:
@@ -445,7 +454,10 @@ class _Request:
         priority = re.compile(r"\s*priority:\s*(routine|urgent|asap|stat)\s*\.?\s*", re.I)
         stated = [m for m in map(priority.fullmatch, lines) if m]
         coded = section.find("v3:entry//v3:priorityCode", NS)
-        self.priority = (CDA_PRIORITY.get(coded.get("code")) if coded is not None else None) or (
+        code = (coded.get("code") or "").upper() if coded is not None else ""
+        if coded is not None and code not in CDA_PRIORITY and (said := coded.get("displayName") or _text(coded) or code):
+            self.loss.append(f"The note has a priority that FHIR has no word for: \"{said}\".")
+        self.priority = CDA_PRIORITY.get(code) or (
             stated[0][1].lower() if stated else None)
         text = "\n".join(x for x in lines if not priority.fullmatch(x)).strip() or words.text
         if text:
@@ -1038,12 +1050,15 @@ class _Request:
         if self.priority:
             sr["priority"] = task["priority"] = self.priority
         seen_by = v2.seen_by if v2 else None
+        timed = bool(seen_by or v2 and v2.segments.get("TQ1"))
         if seen_by and not _real(seen_by):
             self.loss.append(f"The order says to see the patient by \"{seen_by}\", which is not a date: not carried as one.")
             self._note("See the patient by", seen_by)
             seen_by = None
         if not seen_by:
-            self.loss.append("The order gives no date to be seen by. In 360X that means no special urgency. Read the note.")
+            self.loss.append("The order gives no date to be seen by that can be read. Read the note, or ask the sender how soon."
+                             if timed or self.priority else
+                             "The order gives no date to be seen by. In 360X that means no special urgency.")
         else:
             sr["occurrencePeriod"], task["restriction"] = {"end": seen_by}, {"period": {"end": seen_by}}
         if self.ordered or self.written:
@@ -1409,6 +1424,17 @@ def _contact(el) -> dict:
 
 def _part(row: list[str], field: int, component: int) -> str:
     return _component(row[field], component) if field < len(row) else ""
+
+
+def _as_read(field: str) -> str:
+    """What a person would read in a coded field: each code, name and text once, without the names of the code lists."""
+    read = []
+    for repetition in field.split("~"):
+        parts = [unescape(x).strip().replace('""', "") for x in repetition.split("^")]
+        words = " ".join(dict.fromkeys(x for n, x in enumerate(parts, 1) if x and n not in (3, 6, 7, 8)))
+        if words:
+            read.append(words)
+    return ", ".join(read)
 
 
 def _name_from_v2(row: list[str], field: int) -> dict | None:

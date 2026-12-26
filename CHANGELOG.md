@@ -4,6 +4,8 @@
 - **Changed, Python:** the date to be seen by tells how urgent a referral is, as 360X says. A priority flag in the
   order (`TQ1-9`) is passed on as written, and is no longer turned into a FHIR priority.
 - **Changed, Python:** the loss notes say when an order has no date to be seen by, not when it has no priority.
+- **Fixed, Python:** what stands in the date field but is no date ("within 2 weeks") is quoted whole, not cut to 8
+  characters. The rest of the timing (`TQ1-7`, `10`, `11`) is passed on as text.
 - **Python:** the time of the order (`ORC-9`) and the language (`PID-15`) are read.
 - **Fixed, Python:** a time that does not exist, such as 25:60, is no longer written.
 
