@@ -128,6 +128,38 @@ def test_later_files_say_whose_they_are(tmp_path):
     assert names == ["D-1.update-1.json", "D-1@2.999.4.update-1.json"]
 
 
+def test_an_appointment_goes_beside_its_referral(tmp_path):
+    """Its own number comes from the dental side: that is no second practice."""
+    a = adapter(fhir=FileBackend(output_dir=str(tmp_path)))
+    a.handle_inbound(package("01-request-coded"))
+    a.handle_inbound(envelope(next(p.name for p in sorted(MESSAGES.iterdir()) if "booked" in p.name)))
+    assert sorted(p.name for p in tmp_path.iterdir()) == [f"{REFERRAL}.json", f"{REFERRAL}.update-1.json"]
+
+
+def _about(kind, number, practice=None):
+    ids = [{"system": SYS_REFERRAL_ID, "value": number}] + ([{"system": f"urn:oid:{practice}", "value": number}] if practice else [])
+    return {"entry": [{"resource": {"resourceType": kind, "identifier": ids}}]}
+
+
+def test_a_number_that_looks_like_a_later_file(tmp_path):
+    backend = FileBackend(output_dir=str(tmp_path))
+    for kind, number in (("ServiceRequest", "R"), ("Task", "R"), ("ServiceRequest", "R.update-1")):
+        backend.submit_referral_bundle(_about(kind, number, "2.999.1"))
+    assert len(backend.find_by_referral("R")) == 2 and len(backend.find_by_referral("R.update-1")) == 1
+
+
+def test_files_of_an_earlier_version_and_of_others(tmp_path):
+    backend = FileBackend(output_dir=str(tmp_path))
+    old = _about("Task", "R")["entry"] + _about("ServiceRequest", "R", "2.999.1")["entry"]      # the Task does not say whose
+    (tmp_path / "R.json").write_text(json.dumps({"entry": old}))
+    assert backend.submit_referral_bundle(_about("ServiceRequest", "R", "2.999.1"))["_file"] == "R.json"
+    for text in ("{}", "[]", "not json"):
+        (tmp_path / "Q.json").write_text(text)
+        assert backend.submit_referral_bundle(_about("Task", "Q", "2.999.1"))["_file"].startswith("Q.update-")
+    assert backend.submit_referral_bundle(_about("ServiceRequest", "Q", "2.999.1"))["_file"] == "Q@2.999.1.json"
+    assert (tmp_path / "Q.json").read_text() == "not json" and len(backend.find_by_referral("Q")) == 4
+
+
 def test_one_file_for_each_referral(tmp_path):
     a = adapter(fhir=FileBackend(output_dir=str(tmp_path)))
     out = a.handle_inbound(package("01-request-coded"))

@@ -24,7 +24,7 @@ from . import config, cow
 from .attachments import InboundAttachmentHandler
 from .ccda_to_fhir import (NS, _build_patient, _build_provenance, _entry, _q, _text, _urn,
                            extract_observation_media, oid_system, parse_cda)
-from .hl7v2 import NPI_OID, Party, Provider, V2Message, _component, is_npi, to_iso
+from .hl7v2 import NPI_OID, Party, Provider, V2Message, _component, is_npi, to_iso, unescape
 from .xdm import XdmDocument
 
 US_CORE = "http://hl7.org/fhir/us/core/StructureDefinition/us-core-"
@@ -257,35 +257,57 @@ class _Request:
                     payer_id["system"] = oid_system(authority[1])
                 if get(3, 5):
                     payer_id["type"] = {"coding": [{"system": TERMS + "v2-0203", "code": get(3, 5)}]}
-            relation = get(17)
-            said = get(17, 2) or relation
-            if relation and relation not in PATIENT_IS:
+            relation, said = get(17).strip().upper().replace('""', ""), (get(17, 2) or get(17)).strip().replace('""', "")
+            own = relation == "SEL" or said.casefold() == "self"
+            if (relation or said) and not own and relation not in PATIENT_IS:
                 self.loss.append(f"Insurance {n}: the order gives the relationship as \"{said}\", without saying who is "
                                  "whose. Kept as the sender wrote it, without a code.")
-            subscriber = None if relation == "SEL" else self._insured(row, relation, said, n)
+            subscriber = self._insured(row, own, relation, said, n)
             self._add_coverage(n, payer=get(4), payer_id=payer_id, plan=get(2, 2) or get(2),
                                member=get(36) or get(49), group=get(8), start=to_iso(get(12)),
-                               end=to_iso(get(13)), relationship=PATIENT_IS.get(relation),
+                               end=to_iso(get(13)), relationship="self" if own else PATIENT_IS.get(relation),
                                relationship_text=said, subscriber=subscriber)
 
-    def _insured(self, row: list[str], relation: str, said: str, n: int) -> dict | None:
-        """The insured person (IN1-16, 18), who is not the patient. HL7 v2 to FHIR: `subscriber(RelatedPerson)`."""
-        name = _name_from_v2(row, 16)
+    def _insured(self, row: list[str], own: bool, relation: str, said: str, n: int) -> dict | None:
+        """The insured person (IN1-16, 18), if that is not the patient. HL7 v2 to FHIR: `subscriber(RelatedPerson)`."""
+        name, when = _name_from_v2(row, 16), _part(row, 18, 1).replace('""', "")
+        born = to_iso(when[:8]) if re.match(r"\d{8}", when) else None
+        born = born if born and _real(born) else None
+        patient = self.by_url[self.patient]
+        same_name = not name or _is_named(patient, name)
+        same_day = not born or not patient.get("birthDate") or born == patient["birthDate"]
+        if own:
+            if not same_name or not same_day:
+                self.loss.append(f"Insurance {n} is the patient's own, and gives the insured person as "
+                                 f"{' '.join(x for x in (name and name['text'], when) if x)}. Check this with the sender.")
+            return None
+        if when and not born:
+            self.loss.append(f"Insurance {n}: the insured person's date of birth is not a date: \"{when}\".")
+        if name and same_name and born and same_day:
+            self.loss.append(f"Insurance {n} names the patient as the insured person"
+                             + (f", with the relationship \"{said}\"" if said else "") + ". Check this with the sender.")
+            return None
+        left = [what for what, there in (("date of birth", born and not name), ("address", _part(row, 19, 1).replace('""', "")),
+                                         ("sex", _part(row, 43, 1).replace('""', ""))) if there]
+        if left:
+            self.loss.append(f"Insurance {n}: of the insured person, in the original order only: {', '.join(left)}.")
         if not name:
             return None
-        if not relation:
+        if not said:
             self.loss.append(f"Insurance {n} names {name['text']} as the insured person, and does not say who that is to "
-                             "the patient: named in the Coverage only.")
+                             "the patient.")
             return {"display": name["text"]}
         code = {"coding": [{"system": TERMS + "v3-RoleCode", "code": INSURED_IS[relation][0],
                             "display": INSURED_IS[relation][1]}]} if relation in INSURED_IS else {"text": said}
-        born = to_iso(_part(row, 18, 1)[:8])
-        person = {"resourceType": "RelatedPerson", "_fullUrl": _urn(),
-                  "meta": {"profile": [US_CORE + "relatedperson"]}, "active": True, "patient": _ref(self.patient),
-                  "relationship": [code], "name": [name]} | ({"birthDate": born} if born and _real(born) else {})
-        if _part(row, 19, 1):
-            self.loss.append(f"Insurance {n}: the address of the insured person is in the original order only.")
-        return {"person": person}
+        return {"person": {"resourceType": "RelatedPerson", "_fullUrl": _urn(),
+                           "meta": {"profile": [US_CORE + "relatedperson"]}, "active": True, "patient": _ref(self.patient),
+                           "relationship": [code], "name": [name]} | ({"birthDate": born} if born else {})}
+
+    def _person_once(self, person: dict) -> str:
+        """Two insurances of the same person name one person."""
+        facts = lambda r: [r.get(k) for k in ("name", "birthDate", "relationship")]
+        return next((url for url, r in self.by_url.items() if r["resourceType"] == "RelatedPerson" and facts(r) == facts(person)),
+                    None) or self.add(person)
 
     def _add_coverage(self, n: int, *, payer="", payer_id=None, plan="", member="", group="", start=None,
                       end=None, relationship=None, relationship_text="", subscriber=None) -> None:
@@ -310,7 +332,7 @@ class _Request:
         if relationship == "self":
             cov["subscriber"] = _ref(self.patient)
         elif subscriber:
-            cov["subscriber"] = _ref(self.add(subscriber["person"])) if "person" in subscriber else subscriber
+            cov["subscriber"] = _ref(self._person_once(subscriber["person"])) if "person" in subscriber else subscriber
         period = {k: v for k, v in (("start", start), ("end", end)) if v}
         if period:
             cov["period"] = period
@@ -1323,14 +1345,20 @@ def _part(row: list[str], field: int, component: int) -> str:
 
 
 def _name_from_v2(row: list[str], field: int) -> dict | None:
-    """A person's name (XPN)."""
-    row = [row[field].split("~")[0] if field < len(row) else ""]        # the first of several names
-    family, given, prefix = _part(row, 0, 1).split("&")[0], [_part(row, 0, n) for n in (2, 3)], _part(row, 0, 5)
-    given = [g for g in given if g]
+    """A person's name (XPN): the first, if there are several."""
+    raw = (row[field] if field < len(row) else "").split("~")[0].split("^") + [""] * 5
+    raw[0] = raw[0].split("&")[0]                   # the family name's own parts, before "\\T\\" becomes "&"
+    family, first, second, suffix, prefix = (unescape(x).strip().replace('""', "") for x in raw[:5])
+    given = [g for g in (first, second) if g]
     if not family and not given:
         return None
-    return {"text": " ".join([*given, *([family] if family else [])])} | (
-        {"family": family} if family else {}) | ({"given": given} if given else {}) | ({"prefix": [prefix]} if prefix else {})
+    return {"text": " ".join(x for x in (*given, family, suffix) if x)} | ({"family": family} if family else {}) | (
+        {"given": given} if given else {}) | ({"prefix": [prefix]} if prefix else {}) | ({"suffix": [suffix]} if suffix else {})
+
+
+def _is_named(patient: dict, name: dict) -> bool:
+    fold = lambda n: (n.get("family", "").casefold(), (n.get("given") or [""])[0].casefold())
+    return any(fold(n) == fold(name) for n in patient.get("name", []))
 
 
 def _patient_from_pid(v2: V2Message) -> dict:

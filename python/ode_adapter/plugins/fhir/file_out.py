@@ -34,7 +34,10 @@ class FileBackend(GenericR4Backend):
         number, whose = _number(about) or "unknown", _authority(about)
         name = _safe(number)
         self.folder.mkdir(parents=True, exist_ok=True)
-        if any(_authority(r) != whose for f in self._files(name, "") for r in f[1] if _number(r) == number):
+        holds = lambda resources: any(_number(r) == number for r in resources)
+        files = self._files(name, "")
+        if (any(holds(found) and _practice(found) not in (whose, None) for _, found in files)       # another practice's
+                or request and any(f == f"{name}.json" and not holds(found) for f, found in files)):    # another number's
             name = f"{name}@{_safe(whose or 'other')}"          # "@": in no id's name
         path = self.folder / f"{name}.json"
         if not request:
@@ -61,7 +64,7 @@ class FileBackend(GenericR4Backend):
             m = re.fullmatch(re.escape(name) + practice + r"(?:\.update-(\d+))?\.json", path.name)
             if m:
                 found.append((int(m[1] or 0), path.name, path))
-        return [(n, [e["resource"] for e in json.loads(path.read_text("utf-8"))["entry"]]) for _, n, path in sorted(found)]
+        return [(n, _resources(path)) for _, n, path in sorted(found)]
 
     def _write(self, path: Path, bundle: dict) -> None:
         """All or nothing: a reader never sees half a file."""
@@ -91,9 +94,24 @@ def _number(resource: dict) -> str | None:
 
 
 def _authority(resource: dict | None) -> str | None:
+    """Who gave the referral's number. An appointment also has a number of its own, from someone else."""
+    number = _number(resource or {})
     return next((i["system"].removeprefix("urn:oid:") for i in _identifiers(resource)
-                 if i.get("system", "").startswith("urn:oid:")),
-                next((i["assigner"].get("display") for i in _identifiers(resource) if i.get("assigner")), None))
+                 if i.get("system", "").startswith("urn:oid:") and i.get("value") == number),
+                next((i["assigner"].get("display") for i in _identifiers(resource)
+                      if i.get("system") == config.SYS_REFERRAL_ID and i.get("assigner")), None))
+
+
+def _practice(resources: list[dict]) -> str | None:
+    """Whose file it is. Files of an earlier version say it in the request only, or not at all."""
+    return next((a for a in map(_authority, sorted(resources, key=lambda r: r.get("resourceType") != "ServiceRequest")) if a), None)
+
+
+def _resources(path: Path) -> list[dict]:
+    try:
+        return [e["resource"] for e in json.loads(path.read_text("utf-8"))["entry"]]
+    except (ValueError, KeyError, TypeError):
+        return []                           # not a file of ours
 
 
 def _safe(text: str) -> str:

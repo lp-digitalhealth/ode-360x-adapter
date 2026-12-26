@@ -775,6 +775,56 @@ def test_an_insured_person_without_a_relationship(sent):
     assert "Dana R Brooks" in got["loss"]
 
 
-def test_the_patients_own_insurance(sent):
-    got = insured(sent, "SEL^Self^HL70063", name="", born="")
+@pytest.mark.parametrize("code, name, born", [("SEL^Self^HL70063", "", ""), ("sel^Self", "Brooks^Angela", "19680912"),
+                                              ("18^Self", "BROOKS^ANGELA", ""), (" SEL ", '""', '""')])
+def test_the_patients_own_insurance(sent, code, name, born):
+    got = insured(sent, code, name=name, born=born)
     assert got["person"]["resourceType"] == "Patient" and got["relationship"]["coding"][0]["code"] == "self"
+    assert "Insurance 1" not in got["loss"]
+
+
+def test_a_patient_is_not_their_own_relative(sent):
+    got = insured(sent, "18", name="Brooks^Angela", born="19680912")
+    assert got["person"] is None and "names the patient as the insured person" in got["loss"]
+
+
+def test_own_insurance_with_someone_elses_name(sent):
+    got = insured(sent, "SEL^Self^HL70063")
+    assert got["person"]["resourceType"] == "Patient"
+    assert "Dana R Brooks 19481103. Check this with the sender" in got["loss"]
+
+
+@pytest.mark.parametrize("name, want", [
+    ("Smith\\T\\Jones^Dana", {"text": "Dana Smith&Jones", "family": "Smith&Jones", "given": ["Dana"]}),
+    ("Brooks&van&Brooks^Dana~Other^One", {"text": "Dana Brooks", "family": "Brooks", "given": ["Dana"]}),
+    ("Brooks^Dana^^Jr", {"text": "Dana Brooks Jr", "family": "Brooks", "given": ["Dana"], "suffix": ["Jr"]})])
+def test_the_name_of_the_insured_person(sent, name, want):
+    assert insured(sent, "PAR^Parent^HL70063", name=name)["person"]["name"] == [want]
+
+
+def test_an_emptied_field_says_nothing(sent):
+    got = insured(sent, '""', name='""', born='""')
+    assert "subscriber" not in got["coverage"] and "relationship" not in got["coverage"] and '""' not in got["loss"]
+
+
+@pytest.mark.parametrize("born", ["1948-11-03", "194811", "19481332"])
+def test_a_date_of_birth_that_can_not_be_read(sent, born):
+    got = insured(sent, "PAR^Parent^HL70063", born=born)
+    assert "birthDate" not in got["person"] and f'not a date: "{born}"' in got["loss"]
+
+
+def test_a_relationship_in_words_only(sent):
+    got = insured(sent, "^Parent")
+    assert got["person"]["relationship"] == [{"text": "Parent"}] and "does not say who that is" not in got["loss"]
+
+
+def test_what_else_is_said_about_the_insured_person(sent):
+    assert "in the original order only: date of birth." in insured(sent, "PAR^Parent^HL70063", name="")["loss"]
+    row = next(r for r in sent["hl7v2"].replace("\n", "\r").split("\r") if r.startswith("IN1|1|"))
+    cells = row.split("|") + [""] * 60
+    cells[16:20], cells[43] = ["Brooks^Dana", "PAR", "19481103", "1 Example Street"], "F"
+    second = [*cells]
+    second[1] = "2"
+    result = adapter().handle_inbound(change(sent, row, "|".join(cells) + "\r" + "|".join(second)))
+    assert "original order only: address, sex." in " ".join(result["loss_notes"])
+    assert [e["resource"]["resourceType"] for e in result["bundle"]["entry"]].count("RelatedPerson") == 1            # one person, two insurances
