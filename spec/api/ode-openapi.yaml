@@ -61,7 +61,7 @@ tags:
   - name: Workflow
     description: The referral Task — the ODE/COW workflow object and source of truth for state
   - name: Medications
-    description: The medication list (List + US Core MedicationRequest)
+    description: The medication list (List + US Core MedicationRequest or FHIR R4 MedicationStatement). A receiver looks in both
   - name: Attachments
     description: >
       Supporting documents & imaging. Dental&#8594;dental = support-a-pull (read/search below);
@@ -95,7 +95,9 @@ paths:
         POST a transaction `Bundle` containing one referral `ServiceRequest` (one of the
         three directional profiles), one `ODEReferralTask` (status=requested), and the US
         Core clinical context (Patient, Practitioner/Organization, Condition,
-        MedicationRequest, the `ODEMedicationList`, AllergyIntolerance). For dental&#8594;medical,
+        MedicationRequest or MedicationStatement, the `ODEMedicationList`, AllergyIntolerance).
+        A US Core `Provenance` that says who wrote, sent and converted the referral is
+        recommended, not required. For dental&#8594;medical,
         the screening result (Observation + RiskAssessment) travels here too. This is what
         the 360X bridge produces from a PCC-55.
       requestBody:
@@ -281,6 +283,8 @@ paths:
         Bundle of US Core MedicationRequest (ordered and patient-reported via
         `reportedBoolean`). The aggregated list is also available as `List` (see
         `GET /List/{id}`), and travels inside the referral Bundle as `ODEMedicationList`.
+        A sender may state a medication as a `MedicationStatement` instead, so this search
+        alone can miss one: a receiver looks in both.
       parameters:
         - $ref: '#/components/parameters/patient'
         - name: status
@@ -599,7 +603,7 @@ components:
 
     ODEMedicationList:
       type: object
-      description: The medication list. Inherits base FHIR List (US Core has no List profile); entries reference US Core MedicationRequest.
+      description: The medication list. Inherits base FHIR List (US Core has no List profile); entries reference US Core MedicationRequest or FHIR R4 MedicationStatement (US Core 6.1.0 has no profile for it), and a receiver looks in both.
       x-fhir-profile: http://hl7.org/fhir/us/ode/StructureDefinition/ode-medication-list
       required: [resourceType, status, mode, code, subject]
       properties:
