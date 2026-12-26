@@ -103,9 +103,15 @@ def build_consultation_note(*, patient: dict | None, result_resources: list[dict
     results, book = answer_text.everything(result_resources)
     # A drug alone does not say whether it is taken. Where a request names it, it stands there.
     asked = {answer_text.address_of(r["medicationReference"].get("reference", "")) for r in results if r.get("medicationReference")}
+    asked |= {answer_text.address_of(a) for r in results if answer_text.is_medication_list(r) for a in answer_text.listed(r)}
     asked = {id(book[a]) for a in asked if a in book}
     for res in results:
         kind = res.get("resourceType", "")
+        if answer_text.is_medication_list(res):
+            said, lost = answer_text.describe_list(res, book)
+            lines += said
+            loss_notes += lost
+            continue
         if kind in answer_text.AROUND and id(res) not in asked and not arex_common.is_manifest(res):
             around.append(kind)
         if kind in answer_text.AROUND | answer_text.ELSEWHERE:

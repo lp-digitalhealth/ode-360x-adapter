@@ -16,7 +16,8 @@ transaction); the normative content mapping is in
 | update_task_status | task id, status, reason?, business_status?, outputs? | `Task` | COW: also carries `businessStatus` (system `http://hl7.org/fhir/us/ode/CodeSystem/ode-referral-sub-status`) + `Task.output` |
 | update_request_status | request id, status, reason? | `ServiceRequest` | COW: authorization lifecycle (`completed`/`revoked`) |
 | get_task | task id | `Task` | |
-| fetch_results (opt) | task id | result resources | reads `Task.output`; for outbound documents |
+| fetch_results (opt) | task id | result resources | reads `Task.output`, and each medicine on a medication list there; for outbound documents |
+| read (opt) | `Type/id` | resource | reads what a medication list in an answer points to |
 | find_by_referral (opt) | referral id | resources for the episode | read back from where the bridge wrote it; the bridge keeps no copy |
 | watch_tasks (opt) | handler | — | Subscriptions or polling (out of scope per crosswalk) |
 

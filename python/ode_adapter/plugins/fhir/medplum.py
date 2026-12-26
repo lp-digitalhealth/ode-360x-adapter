@@ -155,6 +155,9 @@ class MedplumBackend(GenericR4Backend):
         resp = self._send("GET", f"{self.base_url}/Task/{task_id}")
         return resp.json()
 
+    def read(self, address: str) -> dict | None:
+        return None if self.dry_run else self._send("GET", f"{self.base_url}/{address}").json()
+
     def find_by_referral(self, referral_id: str) -> list[dict]:
         """Live read of the resources written for this referral. Medplum-safe:
         searches by `identifier` only (no `referral-id` param, which Medplum 400s)

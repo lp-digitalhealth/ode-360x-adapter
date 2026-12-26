@@ -231,6 +231,98 @@ def is_held_back(res: dict) -> bool:
     return marks_of(res) == ["ENTERED IN ERROR"] or has_modifier(res)
 
 
+MEDICINES = {"MedicationRequest", "MedicationStatement", "Medication", "MedicationAdministration", "MedicationDispense"}
+
+
+def is_medication_list(res: dict) -> bool:
+    if res.get("resourceType") != "List" or arex_common.is_manifest(res):
+        return False
+    codes = {(c.get("system"), c.get("code")) for c in (res.get("code") or {}).get("coding", [])}
+    return (("http://loinc.org", config.MED_LIST_LOINC) in codes or arex_common.has_profile(res, "medication-list")
+            or any(address_of(_item(e).get("reference") or "").split("/")[0] in MEDICINES or _item(e).get("type") in MEDICINES
+                   for e in res.get("entry") or []))
+
+
+def _item(entry: dict) -> dict:
+    return entry.get("item") or {}
+
+
+def listed(res: dict) -> list[str]:
+    """What a medication list in use points to: not what was taken off it."""
+    if is_held_back({**res, "entry": []}) or res.get("status") not in (None, "current"):
+        return []
+    return [_item(e)["reference"] for e in res.get("entry") or [] if _item(e).get("reference") and not e.get("deleted") and not has_modifier(e)]
+
+
+def with_listed(results: list[dict], read, server: str = "") -> list[dict]:
+    """The results, and the medicines that a medication list among them points to and that did not come with it.
+    `read` gives the resource at "Type/id" of `server`. What can not be read is left to `describe_list`."""
+    found, book = everything(results)
+    more, no_answer = [], False
+
+    def get(reference: str) -> dict:
+        nonlocal no_answer
+        address = address_of(reference)
+        own = reference.split("/_history/")[0].removeprefix(f"{server}/" if server else "")
+        if address in book or no_answer or address.split("/")[0] not in MEDICINES or not re.fullmatch(r"[A-Za-z]+/[A-Za-z0-9\-.]{1,64}", own):
+            return {}                           # here already, no medicine, or on another server
+        try:
+            res = read(address)
+        except Exception as exc:
+            status = getattr(exc, "status", None) or getattr(getattr(exc, "response", None), "status_code", None) or 0
+            no_answer = not (400 <= status < 500 and status != 401)     # the server fails: do not wait for it once per medicine
+            return {}
+        if not isinstance(res, dict) or f"{res.get('resourceType')}/{res.get('id')}" != address:
+            return {}
+        book[address] = res
+        more.append(res)
+        return res
+
+    for reference in [r for res in found if is_medication_list(res) for r in listed(res)]:
+        get((get(reference).get("medicationReference") or {}).get("reference") or "")
+    return [*results, *more]
+
+
+def describe_list(res: dict, book: dict[str, dict]) -> tuple[list[str], list[str]]:
+    """(what the doctor must read about a medication list, beside the medicines, which have their own lines; the loss notes)"""
+    head, entries = {**res, "entry": []}, res.get("entry") or []
+    if is_held_back(head):
+        return [], describe(head)[1]
+    if res.get("status") not in (None, "current"):
+        return [f"Medication list: {res['status'].upper()}, NO LONGER IN USE"], ["A medication list that is no longer in use: what it points to is not read."]
+    said = [f"{label(k)}: {words(res[k])}" for k in ("date", "note", "emptyReason") if words(res.get(k))]
+    if res.get("mode") == "changes":
+        said.insert(0, "ONLY WHAT CHANGED, not all medication")
+    if not entries:
+        said.insert(0, "sent without any medication. This alone does not say that the patient takes none")
+    lines, loss, unread = ["Medication list: " + " | ".join(said)] if said else [], [], 0
+    for entry in entries:
+        item = _item(entry)
+        there = book.get(address_of(item.get("reference") or ""))
+        name = (words(there.get("code") or there.get("medicationCodeableConcept") or named(there.get("medicationReference"), book)) if there else "") or words(item)
+        flag = words(entry.get("flag"))
+        beside = f" | {flag}" if flag else ""
+        if has_modifier(entry):
+            loss.append(f"Medication list: '{name or 'an entry without a name'}' has an extension that changes its meaning, and the bridge does not know it: not sent.")
+        elif there and is_held_back(there):
+            continue                            # not sent, and a loss note says so
+        elif entry.get("deleted"):
+            lines.append(f"Medication: REMOVED FROM THE LIST: {name or 'no name given'}{beside}")
+        elif there and there["resourceType"] == "Medication":
+            lines.append(f"Medication: {name or 'no name given'}{beside}")
+        elif there:                             # it has its own line
+            lines += [f"Medication list: {name or 'no name given'}{beside}"] if flag else []
+        elif name:
+            lines.append(f"Medication: {name}{beside} | only the name on the list was received")
+            loss.append(f"Medication list: only the name of '{name}' is carried, the medication itself could not be read.")
+        else:
+            unread += 1
+            loss.append(f"Medication list: {item.get('reference') or 'an entry without a reference'} could not be read: not carried.")
+    if unread:
+        lines.append(f"Medication list: {unread} MORE ON THE LIST COULD NOT BE READ. Ask the dental office.")
+    return lines, loss
+
+
 def describe(res: dict) -> tuple[str, list[str]]:
     """(the line for the doctor, or "" if none is sent; the loss notes)."""
     kind, loss, used = res.get("resourceType", ""), [], set()

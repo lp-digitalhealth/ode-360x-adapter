@@ -494,6 +494,8 @@ class Adapter:
         tx = state_machine.transaction(event, accepted=ep.accepted)
         documents: list[XdmDocument] = []
         if event in state_machine.WITH_DOCUMENT:
+            # A medication list only points to the medicines: read those that did not come with it.
+            result_resources = answer_text.with_listed(result_resources or [], self.fhir.read, self.fhir.fhir_address)
             # Attachments (cases 2/3): pull via ARex and embed, or mint a capability link.
             prepared = attachments.prepare_outbound(
                 answer_text.everything(result_resources or [])[0], cfg=self.config, fetcher=self.fetcher,
