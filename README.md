@@ -46,4 +46,4 @@ differs, `spec/` is right and the code is wrong. See `CONTRIBUTING.md`.
 
 ## License
 
-Apache-2.0 (confirm). See `LICENSE`.
+Apache License 2.0. See [`LICENSE`](LICENSE).
