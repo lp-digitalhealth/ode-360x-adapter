@@ -254,7 +254,7 @@ def test_another_display_name_does_not_stop_a_result_that_fits():
         with pytest.raises(ValueError, match="different patients"):
             answer(finding({"display": somebody}))
     assert "gives another name" in answer(finding({"display": "Miller"}))[1]
-    for number in ("MRN 12345", "Chart no. 55", "12345"):
+    for number in ("MRN 12345", "Chart no. 55", "12345", "NHC-A12B7", "Chart NHC-A12B7", "KHC-0061142 / NHC-22", "Female, 58 years old"):
         assert "another name" not in answer(finding({"display": number}))[1]
     assert "about a Device" in answer(finding({"reference": "Device/1", "display": "Autoclave Two"}), patient=me)[1]
     with pytest.raises(ValueError, match="another name"):
@@ -270,3 +270,10 @@ def test_the_doctor_reads_what_a_result_is_about():
 def test_a_second_file_of_a_document_is_told():
     file = {"attachment": {"contentType": "image/png", "data": "iVBORw0KGgo=", "title": "Bitewing"}}
     assert "has 2 files. Only the first is sent" in answer({"resourceType": "DocumentReference", "status": "current", "content": [file, file]})[1]
+
+
+@pytest.mark.parametrize("display", ["Jose Munoz", "MUÑOZ, JOSÉ", "Jose Munoz 1970"])
+def test_a_name_without_its_accents_is_the_same_name(display):
+    from ode_adapter.engine import _about_the_same_patient
+    on_record = {"name": [{"family": "Muñoz", "given": ["José"]}]}
+    assert "another name" not in " ".join(_about_the_same_patient(None, on_record, [PERIO | {"valueInteger": 1, "subject": {"display": display}}]))
