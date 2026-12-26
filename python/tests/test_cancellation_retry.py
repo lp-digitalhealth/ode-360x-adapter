@@ -32,3 +32,23 @@ def test_a_confirmed_cancellation_whose_fhir_write_failed_can_be_finished(monkey
     if not on_its_own_task:
         with pytest.raises(ValueError, match="no cancellation is waiting"):
             a.handle_task_event(answer)
+
+
+def test_the_record_waits_for_the_fhir_server_also_with_nothing_kept(monkeypatch):
+    """With 0 days to keep, a closed referral is deleted at once; but not one that still has to be closed."""
+    a = _adapter()
+    a.store.keep_days = 0
+    a.handle_inbound(_pcc55("REF-CX"))
+    asked = a.handle_inbound(build_cancellation("REF-CX"))["resources"][0]
+    answer = {**_task("accepted", "REF-CX"), "code": asked["code"]}
+    good = a.fhir.update_task_status
+
+    def down(*args, **kw):
+        raise ConnectionError("the FHIR server is down")
+    monkeypatch.setattr(a.fhir, "update_task_status", down)
+    with pytest.raises(ConnectionError):
+        a.handle_task_event(answer)
+    monkeypatch.setattr(a.fhir, "update_task_status", good)
+    assert a.handle_task_event(answer)["action"] == "cancellation_closed"
+    a.store.delete_old()
+    assert a.store.get("REF-CX") is None

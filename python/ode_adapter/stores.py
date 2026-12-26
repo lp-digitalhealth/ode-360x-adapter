@@ -93,7 +93,8 @@ class CorrelationStore:
     def save(self, ep: Episode) -> Episode:
         """A record without a request (an answer to a referral that the bridge does not know) can
         not be used to write a message, so its time runs from the start."""
-        if ep.status in CLOSED or not ep.context:
+        # While `closing`, the FHIR server still has to be told: the record is needed for that.
+        if (ep.status in CLOSED and ep.cancellation != "closing") or not ep.context:
             ep.closed = ep.closed or _now()
         try:
             self._put(ep)
