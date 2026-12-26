@@ -918,7 +918,8 @@ def _can_mean(practice: str, ep: Episode, our_oid: str) -> bool:
     side itself, which may give its Task the same number? Another number list of the practice is another clinic's."""
     sender, receiver = (ep.context.initiator, ep.context.recipient) if ep.context else (hl7v2.Party(), hl7v2.Party())
     ours = [our_oid] + ([receiver.oid] if ep.initiated_by == "medical" else [])
-    return (practice in (sender.oid, _bare(ep.authority).rpartition(".")[0]) or any(_part_of(practice, x) and not _part_of(practice, sender.oid) for x in ours)
+    return (practice in (sender.oid, _bare(ep.authority).rpartition(".")[0]) or any(_part_of(practice, x) for x in ours)
+            and not (ep.initiated_by == "medical" and _part_of(practice, sender.oid))
             or request_to_fhir.plain(practice) in {request_to_fhir.plain(x) for x in (ep.authority, sender.name) if x})
 
 

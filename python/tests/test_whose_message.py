@@ -10,8 +10,10 @@ import pytest
 from kidney import REFERRAL, adapter, envelope, need_messages
 from ode_adapter import registry
 from ode_adapter.config import Settings
-from ode_adapter.engine import _part_of, _reply_notes
+from ode_adapter.engine import _can_mean, _part_of, _reply_notes
+from ode_adapter.hl7v2 import Party, ReferralContext
 from ode_adapter.request_to_fhir import check_patient
+from ode_adapter.stores import Episode
 
 NAME, BORN, NUMBER = ("Brooks^Angela", "Smith^John"), ("19680912", "19500101"), ("KHC-0061142", "OTHER-9")
 OUR_OID, OTHER_OID = "2.999.360.8.1.1", "2.999.77.1"
@@ -390,3 +392,23 @@ def test_the_address_for_appointments_takes_the_practice(two, monkeypatch):
     out = client.TestClient(app.app).post("/ode/appointment-event", json={
         "referral_id": REFERRAL, "appointment_start": "2027-03-01T09:00:00-05:00", "practice": SECOND[0][1]})
     assert out.status_code == 200 and out.json()["event"] == "appointment-booked"
+
+
+def test_the_dentist_can_cancel_an_own_referral_whatever_own_number_the_task_has():
+    ours = Settings().organization_oid
+    for more in ("", ours, f"{ours}.2", f"{ours}.7"):
+        a = adapter()
+        a.handle_referral_initiation(referral_id=REFERRAL, rich={
+            "patient": {"mrn": "1", "family": "Doe", "given": "Jo", "birthDate": "1970-01-01", "gender": "female"},
+            "referring_provider": {"name": "A Dentist", "organization": "Dental"}, "rendering_provider": {"name": "B Doctor", "organization": "Clinic"},
+            "reason_text": "Evaluation"})
+        assert a.handle_task_event(its_task(more or None, "cancelled"))["event"] == "cancel-request"
+
+
+@pytest.mark.parametrize("named, by, right", [
+    ("2.999.8", "medical", True), ("2.999.9", "medical", True), ("2.999.3.1", "medical", True), ("2.999.3.1", "dental", False), ("2.999.8.5", "medical", False)])
+def test_what_can_name_the_only_practice(named, by, right):
+    """Directly above who gave the number; the sender; the receiver of a doctor's referral; and another list of the practice."""
+    context = ReferralContext(referral_id="R", authority="2.999.8.4", placer_id="", patient="", orderer=None,
+                              initiator=Party("Clinic", "2.999.9"), recipient=Party("Dental", "2.999.3"))
+    assert _can_mean(named, Episode("R", "", "", "", "", context=context, initiated_by=by), "2.999.1") is right
