@@ -104,7 +104,7 @@ def test_inbound_images_reach_the_test_server_through_arex(world, caplog):
     kinds = [(a["kind"], a["status"]) for a in w.pub.access_log]
     assert ("token", 200) in kinds and ("manifest", 200) in kinds and ("object", 200) in kinds
     blob = caplog.text + json.dumps(w.adapter.store.all(), default=str) + json.dumps(
-        w.pub.access_log)
+        list(w.pub.access_log))
     assert S.TOKEN not in blob and "PRIVATE KEY" not in blob
 
 

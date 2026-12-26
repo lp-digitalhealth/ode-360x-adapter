@@ -15,6 +15,7 @@ ClientAssertionVerifier / AccessTokenStore / ArexAccess. Bytes live on disk unde
 """
 from __future__ import annotations
 
+from collections import deque
 import hashlib
 import json
 import logging
@@ -260,7 +261,8 @@ class ArexPublisher(ContentPublisher):
         os.makedirs(os.path.join(self.data_dir, "manifests"), exist_ok=True)
         os.makedirs(os.path.join(self.data_dir, "objects"), exist_ok=True)
         #: every retrieval, for tests / operators (never contains tokens)
-        self.access_log: list[dict] = []
+        self.log_to = None                  # the bridge's audit log (audit.py)
+        self.access_log: deque[dict] = deque(maxlen=1000)     # the last ones
 
     # ------------------------------------------------------------- identity
     def issuer(self, fallback_base: str | None = None) -> str:
@@ -401,6 +403,10 @@ class ArexPublisher(ContentPublisher):
                 "kind": kind, "client": client_id, "manifest": manifest_id,
                 "object": obj, "status": status}
         self.access_log.append(item)
+        if self.log_to and status == 401:                     # anyone can send these
+            self.log_to.refused("/arex")
+        elif self.log_to:
+            self.log_to.write("image-served", **{k: v for k, v in item.items() if k != "at"})
         log.info("arex %s client=%s manifest=%s object=%s status=%s", kind, client_id,
                  manifest_id, obj, status)
 
@@ -490,6 +496,7 @@ def build_router(publisher: ArexPublisher):
         return outcome(404, "not-found", "Not found.")
 
     def unauthorized():
+        publisher.audit("no-token", "?", "?", 401)
         return outcome(401, "login", "A valid access token is required.",
                        {"WWW-Authenticate": 'Bearer error="invalid_token"'})
 
@@ -542,6 +549,7 @@ def build_router(publisher: ArexPublisher):
         assertion = form.get("client_assertion", "")
         denied = oauth_error(401, "invalid_client", "Client authentication failed.")
         if form.get("client_assertion_type") != ac.ASSERTION_TYPE or not assertion.strip():
+            publisher.audit("token", "?", "?", 401)
             return denied
         try:
             client = publisher.verifier.verify(
@@ -599,7 +607,9 @@ def build_router(publisher: ArexPublisher):
             system, _, value = wanted.rpartition("|")
             ident = ac.ManifestFacts.of(rec["manifest"]).business_identifier or "|"
             m_system, _, m_value = ident.partition("|")
-            if m_value == value and (not system or system == m_system):
+            found = m_value == value and (not system or system == m_system)
+            publisher.audit("manifest", tok.client_id, tok.manifest_id, 200 if found else 404)
+            if found:
                 entries.append({"fullUrl": f"{publisher.issuer(fallback(request))}/List/"
                                            f"{rec['manifestId']}",
                                 "resource": rec["manifest"]})
@@ -625,15 +635,17 @@ def build_router(publisher: ArexPublisher):
             return outcome(500, "exception",
                            "The stored content object failed its integrity check.")
         entry, data = got
-        publisher.audit("object", tok.client_id, tok.manifest_id, 200, binary_id)
         accept = request.headers.get("accept", "")
         if "fhir+json" in accept or "application/json" in accept:
             import base64
+            publisher.audit("object", tok.client_id, tok.manifest_id, 200, binary_id)
             return JSONResponse({"resourceType": "Binary", "id": binary_id,
                                  "contentType": entry["contentType"],
                                  "data": base64.b64encode(data).decode()},
                                 media_type=FHIR_JSON)
-        return _octets(data, entry["contentType"], request.headers.get("range"))
+        answer = _octets(data, entry["contentType"], request.headers.get("range"))
+        publisher.audit("object", tok.client_id, tok.manifest_id, answer.status_code, binary_id)
+        return answer
 
     def _octets(data: bytes, ctype: str, range_header: str | None):
         hdr = {"Accept-Ranges": "bytes", "X-Content-Type-Options": "nosniff"}

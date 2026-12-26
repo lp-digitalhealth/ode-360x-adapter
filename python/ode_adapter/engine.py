@@ -12,7 +12,7 @@ Outbound (ODE Native Task change -> medical 360X):
 from __future__ import annotations
 
 import functools
-import hashlib
+import logging
 import re
 import threading
 import uuid
@@ -23,6 +23,7 @@ from urllib.parse import quote
 
 from . import (attachments, ccda_to_fhir, cow, fhir_to_ccda, hl7v2, referral_fhir,
                registry, request_to_fhir, state_machine)
+from .audit import AuditLog, NotAudited, NotRecorded, audited, fingerprint, where
 from .capability_links import CapabilityLinks, LinkExpired, LinkInvalid
 from .config import (APPOINTMENT_TYPES, DECLINE_REASONS, NOSHOW_REASONS, SYS_NPI, SYS_REFERRAL_ID, Settings,
                      settings as _global_settings)
@@ -30,6 +31,9 @@ from .ports import (ContentFetcher, ContentPublisher, FhirBackend, IheCodec,
                     IheOutboundTransport)
 from .stores import CorrelationStore, Directory, Episode, SqliteStore
 from .xdm import InboundEnvelope, OutboundEnvelope, XdmDocument
+
+
+log = logging.getLogger("ode_adapter")
 
 
 @dataclass
@@ -41,6 +45,17 @@ class Retrieval:
     data: bytes | None = None
     content_type: str | None = None
     filename: str | None = None
+
+
+TASK_STATUSES = ("draft", "requested", "received", "accepted", "rejected", "ready", "cancelled", "in-progress",
+                 "on-hold", "failed", "completed", "entered-in-error")
+APPOINTMENT_EVENTS = {"booked": "appointment-booked", "moved": "appointment-moved",
+                      "cancelled": "appointment-cancelled", "no-show": "no-show"}
+
+
+def _one_of(known, value) -> str | None:
+    """For the audit log: a caller can write anything here, also about the patient."""
+    return value if value is None or isinstance(value, str) and value in known else "(not known)"
 
 
 def _one_at_a_time(handler):
@@ -63,7 +78,8 @@ class Adapter:
                  *, fetcher: ContentFetcher | None = None,
                  publisher: ContentPublisher | None = None,
                  links: CapabilityLinks | None = None,
-                 config: Settings | None = None):
+                 config: Settings | None = None,
+                 audit: AuditLog | None = None):
         self.fhir = fhir
         self.codec = codec
         self.outbound = outbound
@@ -74,6 +90,10 @@ class Adapter:
         self.fetcher = fetcher          # ARex consumer (outbound cases 2/3)
         self.publisher = publisher      # ARex content server (inbound case 1, arex mode)
         self.links = links              # capability links (outbound case 3)
+        self.audit = audit or AuditLog()
+        for serves in (links, publisher):        # who fetched an image goes into the same log
+            if serves is not None:
+                serves.log_to = self.audit
 
     @classmethod
     def from_config(cls) -> "Adapter":
@@ -94,12 +114,14 @@ class Adapter:
         return cls(fhir=fhir, codec=codec, outbound=outbound, fetcher=fetcher,
                    publisher=publisher, links=links, config=cfg,
                    store=(SqliteStore(cfg.store_file, cfg.store_keep_days) if cfg.store_file
-                          else CorrelationStore(cfg.store_keep_days)))
+                          else CorrelationStore(cfg.store_keep_days)),
+                   audit=AuditLog(cfg.audit_file, cfg.adapter_id))
 
     def referral_lock(self, referral_id: str):
         return self._locks[hash(referral_id) % len(self._locks)]
 
     # ----------------------------- INBOUND ------------------------------- #
+    @audited("360x-received", lambda raw: {"sha256": fingerprint(raw)})
     def handle_inbound(self, raw: bytes | str | dict) -> dict:
         """Read one 360X message. What it means is taken from the HL7 v2 message, not from
         the transaction name on the envelope: the same `OSU^O51` can be PCC-55 to PCC-59.
@@ -114,6 +136,10 @@ class Adapter:
         for name, what in (("PID", "patient"), ("ORC", "order")):
             if len(v2.segments.get(name, [])) > 1:
                 raise ValueError(f"the message names more than one {what}; a 360X message is about one referral")
+        self.audit.about(referral_id=v2.referral_id, authority=v2.referral_authority, event=event,
+                         message_id=v2.control_id, direct_message_id=env.direct_message_id,
+                         submission_set_id=env.submission_set_id, sender=env.sender_direct_address,
+                         recipient=env.recipient_direct_address)
         if not v2.referral_id:
             raise ValueError("the message carries no referral id "
                              "(ORC-2, or SCH-26 for an appointment)")
@@ -136,8 +162,8 @@ class Adapter:
         referral_id = v2.referral_id
         known = self.store.get(referral_id, v2.referral_authority)
         known = known if known and known.context else None
-        fingerprint = hashlib.sha256(v2.raw.encode("utf-8", "surrogatepass")).hexdigest()
-        if known and known.received_sha256 == fingerprint:   # the same message again: nothing new to write
+        received = fingerprint(v2.raw)
+        if known and known.received_sha256 == received:   # the same message again: nothing new to write
             known.note("PCC-55 received again; nothing changed")
             self.store.save(known)
             return {"referral_id": referral_id, "transaction": "PCC-55", "event": "request", "action": "already_received",
@@ -157,7 +183,7 @@ class Adapter:
         _stamp_provenance(bundle)
 
         _say_whose(_produced(bundle), referral_id, v2.referral_authority)
-        result = self.fhir.submit_referral_bundle(bundle)
+        result = self._fhir("submit_referral_bundle", bundle)
         receipt = result.pop("_receipt", None) if isinstance(result, dict) else None
         written = result.pop("_file", None) if isinstance(result, dict) else None
         task_id, sr_id = _ids_from_response(result)
@@ -170,7 +196,7 @@ class Adapter:
             recipient_direct_address=env.recipient_direct_address,
             task_id=task_id, service_request_id=sr_id, status="requested",
             business_status="referral-sent", initiated_by="medical",
-            context=v2.context(), received_sha256=fingerprint, file=written,
+            context=v2.context(), received_sha256=received, file=written,
             loss_count=len(loss_notes), manifest_ids=list(handler.manifest_ids),
             receipt_id=receipt.get("id") if receipt else None,
             history=list(known.history) if known else [])
@@ -200,7 +226,7 @@ class Adapter:
             requester=(orderer.display() if orderer else "") or v2.sender.name,
             reason=v2.status_reason)
         _say_whose([task], referral_id, (ep.authority if ep else None) or v2.referral_authority)
-        response = self.fhir.submit_referral_bundle(_wrap_bundle([task]))
+        response = self._fhir("submit_referral_bundle", _wrap_bundle([task]))
         if not ep:                       # not known here (for example after a restart): the request is still kept
             return {**out, "action": "cancellation_no_episode", "resources": [task],
                     "cancellation_task_id": _ids_from_response(response)[0],
@@ -239,7 +265,7 @@ class Adapter:
             _stamp_provenance(bundle)
             produced = _produced(bundle)
             _say_whose(produced, referral_id, ep.authority)
-            self.fhir.submit_referral_bundle(bundle)
+            self._fhir("submit_referral_bundle", bundle)
             if note:                     # the sender's own words; nothing is made up
                 build = (cow.interim_observation if event == "interim"
                          else cow.outcome_observation)
@@ -249,14 +275,14 @@ class Adapter:
             produced = [appt]
             bundle = _wrap_bundle(produced)     # first: it finds the appointment's own id by its place
             _say_whose(produced, referral_id, ep.authority)
-            self.fhir.submit_referral_bundle(bundle)
+            self._fhir("submit_referral_bundle", bundle)
         elif event == "no-show":
             produced = [cow.build_communication(
                 referral_id, None, task_ref,
                 reason="Patient did not attend the scheduled appointment (no-show).",
                 reschedule=note)]
             _say_whose(produced, referral_id, ep.authority)
-            self.fhir.submit_referral_bundle(_wrap_bundle(produced))
+            self._fhir("submit_referral_bundle", _wrap_bundle(produced))
         elif event == "accept":
             owner = cow.practice_reference(v2.sender.name, v2.sender.oid)
         elif event == "decline":
@@ -264,8 +290,7 @@ class Adapter:
 
         outputs = cow.task_output(produced) or None
         if ep.task_id:
-            task_snapshot = self.fhir.update_task_status(
-                ep.task_id, decision.task_status, reason=f"{tx} received",
+            task_snapshot = self._fhir("update_task_status", ep.task_id, decision.task_status, reason=f"{tx} received",
                 business_status=decision.business_status, outputs=outputs,
                 owner=owner, status_reason=status_reason, note=note)
         else:
@@ -273,8 +298,7 @@ class Adapter:
                 referral_id, None, decision.task_status, decision.business_status,
                 outputs=outputs, owner=owner, status_reason=status_reason, note=note)
         if decision.request_status != "active" and ep.service_request_id:
-            self.fhir.update_request_status(
-                ep.service_request_id, decision.request_status, reason=f"{tx} received")
+            self._fhir("update_request_status", ep.service_request_id, decision.request_status, reason=f"{tx} received")
 
         ep.status = decision.task_status
         ep.business_status = decision.business_status
@@ -327,6 +351,7 @@ class Adapter:
         return ep
 
     # ---------------- OUTBOUND: referral initiation (dental) -------------- #
+    @audited("referral-asked", lambda **kw: {"referral_id": kw["referral_id"]})
     @_one_at_a_time
     def handle_referral_initiation(self, *, referral_id: str,
                                    rich: dict | None = None,
@@ -371,7 +396,7 @@ class Adapter:
             bundle = referral_fhir.build_referral_bundle(rich)
             _stamp_provenance(bundle)
             _say_whose(_produced(bundle), referral_id, context.authority)
-            sub = self.fhir.submit_referral_bundle(bundle)
+            sub = self._fhir("submit_referral_bundle", bundle)
             receipt = sub.pop("_receipt", None) if isinstance(sub, dict) else None
             produced = _produced(bundle)
             cda, loss_notes = fhir_to_ccda.build_referral_note(rich=rich)
@@ -394,8 +419,7 @@ class Adapter:
             sender_direct_address=sender or "intake@dentalgroup.direct.example.org",
             recipient_direct_address=recipient or "referrals@oncology.direct.example.org",
             hl7v2=v2, documents=documents)
-        packaged = self.codec.pack(env)
-        self.outbound.send(packaged)
+        packaged = self._pack_and_send(env, context.authority)
 
         ep = ep or Episode(
             referral_id=referral_id,
@@ -415,6 +439,7 @@ class Adapter:
                 "service_request_id": sr_id, "receipt": receipt}
 
     # ----------------------------- OUTBOUND ------------------------------ #
+    @audited("task-changed", lambda task, **_: {"referral_id": _referral_id_from_task(task), "status": _one_of(TASK_STATUSES, task.get("status"))})
     @_one_at_a_time
     def handle_task_event(self, task: dict, *,
                           result_resources: list[dict] | None = None,
@@ -484,11 +509,11 @@ class Adapter:
         if event == "cancel-confirmed":
             # The bridge acts for the sender, who has no FHIR: it closes the sender's copy.
             if answers_cancellation and ep.task_id:
-                self.fhir.update_task_status(ep.task_id, "cancelled",
+                self._fhir("update_task_status", ep.task_id, "cancelled",
                                              reason="Cancelled at the sender's request",
                                              business_status="cancelled")
             if ep.service_request_id:
-                self.fhir.update_request_status(ep.service_request_id, "revoked",
+                self._fhir("update_request_status", ep.service_request_id, "revoked",
                                                 reason="Cancelled at the sender's request")
         return self._outbound_result(ep, tx, event, packaged, loss_notes)
 
@@ -498,11 +523,39 @@ class Adapter:
         sender, recipient = ep.sender_direct_address, ep.recipient_direct_address
         if ep.initiated_by == "medical":
             sender, recipient = recipient, sender
-        packaged = self.codec.pack(OutboundEnvelope(
+        return self._pack_and_send(OutboundEnvelope(
             transaction=tx, sender_direct_address=sender, recipient_direct_address=recipient,
-            hl7v2=v2, documents=documents))
-        self.outbound.send(packaged)
+            hl7v2=v2, documents=documents), ep.authority)
+
+    def _pack_and_send(self, env: OutboundEnvelope, authority: str) -> Any:
+        packaged = self.codec.pack(env)
+        v2 = hl7v2.parse(env.hl7v2)
+        self._logged("360x-sent", self.outbound.send, packaged, facts={
+            "referral_id": v2.referral_id, "authority": authority, "transaction": env.transaction,
+            "event": v2.event, "message_id": v2.control_id, "sender": env.sender_direct_address,
+            "recipient": env.recipient_direct_address, "to": getattr(self.outbound, "name", None),
+            "sha256": fingerprint(packaged)})
         return packaged
+
+    def _fhir(self, call: str, what, *args, **kw):
+        """One call that changes something on the FHIR side."""
+        if call != "submit_referral_bundle" and not self.fhir.writes_status:
+            return getattr(self.fhir, call)(what, *args, **kw)       # nothing is written: nothing to log
+        whole = isinstance(what, dict)
+        return self._logged("fhir-handed-on", getattr(self.fhir, call), what, *args, **kw, facts={
+            "call": call, "id": None if whole else what, "sha256": fingerprint(what) if whole else None,
+            "to": self.fhir.name + (" (dry run)" if self.fhir.reads_from == "dry-run" else "")})
+
+    def _logged(self, action: str, call, *args, facts: dict, **kw):
+        """Something leaves the bridge. When the call fails, it may have arrived all the same."""
+        self.audit.left()
+        try:
+            out = call(*args, **kw)
+        except Exception as exc:
+            self.audit.add(action, **facts, result="unknown", error=type(exc).__name__)
+            raise
+        self.audit.add(action, **facts)
+        return out
 
     @staticmethod
     def _outbound_result(ep: Episode, tx: str, event: str, packaged, loss_notes) -> dict:
@@ -565,11 +618,20 @@ class Adapter:
             links.record(tid, mid, entry.id, "no-fetcher", requester)
             return Retrieval("unavailable", 503,
                              "The bridge cannot retrieve this attachment right now.")
-        result = self.fetcher.pull(mid, claims["b"], [entry])
+        self.audit.write("image-link-opened", token_id=tid, manifest=mid, entry=entry.id, requester=requester)
+        try:
+            result = self.fetcher.pull(mid, claims["b"], [entry])
+        except Exception as exc:
+            log.error("an attachment could not be fetched: %s at %s", type(exc).__name__, where(exc))
+            links.record(tid, mid, entry.id, f"failed:{type(exc).__name__}", requester)
+            return Retrieval("unavailable", 502, "The attachment could not be retrieved.")
         obj = result.objects[0] if result.objects else None
         gone_stops = ("MANIFEST_NOT_CURRENT", "TOKEN_REFUSED")
         if obj is not None and obj.status == "saved" and obj.data is not None:
-            links.record(tid, mid, entry.id, "served", requester)
+            try:
+                links.record(tid, mid, entry.id, "served", requester)
+            except NotAudited as exc:
+                raise NotRecorded("the image was fetched, and is not shown: the audit log could not be written") from exc
             return Retrieval("ok", 200, data=obj.data, content_type=obj.content_type,
                              filename=_safe_filename(entry.name, obj.content_type))
         if result.stopped_because in gone_stops or (
@@ -585,6 +647,7 @@ class Adapter:
                          "The attachment could not be retrieved or did not pass "
                          "verification, so it was not delivered.")
 
+    @audited("appointment-changed", lambda **kw: {"referral_id": kw["referral_id"], "status": _one_of(APPOINTMENT_EVENTS, kw.get("event"))})
     @_one_at_a_time
     def handle_appointment_event(self, *, referral_id: str, no_show: bool = False,
                                  event: str | None = None,
@@ -598,9 +661,7 @@ class Adapter:
         """The dental side booked, moved or cancelled an appointment, or the patient did not
         come: send PCC-60 or PCC-61. The appointment keeps its id from the first message on.
         `event` is booked | moved | cancelled | no-show; `no_show` is the older spelling."""
-        name = {"booked": "appointment-booked", "moved": "appointment-moved",
-                "cancelled": "appointment-cancelled", "no-show": "no-show"}.get(
-                    event or ("no-show" if no_show else "booked"))
+        name = APPOINTMENT_EVENTS.get(event or ("no-show" if no_show else "booked"))
         if not name:
             raise ValueError(f"unknown appointment event: {event}")
         ep = self.store.get(referral_id)

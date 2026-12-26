@@ -26,11 +26,11 @@ from fastapi.responses import HTMLResponse, JSONResponse, Response
 from pydantic import BaseModel
 
 from . import registry
+from .audit import NotAudited, NotRecorded
 from .arex_server import build_router
 from .config import SYS_REFERRAL_ID, settings
 from .engine import Adapter
 from .ports import BackendError
-from .stores import NotRecorded
 
 app = FastAPI(title="360/ODE Adapter (OHIA reference)", version="0.1.0")
 adapter = Adapter.from_config()
@@ -45,6 +45,11 @@ async def _backend_error(_request: Request, exc: BackendError):
 @app.exception_handler(NotRecorded)
 async def _not_recorded(_request: Request, exc: NotRecorded):
     return JSONResponse({"detail": str(exc)}, status_code=500)
+
+
+@app.exception_handler(NotAudited)
+async def _not_audited(_request: Request, exc: NotAudited):
+    return JSONResponse({"detail": str(exc)}, status_code=503)
 
 
 def mount_arex(application: FastAPI, adp: Adapter) -> None:
@@ -140,6 +145,10 @@ def _signed_in(request: Request) -> None:
     expected = settings.inbound_token
     if not expected or scheme.lower() != "bearer" or not hmac.compare_digest(
             token.strip().encode(), expected.encode()):
+        try:
+            adapter.audit.refused("/" + request.url.path.split("/")[1])
+        except NotAudited:
+            pass                       # refused all the same
         raise HTTPException(status_code=401, headers={"WWW-Authenticate": "Bearer"},
                             detail="send Authorization: Bearer <the token set in ODE_ADAPTER_INBOUND_TOKEN>")
 
@@ -201,6 +210,7 @@ def ode_appointment_event(event: AppointmentEvent) -> dict:
 
 @app.get("/episodes")
 def episodes() -> dict:
+    adapter.audit.write("records-viewed")
     return {"episodes": adapter.store.all()}
 
 
@@ -222,6 +232,7 @@ def episode_inbox(referral_id: str) -> dict:
     """The FHIR of this referral, read back from where the bridge wrote it: the FHIR server, or
     the file. In a dry run nothing is written, so there is nothing to read. Also the delivery
     receipt (ARex callback result) and its loss notes."""
+    adapter.audit.write("inbox-viewed", referral_id=referral_id)
     try:
         ep = adapter.store.get(referral_id)
     except ValueError as exc:                    # two practices use this number

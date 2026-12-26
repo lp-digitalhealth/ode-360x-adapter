@@ -18,6 +18,7 @@ from dataclasses import asdict, dataclass, field, fields
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from .audit import NotRecorded
 from .config import settings
 from .hl7v2 import Party, Provider, ReferralContext
 
@@ -73,10 +74,6 @@ class Episode:
 
     def note(self, msg: str) -> None:
         self.history.append(f"{datetime.now(timezone.utc).isoformat()} {msg}")
-
-
-class NotRecorded(RuntimeError):
-    """The work is done (a message sent, FHIR written) and its record could not be saved."""
 
 
 class CorrelationStore:

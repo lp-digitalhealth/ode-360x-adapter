@@ -44,6 +44,7 @@ class FileBackend(GenericR4Backend):
         return self._echo(bundle) | {"_file": path.name}
 
     reads_from = "file"
+    writes_status = False
 
     def find_by_referral(self, referral_id: str) -> list[dict]:
         """What is in the files of this referral: the request first, then each update."""

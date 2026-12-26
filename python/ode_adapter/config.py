@@ -177,6 +177,8 @@ class Settings:
     # How long a record is kept after its referral closes.
     store_keep_days: float = field(default_factory=lambda: float(
         os.getenv("ODE_ADAPTER_STORE_KEEP_DAYS", "90")))
+    # The audit log (audit.py). Empty = none.
+    audit_file: str = field(default_factory=lambda: os.getenv("ODE_ADAPTER_AUDIT_FILE", "./ode-data/audit.jsonl"))
     # The shared token a sender signs in with at POST /360x/inbound. Empty = every push is
     # refused, so a bridge can not be left open by mistake. Never logged.
     inbound_token: str = field(default_factory=lambda: os.getenv("ODE_ADAPTER_INBOUND_TOKEN", ""), repr=False)

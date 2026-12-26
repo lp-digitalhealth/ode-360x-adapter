@@ -73,7 +73,7 @@ to a **complete, fully-documented reference implementation (v1.0)**.
 
 ## 6. Security & audit
 
-- [ ] `P1` **`AuditEvent`** emission on every boundary crossing (Provenance already emitted).
+- [ ] `P1` **`AuditEvent`** (FHIR) on every boundary crossing. The audit log (`audit.py`) has the facts; Provenance is already emitted.
 - [ ] `P2` Direct **trust anchors / certificate** handling for real Direct exchange.
 - [ ] `P2` TLS everywhere; OAuth2 on the FHIR face; secrets management.
 - [ ] `P2` **PHI handling** — log redaction, encryption at rest for the store, data-retention policy.
@@ -133,5 +133,5 @@ to a **complete, fully-documented reference implementation (v1.0)**.
 - [ ] `P0` **Run against the live OHIA test server** (nothing here was verified live): `--live` demo, UC04a and UC07, real DNS/TLS, the server's own callback to the bridge.
 - [ ] `P1` Manifest signature verification. The ARex draft defines the signing form (FHIR Canonical JSON); the signature algorithm and key source are still to be settled (today always `SIGNATURE_NOT_VERIFIED`).
 - [ ] `P1` Close DNS rebinding between the address check and the connection (pin the resolved address).
-- [ ] `P1` Persistent audit store for capability-link retrievals and ARex serving (today: log + in-memory).
+- [x] `P1` Persistent audit store for capability-link retrievals and ARex serving (`audit.py`).
 - [ ] `P2` Single-use capability tokens as an option; `purge_expired()` scheduling for the content store; DICOM -> `ImagingStudy` + WADO-RS.

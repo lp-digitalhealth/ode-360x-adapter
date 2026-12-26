@@ -9,6 +9,7 @@ Tampered or expired tokens are rejected.
 """
 from __future__ import annotations
 
+from collections import deque
 import base64
 import hashlib
 import hmac
@@ -62,7 +63,8 @@ class CapabilityLinks:
         self.base = public_base_url.rstrip("/")
         self.ttl_days = ttl_days
         self.clock = clock
-        self.audit_log: list[dict] = []     # every retrieval attempt, never the token
+        self.log_to = None                  # the bridge's audit log (audit.py)
+        self.audit_log: deque[dict] = deque(maxlen=1000)     # the last retrieval attempts, never the token
 
     def _sig(self, payload: str) -> str:
         return _b64(hmac.new(self._secret, payload.encode(), hashlib.sha256).digest())
@@ -116,5 +118,9 @@ class CapabilityLinks:
                 "token_id": token_id, "manifest": manifest_id, "entry": entry_id,
                 "outcome": outcome, "requester": requester}
         self.audit_log.append(item)
+        if self.log_to and outcome == "invalid-token":        # anyone can send these
+            self.log_to.refused("/attachments")
+        elif self.log_to:
+            self.log_to.write("image-link-used", **{k: v for k, v in item.items() if k != "at"})
         log.info("capability-link retrieval token_id=%s manifest=%s entry=%s outcome=%s "
                  "requester=%s", token_id, manifest_id, entry_id, outcome, requester)

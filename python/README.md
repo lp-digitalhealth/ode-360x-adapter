@@ -208,8 +208,7 @@ All settings are environment variables with the prefix `ODE_ADAPTER_`.
 - The `arex-manifest` `authorization_details` type is the test server's own choice.
 - PDFs and other non-image types are embedded as `observationMedia` as the spec says;
   C-CDA's observationMedia value set is images, so a strict receiver may not render them.
-- Capability-link audit entries are logged (`ode_adapter.audit`) and kept in memory;
-  there is no persistent audit store.
+- Every use of a link, and every image served, is in the audit log (*The audit log*, below).
 
 ---
 
@@ -293,6 +292,40 @@ match the next message and to write one.
 
 ---
 
+## The audit log
+
+What the bridge did, one JSON object on each line, in `ODE_ADAPTER_AUDIT_FILE` (default
+`./ode-data/audit.jsonl`; empty: no log).
+
+| `action` | When |
+|---|---|
+| `360x-received` | A message came in, before it is read |
+| `referral-asked`, `task-changed`, `appointment-changed` | Your system asked for something, before it is done |
+| `fhir-handed-on` | FHIR went to the server or the file. With `result: unknown`: the call failed, and may have arrived |
+| `360x-sent` | A message went out. `unknown` as above |
+| `finished` | How it ended: `ok`; `refused`, and nothing left the bridge; or `failed` |
+| `records-viewed`, `inbox-viewed` | Someone read the records or an inbox |
+| `image-link-opened`, `image-link-used`, `image-served` | Someone asked for an image, or for the list of images, and the outcome |
+| `sign-in-refused` | A wrong token: at most two entries a minute, with a `count`; the second one counts all addresses together. A hard stop loses the count of the last minute |
+
+- Entries with the same `work` belong together. They carry the referral and message IDs, the sender
+  and receiver, and the number of loss notes.
+- **No clinical content and no patient name.** An error's words can quote the message, so only its
+  kind and its place in the code are logged. The answer to the caller has the words.
+- **`sha256` proves that a copy is the same.** Keep the messages and the FHIR yourself: the bridge
+  does not. `python -m ode_adapter.audit <file>` gives the fingerprints of a file: compare the first
+  with a message, the second with a Bundle or another JSON message. The answer to a referral request
+  holds its Bundle; for a later message, take the Bundle from the file, or as your server received it.
+- **No log, no work.** If an entry can not be written, the bridge answers `503` and does nothing. If
+  that happens after the work is done, it answers `500` and says so.
+- `Adapter(...)` in your own code has no log unless you pass `audit=AuditLog(path)`.
+- The bridge only adds to the file and never deletes it. How long to keep it is your policy. It can be
+  moved away (rotated) while the bridge runs.
+- The file does not prove that nobody changed it: copy it to a system that the bridge can not write to.
+- The bridge has one token, so the log does not say **which person** did something. Your own log must.
+
+---
+
 ## Layer 2 — Workflow state mapping (clean ~1:1)
 
 The transactions, messages and codes are in
@@ -370,7 +403,7 @@ dentist-to-dentist and FHIR-HIE paths avoid the loss entirely.
 - C-CDA parsing is pragmatic (one resource per coded entry); implement the full
   C-CDA on FHIR mapping and validate against US Core + ODE profiles.
 - Directory is a static map; back it with a real provider directory.
-- `AuditEvent` is noted but not yet emitted (Provenance is).
+- The audit log is a file; no FHIR `AuditEvent` is written (Provenance is).
 
 ---
 
@@ -380,7 +413,7 @@ dentist-to-dentist and FHIR-HIE paths avoid the loss entirely.
 - Full Direct/XDM receiver and sender (MDN handling, XDM ZIP, metadata).
 - Complete C-CDA on FHIR transform with profile validation (HL7 validator / HAPI).
 - ODE dental profiles for tooth numbering, periodontal observations, CDT procedures.
-- `Provenance` + `AuditEvent` on every boundary crossing.
+- Copy the audit log to a system that the bridge can not write to.
 - Out-of-order / delayed-decline reconciliation against open and recently-closed episodes.
 - Security: Direct trust anchors; SMART/OAuth2 on the FHIR face; PHI handling.
 
