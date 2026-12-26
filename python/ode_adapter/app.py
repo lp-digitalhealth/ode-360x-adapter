@@ -193,6 +193,8 @@ class AppointmentEvent(BaseModel):
     appt_type: str | None = None
     reason: str | None = None
     reschedule: str | None = None
+    # Who gave the referral's number (an OID, or a name). Needed only if two practices use the same number.
+    practice: str | None = None
 
 
 @app.post("/ode/appointment-event")
@@ -203,7 +205,7 @@ def ode_appointment_event(event: AppointmentEvent) -> dict:
             appointment_start=event.appointment_start,
             appointment_end=event.appointment_end, location=event.location,
             provider=event.provider, appt_type=event.appt_type,
-            reason=event.reason, reschedule=event.reschedule))
+            reason=event.reason, reschedule=event.reschedule, practice=event.practice))
     except (ValueError, NotImplementedError) as exc:
         raise HTTPException(status_code=422, detail=str(exc))
 

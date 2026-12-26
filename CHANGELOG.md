@@ -1,12 +1,20 @@
 # Changelog
 
+## Unreleased — whose message is this? (#64)
+- **Fixed:** an answer is compared with its own document, and an answer or a later message with the referral: number, date of
+  birth, name and sex, by the same rule as a referral. Before, only the number was compared.
+- **New:** "Check the patient" notes, where the receiver reads them, for what the bridge can not compare: a letter, a PDF, an
+  image, an unknown referral, another first name.
+- **Fixed:** if two practices use the same referral number, the one that is meant can be answered: by the Task's identifier with
+  the practice's OID, or by `practice` in `/ode/appointment-event`. A Task that names another practice is refused.
+
 ## Unreleased — a usage guide and an architecture document (#60)
 - **New:** `docs/ONBOARDING.md`, for the team that owns the bridge, a practice system that sends 360X and a dental system
   that receives FHIR. `docs/bridge.env.example` holds the settings to start with.
 - **Rewritten:** `ARCHITECTURE.md`: parts, the way of each message, what is stored, installation, security, failures and decisions.
 - **Corrected:** the README said that every implementation satisfies `spec/`. Only the Python bridge is maintained.
 - **Known faults, now written down, not fixed:** with HAPI, later status changes and the inbox do not work (#61); a referral that the dentist
-  places can not be sent as a real package (#63); patient checks are weaker for answers and later messages (#64).
+  places can not be sent as a real package (#63).
 
 ## Unreleased — a code of an unknown system (#56)
 - **Fixed, Python:** a referral from the dental intake form labelled a diagnosis code as ICD-10-CM when it did not know the

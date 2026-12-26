@@ -17,7 +17,7 @@ OHIA does not run a bridge for everyone. **A team that needs it installs it and 
 - **Use test data only**, until your own security and privacy people have agreed to more.
 - It does not send or receive secure email (Direct), which is how 360X really travels. See [part 3](#3-for-a-practice-system-that-sends-360x).
 - With a real FHIR server, some things do not work yet: see [Files or a FHIR server](#files-or-a-fhir-server). This guide uses files.
-- The bridge does not check the patient equally well in every message: see [Check the patient](#check-the-patient).
+- The bridge compares the patient, but it can not read a letter or a PDF: see [Check the patient](#check-the-patient).
 
 ---
 
@@ -406,11 +406,18 @@ A referral may be only a letter or a PDF. Then there are no conditions, medicine
 
 ### Check the patient
 
-A referral that names one patient in the message and another in a C-CDA note is refused. **A letter or a PDF is not compared, and the bridge does not warn you.** For later messages, the check is weaker too ([issue 64](https://github.com/lp-digitalhealth/ode-360x-adapter/issues/64)):
+The bridge compares the message with its C-CDA note, and an answer or a later message with the referral. Another date of birth, or another number from the same practice, is refused. So is another family name or sex, if no patient number is the same.
 
-- Only the patient's number is compared with the referral, and only if the same practice or system gave it. Name and date of birth are not.
-- An answer from a doctor is not compared with its own document.
-- An answer to a referral that the bridge does not know is accepted.
+**What it can not compare, it says.** Look for lines that begin with **"Check the patient"**:
+
+| It says | Why |
+|---|---|
+| It can not tell whose name is in the letter, the PDF, the image or the file | Only a person can read it |
+| The name or the sex is different | The patient's number is the same, or only the first name differs. It can be a new name, a nickname, or a twin |
+| It does not know this referral | An answer came to a referral that is not on its records |
+| There is no number and no date of birth that can be compared | The sender left them out |
+
+They stand in the note of the `Task`, in the comment of an `Appointment`, or in the description of the `DocumentReference`. The sender gets them too, in `loss_notes`. With files, an accept or a decline from a doctor writes no file, so its line is only in `loss_notes`.
 
 **So a person checks the patient before they act:**
 
@@ -478,9 +485,10 @@ The usual causes of a **422**:
 | `is not a 360X status`, `not a 360X message` | Compare `MSH-9`, `ORC-1` and `ORC-5` with [transactions.md](../spec/mapping/transactions.md) |
 | `carries no referral id` | Fill `ORC-2`, or `SCH-26` in an appointment |
 | `came with no document` | A referral needs a note or a letter |
-| `are about different patients` | The message and the note do not name the same patient. **Stop, and find out which one is right** |
+| `are about different patients` | The message, its note and the referral on record do not name the same patient. Nothing was written. **Stop, and find out which one is right** |
 | `is already under way` | This number was accepted before. A new referral needs a new number |
-| `was used by more than one practice` | Two practices use this number. The bridge can not answer either of them: call the doctor. [issue 64](https://github.com/lp-digitalhealth/ode-360x-adapter/issues/64) |
+| `was used by more than one practice` | Two practices use this number. Say which one you answer. **In a Task:** copy all of its `identifier` from the file of the referral, also the one with `urn:oid:`. **For a visit:** add `"practice"` with that OID. If the doctor's message gave none, call the doctor |
+| `from another practice than the one that is named` | The Task or `practice` names a practice that did not send this referral. Look at the file again |
 | `an XDM package needs the OID of both practices` | **You answer a referral:** the doctor's message gave no OID for a practice. The doctor got nothing: call them. **The dentist's own referral:** see [Answer the doctor](#answer-the-doctor). The FHIR file was written, and the doctor got nothing |
 | `has no request on record` | You answer a referral that this bridge never got, or whose record was deleted |
 

@@ -184,6 +184,11 @@ def transform_consultation_note(cda_xml: str | bytes, *, referral_id: str,
 # --------------------------------------------------------------------------- #
 # Resource builders
 # --------------------------------------------------------------------------- #
+def patient_of(root) -> dict:
+    """The patient that a document names."""
+    return _build_patient(root.find(".//v3:recordTarget/v3:patientRole", NS))
+
+
 def _build_patient(role, *, demographics: bool = True) -> dict:
     """The patient (patientRole). `demographics=False` reads contact details only, which
     every person and organization in a C-CDA writes the same way."""

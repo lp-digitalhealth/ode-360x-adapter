@@ -118,9 +118,16 @@ The order, field by field, beside HL7's guide: [v2-to-fhir.md](v2-to-fhir.md).
 | The practice's own NPI, on the author's organization | `Organization.identifier`. A wrong check digit: a loss note |
 | Anything else inside an entry | in the original only, and named in the loss notes |
 
+**When a person has to compare.** A note that begins with "Check the patient" is written on the Task, the Appointment (`comment`),
+the Communication or the DocumentReference (`description`): for a letter, a PDF, an image or another file; another first name;
+another family name or sex with the same number; an answer to an unknown referral; no number and no date of birth to compare.
+
 **When the bridge refuses (422)**
 
-- Two patients in one message; an order, a document or a later message about a different patient.
+- Two patients in one message; an order, a document, an answer or a later message about a different patient. Different means:
+  another date of birth, or another number from the same authority; or another family name or sex, if no number is the same.
+  Accents and capitals do not count. An answer's document is compared with its message and with the referral.
+- An answer from the dental side that names another practice than the one that sent the referral, or none if two use the same number.
 - A new request for a referral that is already accepted or being cancelled. The same message again
   is answered with `already_received`, and nothing is written.
 

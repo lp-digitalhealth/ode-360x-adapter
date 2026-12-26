@@ -1,0 +1,186 @@
+"""Is a message about the patient of the referral? And which practice's referral is answered? (issue 64)"""
+from __future__ import annotations
+
+import base64
+import json
+
+import pytest
+
+from kidney import REFERRAL, adapter, envelope, need_messages
+from ode_adapter import registry
+from ode_adapter.request_to_fhir import check_patient
+
+NAME, BORN, NUMBER = ("Brooks^Angela", "Smith^John"), ("19680912", "19500101"), ("KHC-0061142", "OTHER-9")
+OUR_OID, OTHER_OID = "2.999.360.8.1.1", "2.999.77.1"
+ANSWERS = ["04-accept", "05-appointment-booked", "06-interim-result", "07-outcome", "08a-decline", "08e-no-show", "08f-cancel-request", "08g-cancel-confirmed"]
+RESULTS = ["06-interim-result", "07-outcome"]
+
+
+@pytest.fixture(autouse=True)
+def _messages():
+    need_messages()
+
+
+def told(result: dict) -> str:
+    return " ".join(x for x in result.get("loss_notes", []) if x.startswith("Check the patient"))
+
+
+def message(folder: str, *changes: tuple[str, str]) -> dict:
+    env = envelope(folder)
+    for old, new in changes:
+        assert old in env["hl7v2"]
+        env["hl7v2"] = env["hl7v2"].replace(old, new)
+    return env
+
+
+def with_document(env: dict, *changes: tuple[str, str]) -> dict:
+    text = base64.b64decode(env["documents"][0]["content"]).decode()
+    for old, new in changes:
+        assert old in text
+        text = text.replace(old, new)
+    return env | {"documents": [env["documents"][0] | {"content": base64.b64encode(text.encode()).decode()}]}
+
+
+def on_files(tmp_path, *folders):
+    return adapter(*folders, fhir=registry.create("fhir", "file", output_dir=str(tmp_path)))
+
+
+# --------------------------------------------------------------- later messages
+@pytest.mark.parametrize("folder", ANSWERS)
+def test_the_right_patient_needs_no_check(folder):
+    assert told(adapter("01-request-coded").handle_inbound(envelope(folder))) == ""
+
+
+@pytest.mark.parametrize("folder", ANSWERS)
+def test_another_birth_date_is_refused(folder, tmp_path):
+    a = on_files(tmp_path, "01-request-coded")
+    before = a.store.get(REFERRAL)
+    with pytest.raises(ValueError, match="different patients: birth date"):
+        a.handle_inbound(message(folder, NAME, BORN))
+    assert [p.name for p in tmp_path.iterdir()] == [f"{REFERRAL}.json"] and a.store.get(REFERRAL) == before
+
+
+def test_a_number_from_somebody_else_does_not_hide_another_patient():
+    with pytest.raises(ValueError, match="family name"):
+        adapter("01-request-coded").handle_inbound(message("08f-cancel-request", NAME, (OUR_OID, OTHER_OID)))
+
+
+def test_another_name_with_the_same_number_is_told_where_the_dentist_reads():
+    out = adapter("01-request-coded").handle_inbound(message("08f-cancel-request", NAME))
+    assert "different family name" in told(out) and "different first name" in told(out)
+    assert out["resources"][0]["note"][0]["text"] == "\n".join(out["loss_notes"])
+
+
+def test_a_twin_is_told():
+    out = adapter("01-request-coded").handle_inbound(message("04-accept", ("Brooks^Angela", "Brooks^Carla"), (OUR_OID, OTHER_OID)))
+    assert "different first name" in told(out) and "different first name" in out["task"]["note"][0]["text"]
+
+
+def test_nothing_to_compare_is_told():
+    out = adapter("01-request-coded").handle_inbound(message("04-accept", ("19680912", ""), (OUR_OID, OTHER_OID)))
+    assert "no patient number and no date of birth that can be compared" in told(out)
+
+
+@pytest.mark.parametrize("ours, theirs, expected", [
+    (dict(family="Muñoz", given=["José"]), dict(family="MUNOZ", given=["Jose Luis"]), []),
+    (dict(family="Brooks", given=["Angela"]), dict(family="Brooks", given=["A."]), []),
+    (dict(family="Brooks", given=["Angela"]), dict(family="Brooks"), [])])
+def test_two_ways_to_write_one_name(ours, theirs, expected):
+    assert check_patient({"name": [theirs], "birthDate": "1968-09-12"}, {"name": [ours], "birthDate": "1968-09-12"}, "they") == expected
+
+
+def test_one_practice_can_give_two_numbers():
+    ids = lambda *v: {"identifier": [{"system": "urn:oid:1.2", "value": x} for x in v]}
+    assert check_patient(ids("CHART"), ids("CHART", "ACCOUNT"), "they") == check_patient(ids("ACCOUNT", "CHART"), ids("CHART", "ACCOUNT"), "they") == []
+    with pytest.raises(ValueError, match="patient number"):
+        check_patient(ids("X"), ids("CHART", "ACCOUNT"), "they")
+
+
+def test_a_number_from_a_practice_that_only_gives_its_name_is_compared():
+    by_name = (f"&{OUR_OID}&ISO", "Kidney Care")
+    a = adapter()
+    a.handle_inbound(with_document(message("01-request-coded", by_name)))
+    with pytest.raises(ValueError, match="different patients: patient number"):
+        a.handle_inbound(message("04-accept", by_name, NUMBER))
+
+
+# --------------------------------------------------- an answer and its document
+@pytest.mark.parametrize("known", [True, False])
+@pytest.mark.parametrize("folder", RESULTS)
+def test_an_answer_with_somebody_elses_document_is_refused(folder, known, tmp_path):
+    a = on_files(tmp_path, *(["01-request-coded"] if known else []))
+    files = sorted(tmp_path.iterdir())
+    with pytest.raises(ValueError, match="the message and its document are about different patients"):
+        a.handle_inbound(with_document(envelope(folder), BORN))
+    assert sorted(tmp_path.iterdir()) == files
+
+
+def test_an_answer_to_an_unknown_referral_is_kept_and_told(tmp_path):
+    out = on_files(tmp_path).handle_inbound(envelope("07-outcome"))
+    assert "does not know this referral" in told(out)
+    written = json.loads((tmp_path / f"{REFERRAL}.update-1.json").read_text("utf-8"))
+    document = next(e["resource"] for e in written["entry"] if e["resource"]["resourceType"] == "DocumentReference")
+    assert "does not know this referral" in document["description"]
+
+
+@pytest.mark.parametrize("folder, what", [("03a-request-text-in-ccda", "letter"), ("03b-request-pdf-in-ccda", "PDF"), ("03c-request-plain-letter", "letter")])
+def test_a_letter_or_a_pdf_is_for_a_person_to_check(folder, what):
+    out = adapter().handle_inbound(envelope(folder))
+    assert f"can not tell whose name is in the {what}" in told(out)
+    task = next(e["resource"] for e in out["bundle"]["entry"] if e["resource"]["resourceType"] == "Task")
+    assert f"can not tell whose name is in the {what}" in json.dumps(task["note"])
+
+
+# ------------------------------------------ two practices, one referral number
+SECOND = [("2.999.360.8.1.2", "2.999.77.2"), (OUR_OID, OTHER_OID), NAME, BORN, NUMBER]
+
+
+@pytest.fixture
+def two():
+    a = adapter("01-request-coded")
+    first = a.store.get(REFERRAL).authority
+    assert first == SECOND[0][0]
+    a.handle_inbound(with_document(message("01-request-coded", *SECOND), ("Brooks", "Smith"), ("Angela", "John"), BORN, NUMBER, (OUR_OID, OTHER_OID)))
+    return a
+
+
+def its_task(practice: str | None, status: str = "accepted") -> dict:
+    more = [{"system": f"urn:oid:{practice}", "value": REFERRAL}] if practice else []
+    return {"resourceType": "Task", "status": status, "identifier": [{"system": "urn:ohia:referral-id", "value": REFERRAL}, *more]}
+
+
+@pytest.mark.parametrize("practice, patient, other", [(SECOND[0][0], "Brooks", SECOND[0][1]), (SECOND[0][1], "Smith", SECOND[0][0])])
+def test_the_task_says_which_practice_is_answered(two, practice, patient, other):
+    hl7 = two.handle_task_event(its_task(practice))["packaged"]["hl7v2"]
+    assert f"{patient}^" in hl7 and practice in hl7 and other not in hl7
+    assert two.store.get(REFERRAL, practice).accepted and not two.store.get(REFERRAL, other).accepted
+
+
+@pytest.mark.parametrize("prefix", ["", "urn:oid:"])
+def test_an_appointment_says_which_practice(two, prefix):
+    when = dict(referral_id=REFERRAL, appointment_start="2027-03-01T09:00:00-05:00")
+    assert "Smith^" in two.handle_appointment_event(**when, practice=prefix + SECOND[0][1])["packaged"]["hl7v2"]
+    with pytest.raises(ValueError, match="more than one practice.*Say which one"):
+        two.handle_appointment_event(**when)
+
+
+def test_the_practice_is_never_guessed(two):
+    for task in (its_task(None), its_task("2.999.5")):
+        with pytest.raises(ValueError, match="more than one practice.*Say which one"):
+            two.handle_task_event(task)
+    with pytest.raises(ValueError, match="from another practice"):
+        adapter("01-request-coded").handle_task_event(its_task("2.999.5"))
+
+
+def test_one_practice_need_not_be_named():
+    assert adapter("01-request-coded").handle_task_event(its_task(None))["event"] == "accept"
+
+
+def test_the_address_for_appointments_takes_the_practice(two, monkeypatch):
+    client = pytest.importorskip("fastapi.testclient")
+    from ode_adapter import app
+    monkeypatch.setattr(app, "adapter", two)
+    monkeypatch.setattr(app, "settings", type(app.settings)(**{**vars(app.settings), "inbound_token": ""}))
+    out = client.TestClient(app.app).post("/ode/appointment-event", json={
+        "referral_id": REFERRAL, "appointment_start": "2027-03-01T09:00:00-05:00", "practice": SECOND[0][1]})
+    assert out.status_code == 200 and out.json()["event"] == "appointment-booked"
