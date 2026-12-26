@@ -1,5 +1,8 @@
 # Changelog
 
+## Unreleased — the license (#39)
+- The license is Apache 2.0. The `LICENSE` file said CC0, while the README and the packages said Apache 2.0.
+
 ## Unreleased — the insured person (#35)
 - **Fixed, Python:** a child on a parent's insurance was written as the parent. `IN1-17` and FHIR's
   `Coverage.relationship` look from opposite sides.
