@@ -20,6 +20,7 @@ app.MapGet("/episodes", () =>
     return Results.Text(arr.ToJsonString(), "application/json");
 });
 
+// A 360X message is refused with 501: this code is not a working 360X bridge (see README.md).
 // POST an inbound 360X envelope (PCC-55 / PCC-58).
 app.MapPost("/360x/inbound", (JsonObject body) =>
 {
@@ -27,6 +28,10 @@ app.MapPost("/360x/inbound", (JsonObject body) =>
     {
         var result = adapter.HandleInbound(body);
         return Results.Text(ToJson(result), "application/json");
+    }
+    catch (Not360XException ex)
+    {
+        return Results.Json(new { error = ex.Message }, statusCode: 501);
     }
     catch (Exception ex)
     {
@@ -49,6 +54,10 @@ app.MapPost("/ode/task-event", (JsonObject body) =>
         var result = adapter.HandleTaskEvent(task, results, patient, interim);
         return Results.Text(ToJson(result), "application/json");
     }
+    catch (Not360XException ex)
+    {
+        return Results.Json(new { error = ex.Message }, statusCode: 501);
+    }
     catch (Exception ex)
     {
         return Results.BadRequest(new { error = ex.Message });
@@ -67,6 +76,10 @@ app.MapPost("/ode/referral", (JsonObject body) =>
         var result = adapter.HandleReferralInitiation(referralId, body,
             JsonX.Str(body["sender"]), JsonX.Str(body["recipient"]));
         return Results.Text(ToJson(result), "application/json");
+    }
+    catch (Not360XException ex)
+    {
+        return Results.Json(new { error = ex.Message }, statusCode: 501);
     }
     catch (Exception ex)
     {
@@ -87,6 +100,10 @@ app.MapPost("/ode/appointment-event", (JsonObject body) =>
             JsonX.Str(body["location"]), JsonX.Str(body["provider"]),
             JsonX.Str(body["appt_type"]), JsonX.Str(body["reason"]), JsonX.Str(body["reschedule"]));
         return Results.Text(ToJson(result), "application/json");
+    }
+    catch (Not360XException ex)
+    {
+        return Results.Json(new { error = ex.Message }, statusCode: 501);
     }
     catch (Exception ex)
     {

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased — .NET and Java refuse 360X messages (#44)
+- **Changed, .NET and Java:** both refuse every 360X message with the reason, and their READMEs say so at the top.
+  The .NET host answers `501`. The Python bridge is the one to use.
+
 ## Unreleased — what an order says about time and language (#37)
 - **Changed, Python:** the date to be seen by tells how urgent a referral is, as 360X says. A priority flag in the
   order (`TQ1-9`) is passed on as written, and is no longer turned into a FHIR priority.

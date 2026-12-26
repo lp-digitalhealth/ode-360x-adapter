@@ -7,6 +7,7 @@ using Ode.Adapter;
 var xml = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "referral_request.xml"));
 
 var adapter = Adapter.FromConfig();
+adapter.OnlyMadeUpMessages = true;      // without it, every 360X message is refused
 Console.WriteLine($"Available plugins: {JsonSerializer.Serialize(adapter.Fhir.Name)} backend; " +
                   $"codec={adapter.Codec.Name}; transport={adapter.Outbound.Name}\n");
 

@@ -10,6 +10,19 @@ import net.oralhealthalliance.ode.plugins.PluginRegistry;
 import org.junit.jupiter.api.Test;
 
 class SmallTests {
+    @Test void every360xMessageIsRefusedWithTheReason() {
+        PluginRegistry reg = PluginRegistry.withBuiltins();
+        assertEquals(List.of("json-envelope", "xdm-zip"), reg.available(PluginRegistry.CODEC));
+        for (String name : reg.available(PluginRegistry.CODEC)) {
+            net.oralhealthalliance.ode.ports.IheCodec codec = reg.create(PluginRegistry.CODEC, name, Map.of());
+            for (org.junit.jupiter.api.function.Executable call : List.<org.junit.jupiter.api.function.Executable>of(
+                    () -> codec.unpack(new byte[] {'P', 'K', 3, 4}), () -> codec.pack(null))) {
+                String said = assertThrows(UnsupportedOperationException.class, call).getMessage();
+                assertTrue(said.contains("does not read or write 360X messages") && said.contains("Python bridge"));
+            }
+        }
+    }
+
     @Test void es384SignatureIsP1363AndVerifies() throws Exception {
         KeyPair ec = TestKeys.ec();
         for (int i = 0; i < 50; i++) { // DER integer lengths vary; exercise the conversion repeatedly
