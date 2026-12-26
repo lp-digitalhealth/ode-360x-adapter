@@ -1001,7 +1001,7 @@ def test_a_weekday_that_does_not_fit_the_date_is_reported(sent):
 
 @pytest.mark.parametrize("said, born", [("09/12/1968", "1968-09-12"), ("9-12-1968", "1968-09-12"), ("September 12, 1968", "1968-09-12"),
                                         ("9/12/68", None), ("12.9.1968", None),
-                                        ("19680912garbage", None)])
+                                        ("19680912T0800", "1968-09-12"), ("1968-09-12 08:00", "1968-09-12")])
 def test_a_date_of_birth_as_written_in_the_us(sent, said, born):
     """Two digits do not tell the century of a birth."""
     _, patient, loss = order_only(sent, ("|19680912|", f"|{said}|"))
@@ -1017,7 +1017,7 @@ def test_two_patients_are_told_apart_by_a_us_date_of_birth(sent):
 
 @pytest.mark.parametrize("said, start", [("01/01/2027", "2027-01-01"), ("January 1, 2027", "2027-01-01"), ("soon", None),
                                          ("2027", "2027"), ("202701", "2027-01"), ("2027-01-01", "2027-01-01"),
-                                         ("20270101120000-0500", "2027-01-01"), ("20270101-20271231", None)])
+                                         ("20270101120000-0500", "2027-01-01"), ("20270101-20271231", None), ("20271332", None), ("99991231", "9999-12-31")])
 def test_other_us_dates_in_the_order(sent, said, start):
     result = adapter().handle_inbound(change(change(sent, "|20270101|", f"|{said}|"), "^ISO||||||||||2100000241", "^ISO|||||||2/1/2027|||2100000241"))
     assert {c.get("period", {}).get("start") for c in every(result["bundle"], "Coverage")} == {start}
@@ -1031,7 +1031,24 @@ def test_a_date_of_birth_in_hl7s_form_can_be_less_precise(sent, said, born):
     assert one(adapter().handle_inbound(change(sent, "|19680912|", f"|{said}|"))["bundle"], "Patient")["birthDate"] == "1968-09-12"
 
 
-@pytest.mark.parametrize("said", ["1969", "196810", "1968-09-13", "9/13/1968"])
+@pytest.mark.parametrize("said", ["1969", "196810", "1968-09-13", "9/13/1968", "19690912T0800", "19690912 08:00", "19690912garbage", "18990912",
+                                  "19690912080000Z", "21010912"])
 def test_another_date_of_birth_is_another_patient_however_it_is_written(sent, said):
     with pytest.raises(ValueError, match="different patients: birth date"):
         adapter().handle_inbound(change(sent, "|19680912|", f"|{said}|"))
+
+
+@pytest.mark.parametrize("damaged", ["1", "19", "196", "1968091"])
+def test_a_damaged_date_of_birth_in_the_note_fits_nobody(sent, damaged):
+    env = change(sent, 'birthTime value="19680912"', f'birthTime value="{damaged}"', document=True)
+    with pytest.raises(ValueError, match="different patients: birth date"):
+        adapter().handle_inbound(env)
+    result = adapter().handle_inbound(change(env, "|19680912|", "||"))
+    assert "birthDate" not in one(result["bundle"], "Patient")
+    assert "date of birth in the document can not be read" in " ".join(result["loss_notes"])
+
+
+@pytest.mark.parametrize("shorter", ["1968", "196809"])
+def test_the_more_exact_date_of_birth_is_carried(sent, shorter):
+    env = change(sent, 'birthTime value="19680912"', f'birthTime value="{shorter}"', document=True)
+    assert one(adapter().handle_inbound(env)["bundle"], "Patient")["birthDate"] == "1968-09-12"

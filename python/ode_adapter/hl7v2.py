@@ -127,20 +127,24 @@ class Day:
     us: bool = False                     # written as people in the US do, not in HL7's form
     weekday_fits: bool = True            # if a weekday is named
     more: bool = False                   # a time or a zone came with it
+    rest: bool = False                   # something that is no date came after it
 
 
 def read_date(text: str, *, partial: bool = False, birth: bool = False) -> Day | None:
     """A date in HL7's form (20261225), in ISO's (2026-12-25), or as people in the US write it, with the month first:
     12/25/2026, 1-5-27, Friday, December 25, 2026. Anything else is None: a date is never guessed.
 
-    A year of two digits is in this century, so it is no use for a date of `birth`."""
-    text = text.strip()
+    A year of two digits is in this century, so it is no use for a date of `birth`. That date tells two patients apart:
+    a day in HL7's or ISO's form is read there whatever stands after it, so that it is always compared."""
+    text, rest = text.strip(), False
     m = _HL7.fullmatch(text) or _ISO.fullmatch(text)
+    if not m and birth and (start := re.match(r"\d{4}(-?)\d\d\1\d\d", text)):
+        m, rest = _HL7.fullmatch(start[0]) or _ISO.fullmatch(start[0]), True
     if m:
         parts = [x for x in m.groups()[:3] if x]
         if len(parts) < 3 and not partial:
             return None
-        found, number = Day("-".join(parts), more=bool(m[4])), [int(x) for x in parts] + [1, 1]
+        found, number = Day("-".join(parts), more=bool(m[4]), rest=rest), [int(x) for x in parts] + [1, 1]
     else:
         m = next((x for x in (r.fullmatch(text) for r in _US) if x), None)
         if not m or len(m["year"]) == 2 and birth:
@@ -156,7 +160,8 @@ def read_date(text: str, *, partial: bool = False, birth: bool = False) -> Day |
         day = date(*number[:3])
     except ValueError:
         return None
-    if not 1900 <= day.year <= 2100:
+    # A date of birth or of coverage in HL7's form need only exist: 99991231 is a usual "no end".
+    if (found.us or not partial) and not 1900 <= day.year <= 2100:
         return None
     if found.us and m["weekday"]:
         found.weekday_fits = WEEKDAYS[day.weekday()].startswith(m["weekday"].lower())

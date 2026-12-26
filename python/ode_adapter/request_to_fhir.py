@@ -181,6 +181,8 @@ class _Request:
         day = read_date(said, partial=partial, birth=birth)
         if day and day.us:
             self.loss.append(f"{what} is written \"{said}\", not in HL7's form. It is read as {day.iso}, with the month first.")
+        if day and day.rest:
+            self.loss.append(f"{what} is written \"{said}\". Only the day is read: {day.iso}.")
         if day and not day.weekday_fits:
             self.loss.append(f"{what}: the weekday does not fit the date \"{said}\". Check the day with the sender.")
             self._note(what, f"{said} (the weekday does not fit the date)")
@@ -224,6 +226,8 @@ class _Request:
             self._language(order, patient)
             self._day("The patient's date of birth in the order", self.v2.get("PID", 7, 1), partial=True, birth=True)
             self.loss += _same_patient(patient, order, "the order and the document")
+            if len(order.get("birthDate", "")) > len(patient.get("birthDate", "")) > 0:
+                patient["birthDate"] = order["birthDate"]       # the same date, more exact
             known = {i["system"] for i in patient.get("identifier", [])}
             patient.setdefault("identifier", []).extend(
                 i for i in order.pop("identifier", []) if i["system"] not in known)
@@ -238,6 +242,8 @@ class _Request:
                                     for t in ("raceCode", "ethnicGroupCode")):
             self.loss.append("What the sender records about race and ethnicity (or that it was not answered) is in the "
                              "original document only.")
+        if "birthDate" in patient and not _whole(patient["birthDate"]):
+            self.loss.append(f"The patient's date of birth in the document can not be read: \"{patient.pop('birthDate')}\".")
         return patient
 
     def _language(self, order: dict, patient: dict) -> None:
@@ -377,7 +383,7 @@ class _Request:
         patient = self.by_url[self.patient]
         same_name = not name or _is_named(patient, name)
         known = patient.get("birthDate")
-        same_day = bool(born and known and known.startswith(born))
+        same_day = bool(born and known and _same_day(born, known))
         if own:
             if not same_name or born and known and not same_day:
                 self.loss.append(f"Insurance {n} is the patient's own, and gives the insured person as "
@@ -1515,7 +1521,12 @@ def _patient_from_pid(v2: V2Message) -> dict:
 def _same_day(a: str, b: str) -> bool:
     """As far as both go: 1968 and 1968-09-12 can be one day, 1969 and 1968-09-12 can not."""
     n = min(len(a), len(b))
-    return a[:n] == b[:n]
+    return a == b or _whole(a) and _whole(b) and a[:n] == b[:n]
+
+
+def _whole(when: str) -> bool:
+    """A year, a month or a day that exists, not a part of one."""
+    return bool(re.fullmatch(r"\d{4}(-\d\d(-\d\d)?)?", when)) and _real(when)
 
 
 def _same_patient(document: dict, order: dict, what: str) -> list[str]:
