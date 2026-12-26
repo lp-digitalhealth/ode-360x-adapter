@@ -259,6 +259,13 @@ def prepare_outbound(result_resources: list[dict], *, cfg: Settings,
                                   "manifest lists (ENTRY_NOT_IN_A_MANIFEST); not pulled.")
         else:
             out.loss_notes.append(f"Attachment '{title}' has no file that the bridge can send: not carried.")
+    for r in res:
+        for att in r.get("presentedForm") or []:            # a report as a file
+            title = att.get("title") or (r.get("code") or {}).get("text") or "report"
+            if att.get("data"):
+                _handle_inline(out, att, title, threshold)
+            else:
+                out.loss_notes.append(f"Report '{title}' has no file that the bridge can send: not carried.")
     out.loss_notes += [f"{r['resourceType']} '{r.get('id') or 'without a number'}' is not carried: send a file as a DocumentReference."
                        for r in res if r.get("resourceType") in ("Media", "Binary")]
     return out

@@ -21,7 +21,7 @@ from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import quote
 
-from . import (attachments, ccda_to_fhir, cow, fhir_to_ccda, hl7v2, referral_fhir,
+from . import (answer_text, attachments, ccda_to_fhir, cow, fhir_to_ccda, hl7v2, referral_fhir,
                registry, request_to_fhir, state_machine)
 from .audit import AuditLog, NotAudited, NotRecorded, audited, fingerprint, where
 from .capability_links import CapabilityLinks, LinkExpired, LinkInvalid
@@ -487,10 +487,10 @@ class Adapter:
         if event in state_machine.WITH_DOCUMENT:
             # Attachments (cases 2/3): pull via ARex and embed, or mint a capability link.
             prepared = attachments.prepare_outbound(
-                result_resources or [], cfg=self.config, fetcher=self.fetcher,
+                answer_text.everything(result_resources or [])[0], cfg=self.config, fetcher=self.fetcher,
                 links=self.links)
             on_record = request_to_fhir.patient_of(context.patient)
-            loss_notes += _about_the_same_patient(patient, on_record, attachments.flatten(result_resources or []))
+            loss_notes += _about_the_same_patient(patient, on_record, result_resources or [])
             cda, cda_notes = fhir_to_ccda.build_consultation_note(
                 patient=(patient or {}) | {k: v for k, v in on_record.items() if v}, result_resources=result_resources or [],
                 interim=interim, attachments=prepared.attachments)
@@ -685,7 +685,8 @@ class Adapter:
         # A moved appointment needs its new time; the others repeat the time that was booked.
         moved = name in ("appointment-booked", "appointment-moved")
         start = appointment_start if moved else appointment_start or booked["start"]
-        end = appointment_end if moved else appointment_end or booked.get("end")
+        # The booked end belongs to the booked start.
+        end = appointment_end if moved or appointment_start else appointment_end or booked.get("end")
         if not start:
             raise ValueError("the appointment time is missing")
         if end and hl7v2.to_utc(end) < hl7v2.to_utc(start):
@@ -891,10 +892,33 @@ def _task_status_reason(task: dict) -> str | None:
 
 
 def _about_the_same_patient(patient: dict | None, on_record: dict, results: list[dict]) -> list[str]:
-    """The answer goes into this patient's record at the doctor's: another patient's result is refused."""
-    whose = {"/".join(str(ref).rsplit("/", 2)[-2:]) for ref in (((r.get("subject") or r.get("patient")) or {}).get("reference") for r in results) if ref}
-    if len(whose) > 1:
+    """The answer goes into this patient's record at the doctor's: another patient's result is refused. Where the
+    bridge can not compare, it says so."""
+    everything, book = answer_text.everything(results)
+    what, loss = "the answer and the referral", []
+    for p in ([patient] if patient else []) + [r for r in everything if r.get("resourceType") == "Patient"]:
+        loss += request_to_fhir.same_patient(p, on_record, what)
+    family = ((on_record.get("name") or [{}])[0].get("family") or "").casefold()
+    mine, seen = f"Patient/{patient['id']}" if patient and patient.get("id") else "", {}
+    for r in everything:
+        subject = r.get("subject") or r.get("patient")
+        if not isinstance(subject, dict):
+            continue
+        if subject.get("identifier"):
+            loss += request_to_fhir.same_patient({"identifier": [subject["identifier"]]}, on_record, what)
+        name = subject.get("display") or ""
+        if family and len(name.split()) > 1 and not re.search(r"\d", name) and family not in name.casefold():
+            raise ValueError(f"{what} are about different patients: a {r['resourceType']} is about somebody with another name")
+        address = answer_text.address_of(subject.get("reference") or "")
+        if not address or book.get(address, {}).get("resourceType") == "Patient":
+            continue                            # that Patient was compared above
+        if mine and address.startswith("Patient/") and address != mine:
+            raise ValueError(f"{what} are about different patients: a {r['resourceType']} is about {address}, and the patient is {mine}")
+        if address != mine:
+            seen.setdefault(address.split("/")[0] if address.startswith("Patient/") else "urn", set()).add(address)
+    if any(len(x) > 1 for x in seen.values()):
         raise ValueError("the results are about more than one patient")
-    said = [patient] if patient else []
-    said += [r for r in results if r.get("resourceType") == "Patient"]
-    return [n for p in said for n in request_to_fhir.same_patient(p, on_record, "the answer and the referral")]
+    if seen:
+        loss.append("The bridge can not check that the results are about the patient of the referral: they only point to "
+                    + ", ".join(sorted(a for x in seen.values() for a in x)) + ".")
+    return list(dict.fromkeys(loss))

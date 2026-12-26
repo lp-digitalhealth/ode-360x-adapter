@@ -28,8 +28,11 @@ The answer (PCC-57, PCC-59) is text. Every result becomes one line, and these ru
 | Anything marked "entered in error" | Nothing. A loss note says so |
 | A modifier extension | Nothing of that resource, and a loss note: the bridge cannot know what it changes |
 | Another extension, or a reference without a name | A loss note names it |
+| A drug that stands in a resource of its own | Its name, on the line of the request that points to it. Without a request: a loss note |
+| A report as a file | An attachment |
+| A status that is not one of FHIR's codes | The sender's own words, in front |
 | No result at all | "Referral completed." or "The referral is still open.", and a loss note |
-| A result about another patient than the referral's | Refused: nothing is sent |
+| A result about another patient than the referral's | Refused: nothing is sent. If the bridge can not compare, a loss note says so |
 
 Conformance: an implementation MUST record untranslatable dental content as
 narrative/attachment and emit a loss note; dropping it is non-conformant.

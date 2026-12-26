@@ -20,8 +20,7 @@ import html
 import re
 from datetime import datetime, timezone
 
-from . import answer_text, config
-from .attachments import flatten
+from . import answer_text, arex_common, config
 
 CDA_HEADER_TEMPLATE = """<?xml version="1.0" encoding="UTF-8"?>
 <ClinicalDocument xmlns="urn:hl7-org:v3" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
@@ -101,14 +100,17 @@ def build_consultation_note(*, patient: dict | None, result_resources: list[dict
     lines: list[str] = []
     dental_lines: list[str] = []
     around: list[str] = []
-    results = flatten(result_resources)
+    results, book = answer_text.everything(result_resources)
+    # A drug alone does not say whether it is taken. Where a request names it, it stands there.
+    asked = {answer_text.address_of(r["medicationReference"].get("reference", "")) for r in results if r.get("medicationReference")}
+    asked = {id(book[a]) for a in asked if a in book}
     for res in results:
         kind = res.get("resourceType", "")
-        if kind in answer_text.AROUND:
+        if kind in answer_text.AROUND and id(res) not in asked and not arex_common.is_manifest(res):
             around.append(kind)
         if kind in answer_text.AROUND | answer_text.ELSEWHERE:
             continue
-        line, lost = answer_text.describe(res)
+        line, lost = answer_text.describe(answer_text.named(res, book))
         loss_notes += lost
         if line:
             dental = answer_text.is_perio(res) or kind == "Procedure" and answer_text.is_cdt(res)

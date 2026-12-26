@@ -146,3 +146,79 @@ def test_appointments():
     for event in ("booked", "moved", "no-show"):
         with pytest.raises(ValueError, match="is closed"):
             book(event=event)
+
+
+def test_a_drug_that_stands_in_another_resource():
+    drug = {"resourceType": "Medication", "id": "m3", "code": concept("Clopidogrel")}
+    asked = {"resourceType": "MedicationRequest", "status": "stopped", "medicationReference": {"reference": "Medication/m3"}}
+    for results in ((asked, drug), (asked | {"contained": [drug], "medicationReference": {"reference": "#m3"}},),
+                    ({"resourceType": "Bundle", "entry": [{"resource": asked | {"medicationReference": {"reference": "urn:uuid:1"}}}, {"fullUrl": "urn:uuid:1", "resource": drug}]},)):
+        text, loss, _ = answer(*results)
+        assert "Medication: STOPPED: Clopidogrel" in text and text.count("Clopidogrel") == 1 and "no words" not in loss
+    text, loss, _ = answer(drug)
+    assert "Clopidogrel" not in text and "Not carried in the answer: Medication" in loss
+
+
+def test_what_stands_inside_another_resource():
+    inside = lambda n: {"resourceType": "Observation", "id": "1", "status": "final", "code": concept(f"Bleeding {n}"), "valueBoolean": True}
+    text, _, _ = answer(*({"resourceType": "Procedure", "status": "completed", "code": CDT, "contained": [inside(n)], "reasonReference": [{"reference": "#1"}]} for n in (1, 2)))
+    assert "Finding: Bleeding 1 = yes" in text and "Finding: Bleeding 2 = yes" in text and "reason: Bleeding 1" in text
+    ruled_out = {"resourceType": "Condition", "id": "c", "verificationStatus": state("refuted"), "code": concept("Cancer")}
+    assert "RULED OUT: Cancer" in answer({"resourceType": "Procedure", "status": "completed", "code": CDT, "reasonReference": [{"reference": "Condition/c"}]}, ruled_out)[0].split("|")[-1]
+
+
+@pytest.mark.parametrize("element, value, said", [
+    ("verificationStatus", {"coding": [{"system": "urn:local", "code": "L"}, {"code": "refuted"}]}, "RULED OUT: Cancer"),
+    ("verificationStatus", {"text": "Refuted"}, "RULED OUT: Cancer"), ("verificationStatus", {"coding": [{"code": "x9", "display": "Doubtful"}]}, "STATUS DOUBTFUL: Cancer"),
+    ("clinicalStatus", {"coding": [{"code": "L"}, {"code": "resolved"}]}, "RESOLVED: Cancer"), ("clinicalStatus", {"text": "resolved in 2020"}, "RESOLVED IN 2020: Cancer"),
+    ("verificationStatus", {"coding": [{"code": "L"}, {"code": "entered-in-error"}]}, None), ("verificationStatus", {"text": "Entered in Error"}, None)])
+def test_a_status_counts_wherever_it_stands(element, value, said):
+    text, loss, _ = answer({"resourceType": "Condition", "code": concept("Cancer"), element: value})
+    assert said in text if said else "Cancer" not in text and "entered in error" in loss
+
+
+def test_a_result_about_somebody_else_is_refused():
+    me = {"id": "p1", "name": [{"family": "Stonewright", "given": ["Wilma"]}]}
+    about = lambda subject, **more: {"resourceType": "Condition", "code": concept("Abscess"), "subject": subject} | more
+    for wrong in (about({"reference": "Patient/p2"}), about({"display": "Al Smith"}), about({"identifier": {"system": "urn:oid:2.16.840.1.113883.19.5", "value": "OTHER"}}),
+                  about({"reference": "#x"}, contained=[{"resourceType": "Patient", "id": "x", "name": [{"family": "Smith"}]}])):
+        with pytest.raises(ValueError, match="different patients"):
+            answer(wrong, patient=me)
+    for right in ("Patient/p1", "https://x.example.org/fhir/Patient/p1/_history/2"):
+        assert "can not check" not in answer(about({"reference": right}), about({"reference": "Patient/p1"}), patient=me)[1]
+    assert "can not check" in answer(about({"reference": "urn:uuid:7"}), about({"reference": "Patient/p1"}), patient=me)[1]
+
+
+def test_a_range_with_one_end_and_a_period():
+    assert "Suppuration = up to 7 mm" in answer(PERIO | {"valueRange": {"high": {"value": 7, "unit": "mm"}}})[0]
+    assert "Suppuration = 5 mm or more" in answer(PERIO | {"valueRange": {"low": {"value": 5, "unit": "mm"}}})[0]
+    assert "date: until 2027-01-01" in answer(PERIO | {"valueInteger": 1, "effectivePeriod": {"end": "2027-01-01"}})[0]
+
+
+def test_a_report_as_a_file_is_attached_and_not_printed():
+    pdf = "JVBERi0xLjQK" * 60
+    report = {"resourceType": "DiagnosticReport", "status": "final", "code": concept("Oral evaluation"), "presentedForm": [{"contentType": "application/pdf", "data": pdf}]}
+    text, _, _ = answer(report)
+    assert "Report: Oral evaluation" in text and text.count(pdf) == 1 and "data:" not in text
+
+
+def test_an_image_inside_another_resource_is_attached():
+    image = {"resourceType": "DocumentReference", "id": "d", "content": [{"attachment": {"contentType": "image/png", "data": "iVBORw0KGgo=", "title": "Bitewing"}}]}
+    assert "Bitewing" in answer({"resourceType": "Procedure", "status": "completed", "code": CDT, "contained": [image]})[0]
+
+
+def test_the_small_print():
+    text, loss, _ = answer({"resourceType": "MedicationRequest", "status": "active", "medicationCodeableConcept": concept("Ibuprofen"),
+                            "dosageInstruction": [{"text": "1 daily", "modifierExtension": [{"url": "http://x.example.org/not", "valueBoolean": True}]}]})
+    assert "Ibuprofen" not in text and "changes its meaning" in loss
+    assert "ABNORMAL" in answer(PERIO | {"component": [{"code": concept("Mesial"), "valueInteger": 5, "interpretation": [concept("ABNORMAL")]}]})[0]
+    assert "not carried: activity" in answer({"resourceType": "CarePlan", "status": "active", "description": "Recall", "activity": [{"reference": {"reference": "ServiceRequest/9"}}]})[1]
+    assert "Not carried in the answer: List, Provenance" in answer({"resourceType": "List"}, {"resourceType": "Provenance"})[1]
+
+
+def test_an_appointment_is_cancelled_with_a_new_time():
+    a = _adapter()
+    a.handle_inbound(_pcc55("REF-1001"))
+    event = lambda **kw: a.handle_appointment_event(referral_id="REF-1001", **kw)
+    event(event="booked", appointment_start="2027-02-16T09:00:00-05:00", appointment_end="2027-02-16T10:00:00-05:00")
+    assert event(event="cancelled", appointment_start="2027-02-17T09:00:00-05:00")["event"] == "appointment-cancelled"

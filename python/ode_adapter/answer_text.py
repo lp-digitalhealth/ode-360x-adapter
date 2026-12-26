@@ -8,31 +8,36 @@ from __future__ import annotations
 
 import re
 
-from . import config
+from . import arex_common, config
 
 # Part of a FHIR resource that is no news for the reader, or that is said elsewhere in the document.
 TECHNICAL = {"resourceType", "id", "meta", "identifier", "text", "language", "implicitRules", "contained", "extension",
              "subject", "patient", "encounter", "status", "code", "category", "issued", "intent", "priority", "basedOn", "partOf",
              "medicationCodeableConcept", "medicationReference", "vaccineCode", "clinicalStatus", "verificationStatus", "bodySite",
-             "doNotPerform", "instantiatesCanonical", "instantiatesUri", "userSelected", "system", "version", "div", "reference"}
+             "doNotPerform", "presentedForm", "instantiatesCanonical", "instantiatesUri", "userSelected", "system", "version", "div", "reference"}
 # Resources that say who, where or how, not what was found: named in one loss note.
-AROUND = {"Practitioner", "PractitionerRole", "Organization", "Location", "Encounter", "Device", "Endpoint", "RelatedPerson", "Coverage"}
+AROUND = {"Practitioner", "PractitionerRole", "Organization", "Location", "Encounter", "Device", "Endpoint", "RelatedPerson", "Coverage",
+          "Provenance", "List", "OperationOutcome", "Medication", "Group", "Specimen", "Substance"}
 # Carried in another way, or only for machines.
-ELSEWHERE = {"Patient", "Task", "Provenance", "DocumentReference", "Media", "Binary", "List", "OperationOutcome"}
+ELSEWHERE = {"Patient", "Task", "Provenance", "DocumentReference", "Media", "Binary"}
 
 DONE = {"completed", "final", "amended", "corrected", "active", "current", "finished"}
 STATUS = {
     ("Procedure", "not-done"): "NOT DONE", ("Procedure", "preparation"): "PLANNED, NOT DONE YET", ("Procedure", "in-progress"): "STARTED, NOT FINISHED",
     ("Procedure", "stopped"): "STOPPED BEFORE THE END", ("Observation", "cancelled"): "NOT DONE", ("DiagnosticReport", "cancelled"): "NOT DONE",
+    ("Observation", "registered"): "NO RESULT YET", ("DiagnosticReport", "registered"): "NO RESULT YET",
     ("MedicationRequest", "completed"): "NO LONGER TAKEN", ("MedicationRequest", "stopped"): "STOPPED", ("MedicationStatement", "completed"): "NO LONGER TAKEN",
     ("MedicationStatement", "not-taken"): "NOT TAKEN", ("CarePlan", "completed"): "PLAN CARRIED OUT", ("CarePlan", "revoked"): "PLAN WITHDRAWN",
     ("ServiceRequest", "revoked"): "WITHDRAWN",
 }
+# What a problem's or an allergy's status can say, the weightiest first: whoever sends two, the first of these counts.
+KNOWN = ("entered-in-error", "refuted", "differential", "provisional", "unconfirmed", "confirmed",
+         "resolved", "remission", "inactive", "recurrence", "relapse", "active")
 VERIFICATION = {"refuted": "RULED OUT", "unconfirmed": "NOT CONFIRMED", "provisional": "NOT CONFIRMED", "differential": "NOT CONFIRMED, ONE OF SEVERAL"}
 NAMES = {"Procedure": "Procedure", "Condition": "Problem", "MedicationRequest": "Medication", "MedicationStatement": "Medication",
          "MedicationAdministration": "Medication given", "AllergyIntolerance": "Allergy or intolerance", "Observation": "Finding",
          "DiagnosticReport": "Report", "ServiceRequest": "Ordered or advised", "ClinicalImpression": "Assessment", "CarePlan": "Plan"}
-LABELS = {"note": "note", "statusReason": "reason", "reasonCode": "reason", "performedDateTime": "date", "performedPeriod": "date", "effectiveDateTime": "date",
+LABELS = {"note": "note", "statusReason": "reason", "reasonCode": "reason", "reasonReference": "reason", "performedDateTime": "date", "performedPeriod": "date", "effectiveDateTime": "date",
           "effectivePeriod": "date", "onsetDateTime": "since", "abatementDateTime": "until", "authoredOn": "written on", "recordedDate": "recorded on",
           "occurrenceDateTime": "date", "dosageInstruction": "dose", "dosage": "dose", "conclusionCode": "conclusion", "performer": "by", "requester": "by",
           "component": "details"}
@@ -55,13 +60,19 @@ def words(value) -> str:
     if "numerator" in value or "denominator" in value:
         return f"{words(value.get('numerator'))} / {words(value.get('denominator'))}"
     if {"start", "end"} & set(value) and not set(value) - {"start", "end", "extension", "id"}:
-        return f"{value.get('start', '')} to {value.get('end', '')}".strip() if value.get("end") else f"from {value['start']}"
+        start, end = value.get("start"), value.get("end")
+        return f"{start} to {end}" if start and end else f"until {end}" if end else f"from {start}"
     if {"low", "high"} & set(value) and not set(value) - {"low", "high", "extension", "id", "text", "type"}:
-        return " to ".join(w for w in (words(value.get("low")), words(value.get("high"))) if w)
+        low, high = words(value.get("low")), words(value.get("high"))
+        return f"{low} to {high}" if low and high else f"up to {high}" if high else f"{low} or more"
+    if "contentType" in value and {"data", "url"} & set(value) or "data" in value and len(str(value["data"])) > 500:
+        return f"a file that is not in this document ({value.get('title') or value.get('contentType') or 'without a name'})"
     if "reference" in value or set(value) <= {"display", "type", "identifier"}:
         return words(value.get("display"))
     if isinstance(value.get("code"), dict) and any(k.startswith("value") or k == "dataAbsentReason" for k in value):    # component
-        return f"{words(value['code'])} = {result(value) or 'no value given'}"
+        said = f"{words(value['code'])} = {result(value) or 'no value given'}"
+        beside = {k: v for k, v in value.items() if k not in ("code", "dataAbsentReason") and not k.startswith("value")}
+        return ", ".join(x for x in (said, words({"item": 0} | beside).removeprefix("0").removeprefix(", ")) if x)
     said = []
     for key, inner in value.items():
         text = "" if key in TECHNICAL - {"text", "code", "status", "bodySite", "doNotPerform"} else words(inner)
@@ -100,16 +111,122 @@ def teeth(res: dict) -> str:
     return f" (tooth {named})" if dental and not named.lower().startswith(("tooth", "teeth")) else f" ({named})"
 
 
+def everything(results: list[dict]) -> tuple[list[dict], dict[str, dict]]:
+    """(all resources, also those in a Bundle or inside another one; the address of each -> the resource)"""
+    found, book = [], {}
+
+    def take(res: dict, address: str = "") -> None:
+        if res.get("resourceType") == "Bundle":
+            for e in res.get("entry", []):
+                if e.get("resource"):
+                    take(e["resource"], e.get("fullUrl", ""))
+            return
+        inside = {f"#{c.get('id')}": c for c in res.get("contained", [])}
+        if inside:                              # "#1" is another resource in every resource: make the addresses one of a kind
+            mark = f"#{len(book)}-"
+            res = _renamed({k: v for k, v in res.items() if k != "contained"}, set(inside), mark)
+            for local, c in inside.items():
+                c = _renamed(c, set(inside), mark)
+                book[mark + local[1:]] = c
+                found.append(c)
+        found.append(res)
+        for a in (address, res.get("_fullUrl"), f"{res['resourceType']}/{res['id']}" if res.get("id") else ""):
+            if a:
+                book[address_of(a)] = res
+    for r in results:
+        take(r)
+    return found, book
+
+
+def address_of(reference: str) -> str:
+    """Without the version, and without the server: "Patient/1"."""
+    reference = str(reference).split("/_history/")[0]
+    return reference if reference.startswith(("#", "urn:")) else "/".join(reference.rsplit("/", 2)[-2:])
+
+
+def _renamed(value, local: set, mark: str):
+    if isinstance(value, list):
+        return [_renamed(v, local, mark) for v in value]
+    if not isinstance(value, dict):
+        return value
+    return {k: mark + v[1:] if k == "reference" and v in local else _renamed(v, local, mark) for k, v in value.items()}
+
+
+def named(value, book: dict[str, dict]):
+    """The same resource, where each reference has the name of what it points to."""
+    if isinstance(value, list):
+        return [named(v, book) for v in value]
+    if not isinstance(value, dict):
+        return value
+    value = {k: named(v, book) for k, v in value.items()}
+    if isinstance(value.get("reference"), str):
+        target = book.get(address_of(value["reference"]))
+        own = _name(target, book) if target else ""
+        if own:                                 # what the resource says comes before what the reference says about it
+            value["display"] = own
+    return value
+
+
+def _name(res: dict, book: dict[str, dict]) -> str:
+    kind = res["resourceType"]
+    if kind == "PractitionerRole":
+        res = book.get(address_of((res.get("practitioner") or {}).get("reference", "")), {})
+        return (_name(res, {}) if res else "")
+    if isinstance(res.get("name"), str):
+        return res["name"]
+    if isinstance(res.get("name"), list) and res["name"]:
+        n = res["name"][0]
+        return n.get("text") or " ".join([*n.get("prefix", []), *n.get("given", []), *filter(None, [n.get("family")]), *n.get("suffix", [])])
+    what = words(res.get("code") or res.get("medicationCodeableConcept") or res.get("vaccineCode") or res.get("summary") or res.get("description") or res.get("title"))
+    return ": ".join(x for x in (*marks_of(res), what) if x) if what else ""
+
+
+def state(concept: dict | None) -> str:
+    """The status in a CodeableConcept: a code of FHIR's wherever it stands, else the sender's own words."""
+    if not concept:
+        return ""
+    said = [w for c in concept.get("coding", []) for w in (c.get("code"), c.get("display")) if w] + [concept.get("text") or ""]
+    plain = {re.sub(r"[\s_-]+", "-", w.strip().lower()) for w in said}
+    return next((k for k in KNOWN if k in plain), "") or words(concept)
+
+
+def marks_of(res: dict) -> list[str]:
+    """What has to stand in front of the name, so that nobody takes it for a fact of today."""
+    kind, status = res.get("resourceType", ""), str(res.get("status") or "").strip().lower()
+    verified, clinical = state(res.get("verificationStatus")), state(res.get("clinicalStatus"))
+    if "entered-in-error" in (status, verified, clinical):
+        return ["ENTERED IN ERROR"]
+    marks = [VERIFICATION.get(verified) or ("" if verified in ("", "confirmed") else f"STATUS {verified.upper()}"),
+             "" if clinical in ("", "active") else clinical.upper(), "DO NOT GIVE OR DO" if res.get("doNotPerform") else "",
+             STATUS.get((kind, status)) or ("" if status in DONE or not status else status.replace("-", " ").upper())]
+    return [m for m in marks if m]
+
+
+def unsaid(value, key: str = "") -> set[str]:
+    """Where a reference points to something that has no name here."""
+    if isinstance(value, list):
+        return {k for v in value for k in unsaid(v, key)}
+    if not isinstance(value, dict):
+        return set()
+    here = {key} if value.get("reference") and not value.get("display") else set()
+    return here | {k for name, v in value.items() if name not in TECHNICAL - {"code", "bodySite", "medicationReference"} for k in unsaid(v, name)}
+
+
+def has_modifier(value) -> bool:
+    if isinstance(value, list):
+        return any(map(has_modifier, value))
+    return isinstance(value, dict) and (bool(value.get("modifierExtension")) or any(has_modifier(v) for k, v in value.items() if k != "contained"))
+
+
 def describe(res: dict) -> tuple[str, list[str]]:
     """(the line for the doctor, or "" if none is sent; the loss notes)."""
     kind, loss, used = res.get("resourceType", ""), [], set()
     what = words(res.get("code") or res.get("medicationCodeableConcept") or res.get("medicationReference") or res.get("vaccineCode"))
-    verified, clinical = (words_of_code(res.get(k)) for k in ("verificationStatus", "clinicalStatus"))
-    status = res.get("status") or ""
+    marks, status = marks_of(res), res.get("status")
     name = f"{kind} '{what or words(res.get('summary') or res.get('description') or res.get('title')) or 'without a name'}'"
-    if "entered-in-error" in (status, verified):
+    if marks == ["ENTERED IN ERROR"]:
         return "", [f"{name} was entered in error: not sent."]
-    if res.get("modifierExtension"):
+    if has_modifier(res):
         return "", [f"{name} has an extension that changes its meaning, and the bridge does not know it: not sent. Tell the doctor in another way."]
 
     if kind == "ClinicalImpression":
@@ -120,11 +237,9 @@ def describe(res: dict) -> tuple[str, list[str]]:
     if not what:
         loss.append(f"{name}: the dental side gave no words for it.")
     head = "Dental procedure (CDT)" if kind == "Procedure" and is_cdt(res) else "Periodontal finding" if is_perio(res) else NAMES.get(kind) or kind
-    marks = [VERIFICATION.get(verified, ""), "" if clinical in ("", "active") else clinical.upper(), "DO NOT GIVE OR DO" if res.get("doNotPerform") else ""]
-    marks.append(STATUS.get((kind, status)) or ("" if status in DONE or not status else status.replace("-", " ").upper()))
     if kind == "Procedure" and not status:
         loss.append(f"{name}: the dental side does not say whether it was done.")
-    line = ", ".join(m for m in marks if m)
+    line = ", ".join(marks)
     line = f"{head}: " + (f"{line}: " if line else "") + (what or "no name given") + teeth(res)
     if kind == "Observation":
         value = result(res)
@@ -145,7 +260,7 @@ def describe(res: dict) -> tuple[str, list[str]]:
             silent.append(key)
     if more:
         line += " | " + " | ".join(more)
-    silent += sorted({url.rsplit("/", 1)[-1] for url in extensions(res)})
+    silent += sorted((unsaid(res) - set(silent)) | {url.rsplit("/", 1)[-1] for url in extensions(res)})
     if silent:
         loss.append(f"{name}: not carried: {', '.join(silent)}.")
     if kind == "Procedure" and is_cdt(res):
@@ -155,10 +270,6 @@ def describe(res: dict) -> tuple[str, list[str]]:
     elif kind not in ("Procedure", "ClinicalImpression", "CarePlan"):
         loss.append(f"{name} -> narrative only")
     return line, loss
-
-
-def words_of_code(concept: dict | None) -> str:
-    return next((c["code"] for c in (concept or {}).get("coding", []) if c.get("code")), "")
 
 
 def extensions(value) -> list[str]:
