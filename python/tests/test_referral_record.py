@@ -476,3 +476,25 @@ def test_an_appointment_is_found_by_its_own_id():
     assert unknown["request"] == {"method": "POST", "url": "Appointment"}
     assert all(any(i["system"].startswith("urn:oid:") and i["value"] == REFERRAL for i in e["resource"]["identifier"])
                for e in (known, unknown))
+
+
+@pytest.mark.parametrize("said, days", [(None, 90), ("", 90), ("30", 30), (" 0 ", 0), ("0.5", 0.5)])
+def test_the_days_to_keep_a_referral_are_set_during_setup(monkeypatch, said, days):
+    from ode_adapter import config
+    monkeypatch.delenv("ODE_ADAPTER_STORE_KEEP_DAYS", raising=False)
+    if said is not None:
+        monkeypatch.setenv("ODE_ADAPTER_STORE_KEEP_DAYS", said)
+    assert config.Settings().store_keep_days == days
+
+
+@pytest.mark.parametrize("said", ["ninety", "-1", "nan", "90 days"])
+def test_a_wrong_number_of_days_names_the_setting(monkeypatch, said):
+    from ode_adapter import config
+    monkeypatch.setenv("ODE_ADAPTER_STORE_KEEP_DAYS", said)
+    with pytest.raises(ValueError, match="ODE_ADAPTER_STORE_KEEP_DAYS must be a number of days"):
+        config.Settings()
+
+
+def test_the_docker_setup_offers_the_days_to_keep():
+    setup = (Path(__file__).parents[2] / "docker" / "docker-compose.yml").read_text()
+    assert "ODE_ADAPTER_STORE_KEEP_DAYS: ${ODE_ADAPTER_STORE_KEEP_DAYS:-90}" in setup
