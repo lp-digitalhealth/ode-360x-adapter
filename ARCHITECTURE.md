@@ -183,8 +183,8 @@ Outbound FHIR conforms to the ODE Native contract (`spec/api/ode-openapi.yaml`,
   do not carry CDT: CDT codings are dropped (text preserved); CPT/HCPCS for
   services. ICD-10 for diagnoses is must-support only for medical→dental: a dentist's diagnosis is text. Dental→dental keeps CDT.
 - **`ODEMedicationList`** — a base-FHIR `List` (status `current`, mode `snapshot`,
-  LOINC `10160-0`) aggregating the current-medication `MedicationRequest`s, referenced
-  from `ServiceRequest.supportingInfo`.
+  LOINC `10160-0`) aggregating the current-medication `MedicationRequest`s that the bridge writes, referenced
+  from `ServiceRequest.supportingInfo`. Another sender's list may also hold a `MedicationStatement`.
 - **`ODEReferralTask`** — the Task profile, with `businessStatus` drawn from
   `http://hl7.org/fhir/us/ode/CodeSystem/ode-referral-sub-status` (`received`, `accepted`,
   `declined`, `interim-results`, `outcome-final`, `appointment-booked`, …).

@@ -12,7 +12,7 @@ transaction); the normative content mapping is in
 ## FhirBackend — drives an ODE Native FHIR R4 server
 | Method | Input | Output | Notes |
 |---|---|---|---|
-| submit_referral_bundle | transaction `Bundle` | transaction-response `Bundle` | `POST /` transaction Bundle (ODE contract). Carries a directional `ServiceRequest` (ODE profile per direction — see crosswalk §4) + `ODEReferralTask`. Expected supporting set: `Condition` (diagnoses, via `reasonReference`), the current medication list as an `ODEMedicationList` (`List`, LOINC `10160-0`) over US Core `MedicationRequest` (RxNorm), and `AllergyIntolerance` — the medication list + allergy linked from `ServiceRequest.supportingInfo` |
+| submit_referral_bundle | transaction `Bundle` | transaction-response `Bundle` | `POST /` transaction Bundle (ODE contract). Carries a directional `ServiceRequest` (ODE profile per direction — see crosswalk §4) + `ODEReferralTask`. Expected supporting set: `Condition` (diagnoses, via `reasonReference`), the current medication list as an `ODEMedicationList` (`List`, LOINC `10160-0`) over US Core `MedicationRequest` (RxNorm; what the bridge writes, while another sender's list may also hold a `MedicationStatement`), and `AllergyIntolerance` — the medication list + allergy linked from `ServiceRequest.supportingInfo` |
 | update_task_status | task id, status, reason?, business_status?, outputs? | `Task` | COW: also carries `businessStatus` (system `http://hl7.org/fhir/us/ode/CodeSystem/ode-referral-sub-status`) + `Task.output` |
 | update_request_status | request id, status, reason? | `ServiceRequest` | COW: authorization lifecycle (`completed`/`revoked`) |
 | get_task | task id | `Task` | |

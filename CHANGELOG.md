@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased — the guide's new version (#54)
+- **Build:** the bridge's output is checked against the guide with US Core profiles for people and organizations.
+- **Specification:** a medication can be a `MedicationRequest` or a `MedicationStatement`, and a receiver looks in both. Provenance
+  is recommended, not required.
+
 ## Unreleased — the guide's new version (#52)
 - **Build:** the bridge's output is checked against the guide as merged on 2026-12-26.
 - **Specification:** a dentist's diagnosis is text, kept as written. A SNOMED CT code beside it is optional. SNODENT is not
