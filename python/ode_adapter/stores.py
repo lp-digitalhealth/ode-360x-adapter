@@ -63,6 +63,7 @@ class Episode:
     # The receiver has accepted. A decline is part of PCC-55 before this, PCC-56 after.
     accepted: bool = False
     # A cancellation is a request until the receiver confirms: None | requested | confirmed.
+    # `closing`: the other side was told, and the FHIR server has not yet been changed.
     cancellation: str | None = None
     cancellation_task_id: str | None = None
     # The appointment last notified: {"id", "authority", "start", "end", "provider"}.

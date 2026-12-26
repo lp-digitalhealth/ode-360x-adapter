@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased — a cancellation that could not be finished (#32)
+- **Fixed, Python:** if the FHIR server fails after a cancellation is confirmed, the same answer can be given again.
+  The bridge then closes the Task and the ServiceRequest, and sends no second 360X message.
+
 ## Unreleased — what an order says about time and language (#37)
 - **Changed, Python:** the date to be seen by tells how urgent a referral is, as 360X says. A priority flag in the
   order (`TQ1-9`) is passed on as written, and is no longer turned into a FHIR priority.
