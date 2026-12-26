@@ -31,6 +31,7 @@ python python/samples/demo.py
 
 # Everything in containers (FHIR server + adapter + demo UI):
 export ODE_ADAPTER_INBOUND_TOKEN=$(openssl rand -hex 32)
+export ODE_ADAPTER_STORE_KEEP_DAYS=90   # days to keep the record of a closed referral: your choice
 docker compose -f docker/docker-compose.yml up --build
 ```
 
@@ -45,4 +46,4 @@ differs, `spec/` is right and the code is wrong. See `CONTRIBUTING.md`.
 
 ## License
 
-Apache-2.0 (confirm). See `LICENSE`.
+Apache License 2.0. See [`LICENSE`](LICENSE).
