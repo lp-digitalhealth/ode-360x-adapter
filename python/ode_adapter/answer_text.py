@@ -190,13 +190,22 @@ def state(concept: dict | None) -> str:
     return next((k for k in KNOWN if k in plain), "") or words(concept)
 
 
+def about(subject) -> str:
+    """The kind of thing that a result is about, if the reference says it: "Patient", "Device"."""
+    subject = subject if isinstance(subject, dict) else {}
+    address = address_of(subject.get("reference") or "")
+    return subject.get("type") or (address.split("/")[0] if "/" in address else "")
+
+
 def marks_of(res: dict) -> list[str]:
     """What has to stand in front of the name, so that nobody takes it for a fact of today."""
     kind, status = res.get("resourceType", ""), str(res.get("status") or "").strip().lower()
     verified, clinical = state(res.get("verificationStatus")), state(res.get("clinicalStatus"))
     if "entered-in-error" in (status, verified, clinical):
         return ["ENTERED IN ERROR"]
-    marks = [VERIFICATION.get(verified) or ("" if verified in ("", "confirmed") else f"STATUS {verified.upper()}"),
+    other = about(res.get("subject"))
+    marks = [f"NOT ABOUT THE PATIENT, BUT A {label(other).upper()}" if other not in ("", "Patient") else "",
+             VERIFICATION.get(verified) or ("" if verified in ("", "confirmed") else f"STATUS {verified.upper()}"),
              "" if clinical in ("", "active") else clinical.upper(), "DO NOT GIVE OR DO" if res.get("doNotPerform") else "",
              STATUS.get((kind, status)) or ("" if status in DONE or not status else status.replace("-", " ").upper())]
     return [m for m in marks if m]

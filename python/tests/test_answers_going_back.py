@@ -249,3 +249,14 @@ def test_another_display_name_does_not_stop_a_result_that_fits():
     assert "about a Device" in answer(finding({"reference": "Device/1", "display": "Autoclave Two"}), patient=me)[1]
     with pytest.raises(ValueError, match="another name"):
         answer(finding({"display": "Al Smith"}), patient=me)
+
+
+def test_the_doctor_reads_what_a_result_is_about():
+    assert "NOT ABOUT THE PATIENT, BUT A RELATED PERSON: Suppuration" in answer(PERIO | {"valueInteger": 1, "subject": {"reference": "RelatedPerson/7"}})[0]
+    with pytest.raises(ValueError, match="another name"):
+        answer(PERIO | {"valueInteger": 1, "subject": {"display": "Patient Al Smith"}})
+
+
+def test_a_second_file_of_a_document_is_told():
+    file = {"attachment": {"contentType": "image/png", "data": "iVBORw0KGgo=", "title": "Bitewing"}}
+    assert "has 2 files. Only the first is sent" in answer({"resourceType": "DocumentReference", "status": "current", "content": [file, file]})[1]

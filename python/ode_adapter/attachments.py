@@ -237,12 +237,18 @@ def prepare_outbound(result_resources: list[dict], *, cfg: Settings,
         if d.get("status") == "superseded":
             out.loss_notes.append(f"Attachment '{name}' was replaced by a newer one. It is sent, and marked as replaced.")
             d = d | {"content": [d["content"][0] | {"attachment": att | {"title": f"REPLACED BY A NEWER ONE: {name}"}}, *d["content"][1:]]} if att else d
+        if len(d.get("content") or []) > 1:
+            out.loss_notes.append(f"Attachment '{name}' has {len(d['content'])} files. Only the first is sent.")
         drs.append(d)
     threshold = cfg.attachment_embed_max_bytes
     claimed: set[str] = set()
 
     for man in manifests:
         facts = ac.ManifestFacts.of(man)
+        if man.get("status") == "entered-in-error" or answer_text.has_modifier(man):
+            out.loss_notes.append(f"ARex manifest {man.get('id')} was entered in error, or has an extension that changes its meaning: its files are not sent.")
+            claimed |= set(facts.entries)
+            continue
         by_id = {f"DocumentReference/{d.get('id')}": d for d in drs if d.get("id")}
         entries: list[ContentEntry] = []
         for ref in sorted(set(facts.entries) - held):

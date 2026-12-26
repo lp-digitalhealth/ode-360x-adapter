@@ -92,6 +92,14 @@ def test_small_image_pulled_verified_and_embedded_as_observation_media():
     assert any("ARex finding SIGNATURE_NOT_VERIFIED" in n for n in out["loss_notes"])
 
 
+def test_a_manifest_entered_in_error_sends_none_of_its_files():
+    rig = Rig()
+    text, manifest, *entries = rig.resources()
+    out = rig.event([text, manifest | {"status": "entered-in-error"}, *entries])
+    assert media(cda_of(out)) == [] and not rig.dental.token_requests and "linkHtml" not in out["packaged"]["documents"][0]["content"]
+    assert any("its files are not sent" in n for n in out["loss_notes"])
+
+
 def test_embed_threshold_is_configurable():
     rig = Rig(attachment_embed_max_bytes=10_000)
     out = rig.event()
