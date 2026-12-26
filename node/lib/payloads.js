@@ -189,7 +189,7 @@ function richReferral(referralId, form, persona) {
     },
     service: {
       code: pick(sf.code, d.service.code),
-      system: pick(sf.system, d.service.system),
+      system: sf.code ? (sf.system || "") : pick(sf.system, d.service.system),
       display: pick(sf.display, d.service.display),
     },
     diagnoses: diagnosesFromForm(form, d),
@@ -203,7 +203,7 @@ function diagnosesFromForm(form, d) {
   const list = (form && form.diagnoses) || [];
   const out = list
     .filter((x) => x && (x.code || x.display))
-    .map((x) => ({ code: x.code || "", system: x.system || "icd10", display: x.display || x.code }));
+    .map((x) => ({ code: x.code || "", system: x.system || "", display: x.display || x.code }));
   return out.length ? out : d.diagnoses;
 }
 
@@ -211,7 +211,7 @@ function medicationsFromForm(form, d) {
   const list = (form && form.medications) || [];
   const out = list
     .filter((x) => x && (x.code || x.display))
-    .map((x) => ({ code: x.code || "", system: x.system || "rxnorm", display: x.display || x.code }));
+    .map((x) => ({ code: x.code || "", system: x.system || "", display: x.display || x.code }));
   return out.length ? out : (d.medications || []);
 }
 
@@ -274,9 +274,22 @@ function xhtmlList(items) {
   return "<list>" + items.filter(Boolean).map((i) => "<item>" + esc(i) + "</item>\n").join("") + "</list>";
 }
 
-function dxOid(system) { return OID[(system || "icd10").toLowerCase()] || OID.icd10; }
-function svcOid(system) { return OID[(system || "cpt").toLowerCase()] || OID.cpt; }
-function medOid(system) { return OID[(system || "rxnorm").toLowerCase()] || OID.rxnorm; }
+// The other names of the systems above, and how a code is written when no system is stated (as config.py has them).
+const ALSO = {
+  icd10cm: "icd10", snomedct: "snomed", sct: "snomed", cpt4: "cpt",
+  "hl7.org/fhir/sid/icd-10-cm": "icd10", "snomed.info/sct": "snomed", "ada.org/cdt": "cdt", "ama-assn.org/go/cpt": "cpt",
+  "cms.gov/medicare/coding/hcpcsreleasecodesets": "hcpcs", "loinc.org": "loinc", "nlm.nih.gov/research/umls/rxnorm": "rxnorm",
+};
+const WRITTEN = { icd10: /^(?!D\d{4}$)[A-Z]\d[0-9AB]\.?[0-9A-Z]{0,4}$/i, cpt: /^\d{4}[0-9A-Z]$/i, rxnorm: /^\d{1,7}$/ };
+// "" when nobody can tell the system: the code is then sent in words only, never under another system's name.
+function oidOf(item, usual) {
+  const said = String(item.system || "").trim().toLowerCase();
+  if (!said || (usual === "icd10" && said === "icd")) return WRITTEN[usual].test(String(item.code || "").trim()) ? OID[usual] : "";
+  const oid = said.replace(/^urn:oid:/, "");
+  if (/^[0-2](\.\d+)+$/.test(oid)) return oid;
+  const name = /^https?:/.test(said) ? said.replace(/^https?:\/\/(www\.)?/, "").replace(/\/+$/, "") : said.replace(/[^a-z0-9]/g, "");
+  return OID[ALSO[name] || name] || "";
+}
 
 // Enriched Referral Note C-CDA carrying the referral-grade dataset (referring +
 // rendering providers in the header, coded diagnoses, requested service, coverage,
@@ -321,18 +334,19 @@ function referralNoteCda(rich) {
 
   const dxLines = [], dxEntries = [], dentalDx = [];
   (rich.diagnoses || []).forEach((dx) => {
-    if ((dx.system || "").toLowerCase() === "cdt") { dentalDx.push("Dental diagnosis (CDT): " + (dx.display || dx.code)); return; }
-    if (dx.code) dxEntries.push('<entry><observation classCode="OBS" moodCode="EVN"><value code="' + esc(dx.code) + '" codeSystem="' + dxOid(dx.system) + '" displayName="' + esc(dx.display || "") + '"/></observation></entry>');
+    const oid = oidOf(dx, "icd10");
+    if (oid === OID.cdt) { dentalDx.push("Dental diagnosis (CDT): " + (dx.display || dx.code)); return; }
+    if (dx.code && oid) dxEntries.push('<entry><observation classCode="OBS" moodCode="EVN"><value code="' + esc(dx.code) + '" codeSystem="' + oid + '" displayName="' + esc(dx.display || "") + '"/></observation></entry>');
     dxLines.push((dx.display || "") + (dx.code ? " (" + dx.code + ")" : ""));
   });
   if (dxLines.length) sections.push(sectionEntries("11450-4", "Problem List", "Problems / Diagnoses", dxLines, dxEntries));
 
   const medLines = [], medEntries = [];
   (rich.medications || []).forEach((m) => {
-    if (m.code) {
+    if (m.code && oidOf(m, "rxnorm")) {
       medEntries.push('<entry><substanceAdministration classCode="SBADM" moodCode="EVN">' +
         '<consumable><manufacturedProduct><manufacturedMaterial>' +
-        '<code code="' + esc(m.code) + '" codeSystem="' + medOid(m.system) + '" displayName="' + esc(m.display || "") + '"/>' +
+        '<code code="' + esc(m.code) + '" codeSystem="' + oidOf(m, "rxnorm") + '" displayName="' + esc(m.display || "") + '"/>' +
         '</manufacturedMaterial></manufacturedProduct></consumable>' +
         '</substanceAdministration></entry>');
     }
@@ -341,7 +355,7 @@ function referralNoteCda(rich) {
   if (medLines.length) sections.push(sectionEntries("10160-0", "Medications", "Current Medications", medLines, medEntries));
 
   if (svc.code || svc.display) {
-    const codeAttr = svc.code ? 'code="' + esc(svc.code) + '" codeSystem="' + svcOid(svc.system) + '" ' : "";
+    const codeAttr = svc.code && oidOf(svc, "cpt") ? 'code="' + esc(svc.code) + '" codeSystem="' + oidOf(svc, "cpt") + '" ' : "";
     const svcEntry = '<entry><procedure classCode="PROC" moodCode="RQO"><code ' + codeAttr + 'displayName="' + esc(svc.display || "") + '"/></procedure></entry>';
     sections.push(sectionEntries("18776-5", "Plan of Treatment", "Requested Service",
       ["Requested: " + (svc.display || svc.code) + (svc.code ? " (" + svc.code + ")" : "")], [svcEntry]));

@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased — a code of an unknown system (#56)
+- **Fixed, Python:** a referral from the dental intake form labelled a diagnosis code as ICD-10-CM when it did not know the
+  code's system, also SNOMED CT sent as `http://snomed.info/sct`. The same happened with services (CPT) and medications
+  (RxNorm). A system is now known by its short name, its address or its OID. A code whose system is not known is not sent
+  as a code: the words are sent, and a loss note names the code.
+- **Changed, Python:** a code without any system is taken for ICD-10-CM (diagnosis), CPT (service) or RxNorm (medication)
+  only if it is written like one, such as `K13.79`. `D7140` as a service is no longer called CPT.
+- **Fixed, demo page:** the page does the same in the 360X messages that it builds.
+
 ## Unreleased — the guide's new version (#54)
 - **Build:** the bridge's output is checked against the guide with US Core profiles for people and organizations.
 - **Specification:** a medication can be a `MedicationRequest` or a `MedicationStatement`, and a receiver looks in both. Provenance

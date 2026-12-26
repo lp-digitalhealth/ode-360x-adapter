@@ -237,22 +237,14 @@ REFERRAL_HEADER_TEMPLATE = """<?xml version="1.0" encoding="UTF-8"?>
 </ClinicalDocument>
 """
 
-# OID for each diagnosis / service code system (mirror of config.OID_TO_SYSTEM).
-_SYSTEM_OID = {
-    config.SYS_ICD10: "2.16.840.1.113883.6.90",
-    config.SYS_SNOMED: "2.16.840.1.113883.6.96",
-    config.SYS_CPT: "2.16.840.1.113883.6.12",
-    config.SYS_HCPCS: "2.16.840.1.113883.6.285",
-    config.SYS_LOINC: "2.16.840.1.113883.6.1",
-    config.SYS_RXNORM: "2.16.840.1.113883.6.88",
-    config.SYS_CDT: "2.16.840.1.113883.6.13",
-}
-_DX_SYS = {"icd10": config.SYS_ICD10, "icd-10": config.SYS_ICD10,
-           "snomed": config.SYS_SNOMED, "cdt": config.SYS_CDT}
-_SVC_SYS = {"cpt": config.SYS_CPT, "hcpcs": config.SYS_HCPCS,
-            "loinc": config.SYS_LOINC, "cdt": config.SYS_CDT,
-            "snomed": config.SYS_SNOMED}
-_MED_SYS = {"rxnorm": config.SYS_RXNORM, "snomed": config.SYS_SNOMED}
+def _oid_for(code: str | None, system: str | None, what: str, loss_notes: list[str]) -> str | None:
+    """The OID of the code's system. None, with a loss note, if a C-CDA can not name the system: the code is then
+    sent in words only, never under the name of another system."""
+    oid = config.SYSTEM_TO_OID.get(system or "") or (system.removeprefix("urn:oid:") if (system or "").startswith("urn:oid:") else None)
+    if code and not oid:
+        loss_notes.append(f"{what}: the code {code} is only words in the document, which has no name for its system {system}." if system
+                          else f"{what}: the code {code} is not sent as a code, because its code system is not known.")
+    return oid
 
 
 def _build_rich_referral_note(rich: dict) -> tuple[str, list[str]]:
@@ -273,14 +265,13 @@ def _build_rich_referral_note(rich: dict) -> tuple[str, list[str]]:
     for dx in (rich.get("diagnoses") or []):
         code = dx.get("code")
         display = dx.get("display") or code or ""
-        sys_key = (dx.get("system") or "icd10").lower()
-        if sys_key == "cdt":
+        system = config.system_of(dx, config.SYS_ICD10)
+        if system == config.SYS_CDT:
             dental_lines.append(f"Dental diagnosis (CDT): {display}")
             loss_notes.append(f"Dental diagnosis '{display}' -> narrative only")
             continue
-        fhir_sys = _DX_SYS.get(sys_key, config.SYS_ICD10)
-        oid = _SYSTEM_OID.get(fhir_sys, "2.16.840.1.113883.6.90")
-        if code:
+        oid = _oid_for(code, system, f"Diagnosis '{display}'", loss_notes)
+        if code and oid:
             problem_entries.append(_coded_observation_entry(code, oid, display))
         problem_lines.append(f"{display} ({code})" if code else display)
     if problem_lines or problem_entries:
@@ -294,10 +285,8 @@ def _build_rich_referral_note(rich: dict) -> tuple[str, list[str]]:
     for med in (rich.get("medications") or []):
         code = med.get("code")
         display = med.get("display") or code or ""
-        sys_key = (med.get("system") or "rxnorm").lower()
-        fhir_sys = _MED_SYS.get(sys_key, config.SYS_RXNORM)
-        oid = _SYSTEM_OID.get(fhir_sys, "2.16.840.1.113883.6.88")
-        if code:
+        oid = _oid_for(code, config.system_of(med, config.SYS_RXNORM), f"Medication '{display}'", loss_notes)
+        if code and oid:
             med_entries.append(_medication_entry(code, oid, display))
         med_lines.append(f"{display} ({code})" if code else display)
     if med_lines or med_entries:
@@ -308,10 +297,9 @@ def _build_rich_referral_note(rich: dict) -> tuple[str, list[str]]:
     # --- Plan of treatment: the requested service (treat + bill) ---
     svc = rich.get("service") or {}
     if svc.get("code") or svc.get("display"):
-        sys_key = (svc.get("system") or "cpt").lower()
-        fhir_sys = _SVC_SYS.get(sys_key, config.SYS_CPT)
-        oid = _SYSTEM_OID.get(fhir_sys, "2.16.840.1.113883.6.12")
-        entry = _requested_service_entry(svc.get("code"), oid, svc.get("display"))
+        oid = _oid_for(svc.get("code"), config.system_of(svc, config.SYS_CPT),
+                       f"Requested service '{svc.get('display') or svc.get('code')}'", loss_notes)
+        entry = _requested_service_entry(svc.get("code") if oid else None, oid or "", svc.get("display") or svc.get("code"))
         sections.append(_section_with_entries(
             "18776-5", "Plan of Treatment", "Requested Service",
             [f"Requested: {svc.get('display') or svc.get('code')}"
