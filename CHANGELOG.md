@@ -1,5 +1,8 @@
 # Changelog
 
+## Unreleased — a cancellation that could not be finished (#32)
+- **Fixed, Python:** if the FHIR server fails after a cancellation is confirmed, the same answer can be given again.
+  The bridge then closes the Task and the ServiceRequest, and sends no second 360X message.
 ## Unreleased — every note in a package, and the order field by field (#43)
 - **Python:** every C-CDA in a package is read, not only the first. Each problem, medication and allergy says which
   note it is from. What two notes say in exactly the same way is carried once; a loss note says where they do not agree.
