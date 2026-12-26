@@ -421,10 +421,10 @@ class Adapter:
         if ep and _another_practice(ep.context.recipient, context.recipient):
             raise ValueError(f"referral {referral_id} went to {ep.context.recipient.name or ep.context.recipient.oid}, which "
                              "still has it. For another practice: cancel it, and use a new number. For the same one: write its name as before")
+        same_oid = bool(ep and context.recipient.oid and context.recipient.oid == ep.context.recipient.oid)
         if ep:                                  # what was said before about the same practice stays known
             context.recipient = hl7v2.Party(context.recipient.name or ep.context.recipient.name,
                                             context.recipient.oid or ep.context.recipient.oid)
-        oid_was = ep.context.recipient.oid if ep else ""
         seen_by = (rich or {}).get("needed_by")
         v2 = hl7v2.build_request(
             context, seen_by=seen_by,
@@ -455,7 +455,7 @@ class Adapter:
             if {"date of birth", "family name", "first name"} <= changed:
                 raise ValueError(f"referral {referral_id} was about somebody else: different patients. Cancel it, and use a new number")
             loss_notes += _same_patient_as_before(ep.context.patient, parsed)
-            if (recipient or EXAMPLE_RECIPIENT) != ep.recipient_direct_address and not (oid_was and oid_was == context.recipient.oid):
+            if (recipient or EXAMPLE_RECIPIENT) != ep.recipient_direct_address and not same_oid:
                 loss_notes.append(f"This referral went to {ep.recipient_direct_address} before. Check that it is the same practice: "
                                   "the first one still has it, and is not told.")
         no_address = [who for who, address in (("the doctor (recipient)", recipient), ("the dentist (sender)", sender)) if not address]
@@ -484,7 +484,9 @@ class Adapter:
 
         if ep:                                  # sent again, corrected: later messages repeat what was sent last
             # Only a birth date needs this: another name with the same number is told, not refused.
-            if changed == {"date of birth"} and ep.context.patient not in ep.earlier_patients:
+            if changed - {"date of birth"}:     # perhaps somebody else: then an old birth date is good for nothing
+                ep.earlier_patients.clear()
+            elif changed and ep.context.patient not in ep.earlier_patients:
                 ep.earlier_patients.append(ep.context.patient)
             ep.context, ep.service_request_id = context, sr_id
             ep.sender_direct_address, ep.recipient_direct_address = env.sender_direct_address, env.recipient_direct_address
@@ -876,7 +878,8 @@ def _same_patient_as_the_request(ep: Episode | None, v2: hl7v2.V2Message, docume
         return _compare_patient(None, v2, documents, read_first=read_first)
     try:
         told = _compare_patient(ep.context.patient, v2, documents, read_first=read_first)
-        ep.earlier_patients.clear()
+        if request_to_fhir.patient_to_compare(v2).get("birthDate"):        # it has the new one
+            ep.earlier_patients.clear()
         return told
     except ValueError:
         for earlier in ep.earlier_patients:
@@ -1095,14 +1098,14 @@ def _another_practice(before: hl7v2.Party, now: hl7v2.Party) -> bool:
 
 
 def _what_changed(patient: str, now: hl7v2.V2Message) -> set[str]:
-    """What a corrected referral says differently about the patient."""
+    """What a corrected referral says differently about the patient. Something that is only added is no difference."""
     before = request_to_fhir.patient_to_compare(patient)
     after = request_to_fhir.patient_to_compare(now)
     name = lambda p: (p.get("name") or [{}])[0]
     return {what for what, read in (
         ("date of birth", lambda p: p.get("birthDate")), ("sex", lambda p: p.get("gender")),
         ("family name", lambda p: request_to_fhir.plain(name(p).get("family") or "")),
-        ("first name", lambda p: request_to_fhir.plain(" ".join(name(p).get("given") or [])))) if read(before) != read(after)}
+        ("first name", lambda p: request_to_fhir.plain(" ".join(name(p).get("given") or [])))) if read(before) and read(after) and read(before) != read(after)}
 
 
 NOT_SOON = {"", "routine", "normal", "non-urgent", "nonurgent", "not urgent", "elective", "standard", "r"}

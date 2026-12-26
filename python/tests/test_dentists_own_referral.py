@@ -3,6 +3,7 @@ behind, and it says how soon by a date."""
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 
 import pytest
 
@@ -294,3 +295,39 @@ def test_another_address_is_told_if_no_oid_shows_that_it_is_the_same_practice():
     for _ in range(2):
         out = place(c, **without_oid(), recipient=None)
     assert not [n for n in out["loss_notes"] if "went to" in n]
+
+
+def test_an_old_birth_date_that_was_never_given_opens_no_door():
+    a = bridge("json-envelope")
+    place(a, patient=RICH["patient"] | {"birthDate": None})
+    place(a)
+    env = hl7v2.build_status("accept", a.store.get("R-1").context).replace("19610824", "19500101")
+    with pytest.raises(ValueError, match="birth date"):
+        a.handle_inbound({"direct_message_id": "<r@x>", "submission_set_id": "s", "sender_direct_address": "m@x",
+                          "recipient_direct_address": "d@y", "hl7v2": env, "documents": []})
+
+
+def test_an_answer_without_a_birth_date_does_not_end_the_old_one():
+    a = bridge("json-envelope")
+    place(a)
+    first = a.store.get("R-1").context
+    place(a, patient=RICH["patient"] | {"birthDate": "1961-08-25"})
+    answer(a, replace(first, patient=first.patient.replace("19610824", "")))
+    assert answer(a, first, "decline")["event"] == "decline"
+
+
+def test_a_name_corrected_after_the_birth_date_ends_the_old_one():
+    a = bridge("json-envelope")
+    place(a)
+    first = a.store.get("R-1").context
+    place(a, patient=RICH["patient"] | {"birthDate": "1961-08-25"})
+    place(a, patient=RICH["patient"] | {"birthDate": "1961-08-25", "given": "Quinn"})
+    with pytest.raises(ValueError, match="birth date"):
+        answer(a, first)
+
+
+def test_a_referral_can_be_completed_and_another_address_is_told_if_the_oid_is_not_repeated():
+    a = bridge("json-envelope")
+    place(a, patient={"mrn": "M-1"})
+    place(a)
+    assert any("went to" in n for n in place(a, **without_oid(), recipient="other@z.org")["loss_notes"])
