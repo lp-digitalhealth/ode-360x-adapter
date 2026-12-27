@@ -27,7 +27,7 @@ from ... import answer_text, config
 from ...config import settings
 from ...ports import BackendBadInput, BackendError
 from ...registry import register
-from .generic_r4 import GenericR4Backend
+from .generic_r4 import GenericR4Backend, _says_gone
 
 log = logging.getLogger("ode_adapter.ohia_test_server")
 
@@ -100,7 +100,7 @@ class OhiaTestServerBackend(GenericR4Backend):
                 f"ohia-test-server rejected the access token (HTTP 401) on "
                 f"{method} {_path(url)}; check ode_native_bearer_token "
                 "(header must be 'Authorization: Bearer <token>')."), code)
-        raise BackendError(msg, code)
+        raise BackendError(msg, code, gone=_says_gone(resp))
 
     @staticmethod
     def _diagnostics(resp) -> str:

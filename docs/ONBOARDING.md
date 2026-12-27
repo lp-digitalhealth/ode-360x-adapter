@@ -157,7 +157,7 @@ The rest, such as images by ARex and other servers, is in the [bridge's README](
 | A change of status | **Not written.** It is in the bridge's record and in its answer | Written to the referral's Task and ServiceRequest |
 | Read it back (`/episodes/{id}/inbox`) | Works | Works |
 
-The inbox reads what has the referral's number on the server, and what that names. `generic-r4` is tested against a real HAPI server (version 9.0.0) in every build. The other kinds, `onyx`, `medplum` and `ohia-test-server`, were never run against a live server.
+The inbox reads what has the referral's number on the server, and what that names. The bridge's account on the server must be allowed to read all of it, also `Appointment`, `Communication` and `Provenance`. `generic-r4` is tested against a real HAPI server (version 9.0.0) in every build. The other kinds, `onyx`, `medplum` and `ohia-test-server`, were never run against a live server.
 
 ### Answer the doctor
 

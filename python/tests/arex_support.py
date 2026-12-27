@@ -339,7 +339,8 @@ class FakeTestServer:
         @app.get("/fhir/{rtype}/{rid}")
         def read(rtype: str, rid: str):
             r = s.store.get((rtype, rid))
-            return JSONResponse(r) if r else Response(status_code=404)
+            return JSONResponse(r) if r else JSONResponse(          # as in the server's API_REFERENCE.md
+                {"resourceType": "OperationOutcome", "issue": [{"severity": "error", "code": "not-found"}]}, status_code=404)
 
         @app.get("/fhir/{rtype}")
         def search(rtype: str, request: Request):

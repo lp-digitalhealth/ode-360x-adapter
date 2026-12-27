@@ -24,11 +24,13 @@ from .xdm import InboundEnvelope, OutboundEnvelope
 
 class BackendError(RuntimeError):
     """A FHIR backend refused or failed a call (HTTP 5xx / 401). The message never
-    contains credentials. The HTTP face maps it to 502."""
+    contains credentials. The HTTP face maps it to 502. `gone`: the FHIR server itself says, in
+    FHIR, that it does not have this resource. A gateway also answers 404 when the server is down."""
 
-    def __init__(self, message: str, status: int | None = None):
+    def __init__(self, message: str, status: int | None = None, *, gone: bool = False):
         super().__init__(message)
         self.status = status
+        self.gone = gone
 
 
 class BackendBadInput(ValueError):

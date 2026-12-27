@@ -315,11 +315,14 @@ class Adapter:
         if _new_checks(ep, told, env, v2) and not produced:       # no other resource can carry it
             produced = [self._write_checks(referral_id, ep, told, task_ref)]
         loss_notes += self._no_address(ep)
-        task_snapshot = {}
+        task_snapshot = None
         if ep.task_id:
             task_snapshot = self._change("update_task_status", "Task", ep.task_id, loss_notes, decision.task_status, reason=f"{tx} received",
                 business_status=decision.business_status, outputs=outputs,
                 owner=owner, status_reason=status_reason, note=note)
+        if outputs and self._on_a_server() and task_snapshot is None:
+            loss_notes.append(f"The results are stored at {', '.join(o['valueReference']['reference'] for o in outputs)}. "
+                              "No Task names them, so the inbox does not show them.")
         if not task_snapshot:
             task_snapshot = cow.task_snapshot(
                 referral_id, ep.task_id, decision.task_status, decision.business_status,
@@ -692,15 +695,15 @@ class Adapter:
         return ["This corrects an earlier referral, and the bridge does not know where that one is on the FHIR server: "
                 "close it there by hand."] if self._no_address(known) else []
 
-    def _change(self, call: str, kind: str, number: str, loss_notes: list[str], *args, **kw) -> dict:
-        """A change of status. What is gone from the server can not be changed, and must not stop the message."""
+    def _change(self, call: str, kind: str, number: str, loss_notes: list[str], *args, **kw) -> dict | None:
+        """A change of status; None if there is nothing to change. What is gone from the server can not be changed, and must not stop the message."""
         try:
             return self._fhir(call, number, *args, **kw)
         except BackendError as exc:
-            if exc.status not in (404, 410):
+            if not exc.gone:
                 raise
             loss_notes.append(f"{kind}/{number} is no longer on the FHIR server: this change was not written there.")
-            return {}
+            return None
 
     def _replaces(self, known: Episode | None, bundle: dict) -> dict:
         """A corrected referral that goes to a FHIR server: it names the one that it replaces, which is closed after it is
@@ -721,7 +724,7 @@ class Adapter:
         try:
             self.fhir.read(address)
         except BackendError as exc:
-            if exc.status in (404, 410):
+            if exc.gone:
                 return False
             raise
         return True
@@ -737,7 +740,7 @@ class Adapter:
                 else:
                     self._fhir("update_request_status", number, "revoked", reason=why)
             except BackendError as exc:
-                if exc.status not in (404, 410):
+                if not exc.gone:
                     raise
             ep.to_close.remove(address)
             self.store.save(ep)

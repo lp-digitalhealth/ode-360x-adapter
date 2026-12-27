@@ -46,7 +46,7 @@ class GenericR4Backend(FhirBackend):
         said = f"the FHIR server ({self.name}) answered {method} {re.sub(r'^https?://[^/]+|[?].*$', '', url)} with HTTP {code}{': ' + why if why else ''}"
         if method == "POST" and code in (400, 413, 415, 422):       # a transaction is stored whole, or not at all
             raise BackendBadInput(f"{said}. Nothing was stored", code)
-        raise BackendError(said, code)
+        raise BackendError(said, code, gone=_says_gone(resp))
 
     def _request(self, method: str, url: str, **kwargs):
         return self._checked(self._call(method, url, **kwargs), method, url)
@@ -167,7 +167,7 @@ class GenericR4Backend(FhirBackend):
             except BackendError as exc:
                 if exc.status is None or exc.status == 401 or exc.status >= 500 and exc.status != 501:
                     raise
-                if exc.status == 404 and rtype not in ("Task", "ServiceRequest"):
+                if exc.gone and rtype not in ("Task", "ServiceRequest"):
                     continue                            # a server that does not know the type has none
                 out += self._search(url, ident)         # one that does not know `_revinclude`
         return self._with_what_they_name(out)
@@ -206,7 +206,7 @@ class GenericR4Backend(FhirBackend):
                 try:
                     out[address] = self.read(address)
                 except BackendError as exc:
-                    if exc.status not in (403, 404, 410):     # deleted since then, or not for the bridge to see
+                    if not exc.gone and exc.status != 403:     # deleted since then, or not for the bridge to see
                         raise
                     continue
                 if address.split("/")[0] in ("List", "PractitionerRole", "Coverage"):
@@ -234,6 +234,13 @@ def _diagnostics(resp) -> str:
         return _said(resp.json())
     except Exception:
         return ""
+
+
+def _says_gone(resp) -> bool:
+    try:
+        return resp.status_code in (404, 410) and resp.json().get("resourceType") == "OperationOutcome"
+    except Exception:
+        return False
 
 
 def _said(outcome) -> str:

@@ -394,6 +394,7 @@ The bridge works on three systems that share no transaction: its record, the FHI
 | The work is done, and the record or the log can not be saved | `500`, "Do not send it again before you have checked" | Done, and not recorded |
 | The receiver of the `http` transport fails | A bare `500` | **Unknown:** the message may have arrived. The new status is not saved. For a dentist's own referral, the FHIR is written and there is no record |
 | The FHIR server fails while the first referral is closed, after a corrected one was stored | `502`. For the dentist's own referral `200`, with a loss note | The corrected one is stored and on record. The doctor's message sent again only closes the first |
+| The referral's Task or ServiceRequest was deleted from the FHIR server | `200`, with a loss note | The message is taken or sent, and recorded. A result is stored, and the note says where: the inbox does not show it |
 | The FHIR server fails after a cancellation was confirmed | `502` | Here the caller should send the same answer again. The record stays `closing`. That second time closes the FHIR, and sends no second message |
 
 - **There is no queue and no automatic second try.** The caller has the answer, and decides.

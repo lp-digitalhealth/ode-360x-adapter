@@ -331,6 +331,7 @@ def test_a_task_that_is_gone_does_not_stop_the_doctors_answer(broken):
     del broken.server.held[f"Task/{ep.task_id}"]
     out = answer(broken, "outcome", note_of("Healed."))
     assert any(f"Task/{ep.task_id} is no longer" in n for n in out["loss_notes"])
+    assert any("results are stored at" in n and "inbox does not show them" in n for n in out["loss_notes"])
     assert broken.bridge.store.get(broken.number).status == "completed"
     assert broken.get(f"ServiceRequest/{ep.service_request_id}")["status"] == "completed"
 
@@ -391,6 +392,34 @@ def test_an_answer_that_is_not_fhir_is_unknown_and_not_a_refusal(broken, backend
     broken.server.answer = lambda r: httpx.Response(302)
     with pytest.raises(BackendError, match="302"):
         side.bridge.handle_inbound(side.message("01-request-coded"))
+
+
+def test_a_404_of_a_gateway_is_a_fault_and_not_a_deleted_task(broken):
+    """The FHIR server is down, and what stands before it says 404 in HTML. Nothing may count as done."""
+    first = broken.bridge.handle_inbound(broken.message("01-request-coded"))
+    was, html = broken.server.answer, httpx.Response(404, text="<html>")
+    broken.server.answer = lambda r: html if r.method == "PATCH" else was(r)
+    corrected = broken.message("01-request-coded", **{"20270216": "20270215"})
+    with pytest.raises(BackendError):
+        broken.bridge.handle_inbound(corrected)
+    broken.server.answer = was
+    broken.bridge.handle_inbound(corrected)
+    assert broken.get(f"Task/{first['task_id']}")["status"] == "cancelled"
+    broken.bridge.handle_inbound(broken.message("08f-cancel-request"))
+    broken.server.answer = lambda r: html if r.method == "PATCH" else was(r)
+    yes = broken.task("accepted", code=ABORT)
+    with pytest.raises(BackendError):
+        broken.bridge.handle_task_event(yes)
+    broken.server.answer = was
+    assert broken.bridge.handle_task_event(yes)["action"] == "cancellation_closed"
+    assert broken.get(f"Task/{broken.bridge.store.get(broken.number).task_id}")["status"] == "cancelled"
+
+
+def test_a_result_is_not_called_lost_if_the_change_has_no_answer_body(broken):
+    place(broken)
+    was = broken.server.answer
+    broken.server.answer = lambda r: was(r) and httpx.Response(204) if r.method == "PATCH" else was(r)
+    assert not any("inbox" in n for n in answer(broken, "outcome", note_of("Healed."))["loss_notes"])
 
 
 def test_a_change_without_an_answer_body_is_done(broken):
