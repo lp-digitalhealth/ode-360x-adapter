@@ -320,8 +320,9 @@ class Adapter:
             task_snapshot = self._change("update_task_status", "Task", ep.task_id, loss_notes, decision.task_status, reason=f"{tx} received",
                 business_status=decision.business_status, outputs=outputs,
                 owner=owner, status_reason=status_reason, note=note)
-        if outputs and self._on_a_server() and task_snapshot is None:
-            loss_notes.append(f"The results are stored at {', '.join(o['valueReference']['reference'] for o in outputs)}. "
+        results = [o["valueReference"]["reference"] for o in outputs or [] if event in state_machine.WITH_DOCUMENT]
+        if results and self._on_a_server() and task_snapshot is None:       # a visit is found by the referral's number
+            loss_notes.append(f"The results are stored at {', '.join(results)}. "
                               "No Task names them, so the inbox does not show them.")
         if not task_snapshot:
             task_snapshot = cow.task_snapshot(

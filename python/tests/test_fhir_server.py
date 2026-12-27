@@ -329,6 +329,8 @@ def test_a_task_that_is_gone_does_not_stop_the_doctors_answer(broken):
     answer(broken, "accept")
     ep = broken.bridge.store.get(broken.number)
     del broken.server.held[f"Task/{ep.task_id}"]
+    visit = answer(broken, "appointment-booked", appointment_id=("A", "2.999.2.3"), start="2095-02-01T09:00:00-05:00")
+    assert not any("inbox" in n for n in visit["loss_notes"]) and broken.all("Appointment")     # the inbox does show it
     out = answer(broken, "outcome", note_of("Healed."))
     assert any(f"Task/{ep.task_id} is no longer" in n for n in out["loss_notes"])
     assert any("results are stored at" in n and "inbox does not show them" in n for n in out["loss_notes"])
