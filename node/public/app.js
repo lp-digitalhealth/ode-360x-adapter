@@ -83,7 +83,7 @@ const TERM_ROWS = [
   { dental: "Referring dentist", medical: "Referring provider", fhir: "ServiceRequest.requester", codes: "NPI / NUCC" },
   { dental: "Rendering physician / specialist", medical: "Rendering provider", fhir: "ServiceRequest.performer", codes: "NPI / NUCC" },
   { dental: "Reason for referral", medical: "Reason for referral", fhir: "ServiceRequest.reasonCode", codes: "—" },
-  { dental: "Priority", medical: "Priority", fhir: "ServiceRequest.priority", codes: "—" },
+  { dental: "To be seen by", medical: "To be seen by", fhir: "ServiceRequest.occurrencePeriod.end", codes: "—" },
   { dental: "Clinical narrative", medical: "Supporting clinical info", fhir: "ServiceRequest.note", codes: "—" },
 ];
 
@@ -94,7 +94,7 @@ function referralId() { return val("referralId") || "REF-1001"; }
 
 function readForm() {
   return {
-    priority: val("priority"),
+    neededBy: val("neededBy"),
     reason: val("reason"),
     supporting: val("supporting"),
     patient: {
@@ -136,7 +136,7 @@ function readReply() {
 function fillForm(d) {
   if (!d) return;
   const set = (id, v) => { const el = $(id); if (el != null && v != null) el.value = v; };
-  set("priority", d.priority);
+  set("neededBy", d.needed_by);
   set("reason", d.reason_text);
   set("supporting", d.supporting_info);
   const p = d.patient || {}, a = p.address || {};
@@ -603,7 +603,8 @@ function resourceSummary(res) {
     case "Appointment": return res.status + (res.start ? " · " + res.start : "");
     case "ServiceRequest": {
       const c = (res.code && (res.code.text || firstDisplay(res.code))) || "referral";
-      return `${res.priority || "routine"} · ${c}`;
+      const by = res.occurrencePeriod && res.occurrencePeriod.end;
+      return by ? `${c} · to be seen by ${by}` : c;
     }
     case "Coverage": {
       const payer = (res.payor && res.payor[0] && (res.payor[0].display || res.payor[0].reference)) || "";

@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased — the dentist's own referral (#63)
+- **Fixed:** a referral that the dentist places can be sent as a real package. `rendering_provider.organization_oid` in
+  `/ode/referral` takes the OID of the doctor's practice.
+- **Fixed:** the package is made before the FHIR is written. What is refused leaves nothing behind.
+- **Changed:** there is no priority. `needed_by` is now also in `ServiceRequest.occurrencePeriod`, `Task.restriction` and the note. A
+  word such as "urgent" is not sent, with a loss note. Without a date it is refused. A `needed_by` that is not a date is refused.
+- **Changed:** the patient's number is under the practice's own OID (`.1`), in the FHIR and in the note. It was under an example address.
+- **Changed:** the same number again must be about the same patient and go to the same practice, and is refused when the doctor has
+  answered already. An answer that still has the birth date from before a correction is accepted, with a line to check.
+- **New:** a loss note at once if a doctor's referral gives no OID for a practice or for its number: no answer can be packed.
+- **Demo page:** "To be seen by" takes the place of "Priority".
+
 ## Unreleased — whose message is this? (#64)
 - **Fixed:** an answer is compared with its own document, and an answer or a later message with the referral: number, date of
   birth, name and sex. Before, only the number was compared. A corrected referral can not replace one about somebody else.

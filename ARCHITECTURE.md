@@ -216,7 +216,7 @@ If the dentist rejects the cancellation, work goes on. 360X has no message for t
 
 ### The dentist refers a patient to a doctor
 
-`POST /ode/referral`. The bridge builds the 360X order first, so that most missing facts stop it before anything is written. Then it hands the FHIR referral on, writes the Referral Note, makes and sends the package, and saves the record. **With `xdm-zip` this fails today:** the package needs the receiver's OID, which the call can not give, and by then the FHIR is written ([issue 63](https://github.com/lp-digitalhealth/ode-360x-adapter/issues/63)). With `json-envelope` it works. Answers come in at `/360x/inbound`. Their documents and visits become FHIR, and the `Task` and `ServiceRequest` get their new status.
+`POST /ode/referral`. The bridge first makes everything that can be refused: the 360X order, the FHIR referral, the Referral Note and the package. Only then does it hand the FHIR referral on, send the package and save the record. So a refusal leaves nothing behind. **A real package (`xdm-zip`) needs the OID of the doctor's practice**, in `rendering_provider.organization_oid`. A referral says how soon by a date (`needed_by`): a word such as "urgent" is not sent, and without a date it is refused. Answers come in at `/360x/inbound`. Their documents and visits become FHIR. The new status is in the bridge's record and answer. On a FHIR server the dentist's own `Task` and `ServiceRequest` do not change yet ([issue 61](https://github.com/lp-digitalhealth/ode-360x-adapter/issues/61)).
 
 ## 4. The states of a referral
 
@@ -389,10 +389,10 @@ The bridge works on three systems that share no transaction: its record, the FHI
 | When | Answer | State after it |
 |---|---|---|
 | The audit log can not be written at the start | `503` | Nothing was done |
-| The message is refused | `422` | Nothing went out, except for a dentist's own referral with `xdm-zip` ([issue 63](https://github.com/lp-digitalhealth/ode-360x-adapter/issues/63)). The log has the kind of error and the place in the code, not its words |
+| The message is refused | `422` | Nothing went out. The log has the kind of error and the place in the code, not its words |
 | The FHIR server fails | `502` with `ohia-test-server`; a bare `500` with the others | **Unknown:** it may have arrived. The log says `result: unknown`. No record was saved, so the same referral sent again is treated as new |
 | The work is done, and the record or the log can not be saved | `500`, "Do not send it again before you have checked" | Done, and not recorded |
-| The receiver of the `http` transport fails | A bare `500` | **Unknown:** the message may have arrived. The new status is not saved |
+| The receiver of the `http` transport fails | A bare `500` | **Unknown:** the message may have arrived. The new status is not saved. For a dentist's own referral, the FHIR is written and there is no record |
 | The FHIR server fails after a cancellation was confirmed | `502`, or a bare `500` | Here the caller should send the same answer again. The record stays `closing`. That second time closes the FHIR, and sends no second message |
 
 - **There is no queue and no automatic second try.** The caller has the answer, and decides.
@@ -411,7 +411,7 @@ The bridge works on three systems that share no transaction: its record, the FHI
 | **No code is made up** (one exception from HL7's own map: no known allergies) | A guessed code looks as sure as a real one | Less is coded |
 | **Loss notes, instead of silence or refusal** | A person can only check what they are told | More to read |
 | **Refuse when the patient is in doubt** | A wrong patient is worse than no referral | Some correct messages need a person |
-| **"Urgent" in a referral that comes in does not become a FHIR priority.** In one that the dentist places it still does ([issue 63](https://github.com/lp-digitalhealth/ode-360x-adapter/issues/63)) | In 360X the date to be seen by says how soon. The word means different things to different practices | The words are only a note |
+| **"Urgent" in a referral does not become a FHIR priority.** Not in one that comes in, and not in one that the dentist places | In 360X the date to be seen by says how soon. The word means different things to different practices | In one that comes in, the words are only a note. The dentist has to give a date |
 | **The audit entry comes first** | Nothing happens without a trace | A full disk stops the bridge |
 | **The dental system calls the bridge**, no Subscription | Works with every FHIR server, and with files | The dental system has to be changed to call |
 | **Python only** | One version that is tested well is better than three that differ | Others start from `spec/` and the tests |
@@ -421,9 +421,8 @@ The bridge works on three systems that share no transaction: its record, the FHI
 | Limit | Tracked in |
 |---|---|
 | With HAPI (`generic-r4`), a change of status does not reach the server, the inbox is empty, and a server fault gives a bare `500` | [Issue 61](https://github.com/lp-digitalhealth/ode-360x-adapter/issues/61) |
-| A referral that the dentist places can not be sent as a real package, and "urgent" becomes a priority | [Issue 63](https://github.com/lp-digitalhealth/ode-360x-adapter/issues/63) |
 | On a FHIR server, a corrected referral is stored as a second one | [Issue 61](https://github.com/lp-digitalhealth/ode-360x-adapter/issues/61) |
-| A doctor's message without the OIDs of both practices is accepted, and can then not be answered with `xdm-zip` | [Issue 63](https://github.com/lp-digitalhealth/ode-360x-adapter/issues/63) |
+| A doctor's message without the OIDs of both practices is accepted, with a loss note. It can not be answered with `xdm-zip` | By design: the sender has to add them |
 | Not tried with real 360X messages from a product, only with OHIA's own samples | [Issue 13](https://github.com/lp-digitalhealth/ode-360x-adapter/issues/13) |
 | Direct (secure email) is not built | [python/TODO.md](python/TODO.md) |
 | The FHIR is for the draft ODE guide, which is not published. HL7's validator runs on the output in the build | [ode-ig](https://github.com/lp-digitalhealth/ode-ig) |

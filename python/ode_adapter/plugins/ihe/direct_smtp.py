@@ -17,6 +17,9 @@ class DirectTransport(IheOutboundTransport):
     def __init__(self, hisp_endpoint: str | None = None):
         self.hisp_endpoint = hisp_endpoint
 
+    def check(self) -> None:
+        self.send(None)
+
     def send(self, packaged: Any) -> Any:
         raise NotImplementedError(
             "Direct/SMTP send not yet implemented — S/MIME + HISP + MDN. "

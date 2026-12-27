@@ -307,3 +307,8 @@ class Settings:
 
 
 settings = Settings()
+
+
+def patient_numbers_oid(rich: dict) -> str:
+    """Who gave the patient's number in a referral that the dental side places: the practice itself."""
+    return rich.get("patient_numbers_oid") or f"{settings.organization_oid}.1"

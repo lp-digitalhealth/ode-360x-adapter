@@ -33,6 +33,7 @@ Rules for every message:
 - **Ordering provider (`ORC-12`):** only in the request and the request to cancel.
 - **Reason (`ORC-16`):** in words, in a decline and a request to cancel.
 - **Request:** the reason for referral in `OBR-31`, the date to be seen by in `TQ1-8`.
+  A word such as "urgent" is never sent as a priority, in either direction: the date says how soon.
 - **Appointment:** the same id in `SCH-2` in every message about it; the time in `TQ1-7`, in UTC.
   The bridge refuses a time without a time zone.
 - **Cancelling takes two messages.** Nothing is cancelled until the recipient confirms. The
