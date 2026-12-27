@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased — the usage guide on Windows and macOS (#69)
+- **New:** every build runs the Python commands of `docs/ONBOARDING.md` as written, on Windows (PowerShell 5.1 and 7), macOS and
+  Linux (`python/tools/try_guide.py`). All of them worked; no command had to change.
+
 ## Unreleased — the FHIR of the dentist's own referral (#66)
 - **Fixed:** the FHIR of a referral that the dentist places passes HL7's validator against the ODE guide. The demo page's
   referral had 19 errors. The referral has its category, a practice is `active`, a diagnosis is on the problem list, and the member number

@@ -459,7 +459,7 @@ Put it in a package of your own with an entry point in the group `ode_adapter.pl
 
 **The layering rule.** `engine.py` and the translation never use a plugin or an HTTP package directly. The engine asks the registry for a plugin by its name. Plugins may use the ports and the core.
 
-**What the build checks:** the tests; each sample message against the bridge, field by field; the bridge against a real HAPI server; and with HL7's validator against the ODE guide, the FHIR of the referrals that come in and of those that the dentist places (the demo page's example is one).
+**What the build checks:** the tests; each sample message against the bridge, field by field; the bridge against a real HAPI server; the usage guide's commands on Windows, macOS and Linux; and with HL7's validator against the ODE guide, the FHIR of the referrals that come in and of those that the dentist places (the demo page's example is one).
 
 ### The folders
 
