@@ -338,7 +338,7 @@ flowchart TB
 
 | | Python | Docker |
 |---|---|---|
-| Installed by | `pip`, from the checkout; Python 3.10 or newer | `docker/Dockerfile.python`, Python 3.12 |
+| Installed by | `pip`, from the package of a release; Python 3.10 or newer | The image of a release, made with `docker/Dockerfile.python`; Python 3.12 |
 | Listens on | `127.0.0.1` | All addresses of the container |
 | Data | The folder it was started in | The volume `/data`. **`ODE_ADAPTER_OUTPUT_DIR` must be set to a place in it** |
 | `ODE_ADAPTER_DRY_RUN` | `true` | `false` |
@@ -405,7 +405,7 @@ The bridge works on three systems that share no transaction: its record, the FHI
 
 | Decision | Why | The price |
 |---|---|---|
-| **Each team owns its bridge.** OHIA runs no central one | Patient data does not pass through a third party. It can be fitted to one system | Each team looks after security and updates |
+| **Each team owns its bridge.** OHIA hosts one only during a Connectathon or an OHIA test, for invented patients | Patient data does not pass through a third party. It can be fitted to one system | Each team looks after security and updates |
 | **Ports and plugins** | FHIR servers differ, and Direct providers do too. The clinical translation must not change with them | An extra layer to learn |
 | **No clinical content is kept** | What is not there can not leak, and there is one clinical record, not two | Loss notes and answers must be kept by the caller |
 | **SQLite, one process** | Nothing to install or run, and one file to back up. A practice has few referrals | No second bridge beside it. Another database: a subclass of `CorrelationStore` |
@@ -428,9 +428,9 @@ The bridge works on three systems that share no transaction: its record, the FHI
 | Direct (secure email) is not built | [python/TODO.md](python/TODO.md) |
 | The FHIR is for the draft ODE guide, which is not published. HL7's validator runs in the build on referrals, both ways. It does not run on answers | [ode-ig](https://github.com/lp-digitalhealth/ode-ig) |
 | A dentist's referral to a dentist does not claim the guide's profile. It requires the tooth, and `/ode/referral` has no field for it | [python/TODO.md](python/TODO.md) |
-| No clinician has reviewed the output | Sprint 6 |
+| No clinician has reviewed the output | The [backlog](https://github.com/lp-digitalhealth/ohia-fhir-test-server/blob/main/docs/working-together/BACKLOG.md#clinical-review) |
 
-**Planned, not built: a likely ICD-10-CM code for a medical receiver.** The dentist's description and the CDT code go together to a service that returns a likely code and how sure it is (sprint 6). It belongs where an answer or a referral to a doctor is written, behind a sixth port, so that the service can be changed or left out. Two rules will hold: the dentist's words stay as written, and the code is marked as suggested. If the service is outside your network, patient data would leave it: that is a decision for the owner of the bridge.
+**Planned, not built: a likely ICD-10-CM code for a medical receiver.** The dentist's description and the CDT code go together to a service that returns a likely code and how sure it is (sprint 8). It belongs where an answer or a referral to a doctor is written, behind a sixth port, so that the service can be changed or left out. Two rules will hold: the dentist's words stay as written, and the code is marked as suggested. If the service is outside your network, patient data would leave it: that is a decision for the owner of the bridge.
 
 ## 11. Changing it
 
@@ -459,7 +459,7 @@ Put it in a package of your own with an entry point in the group `ode_adapter.pl
 
 **The layering rule.** `engine.py` and the translation never use a plugin or an HTTP package directly. The engine asks the registry for a plugin by its name. Plugins may use the ports and the core.
 
-**What the build checks:** the tests; each sample message against the bridge, field by field; the bridge against a real HAPI server; the usage guide's commands on Windows, macOS and Linux; and with HL7's validator against the ODE guide, the FHIR of the referrals that come in and of those that the dentist places (the demo page's example is one).
+**What the build checks:** the tests; each sample message against the bridge, field by field; the bridge against a real HAPI server; the usage guide's commands on Windows, macOS and Linux, and with Docker, on the same files that go into a release; and with HL7's validator against the ODE guide, the FHIR of the referrals that come in and of those that the dentist places (the demo page's example is one).
 
 ### The folders
 

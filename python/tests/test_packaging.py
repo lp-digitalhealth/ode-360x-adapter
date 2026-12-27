@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 
@@ -37,3 +38,19 @@ def test_pyproject_declares_arex_extra_and_no_required_deps():
     arex = meta["optional-dependencies"]["arex"]
     assert any(d.startswith("cryptography>=42") for d in arex)
     assert any(d.startswith("httpx>=0.27") for d in arex)
+
+
+def test_there_is_one_version_and_the_guide_and_the_changelog_name_it():
+    import ode_adapter
+    from ode_adapter.app import app
+
+    version = ode_adapter.__version__
+    assert app.version == version
+    top = os.path.dirname(ROOT)
+    with open(os.path.join(top, "docs", "ONBOARDING.md"), encoding="utf-8") as fh:
+        guide = fh.read()
+    # Every address and file name of a download, and every image: a forgotten one would install an old version
+    named = re.findall(r"releases/download/v([^/]+)/|ode_360x_adapter-(\d[^-]*)-py3|ode-bridge[-:](\d[\d.]*\d)|(?:bridge,|for) version (\d+\.\d+\.\d+)", guide)
+    assert len(named) > 10 and {number for found in named for number in found if number} == {version}
+    with open(os.path.join(top, "CHANGELOG.md"), encoding="utf-8") as fh:
+        assert re.search(r"^## (.+)$", fh.read(), re.M)[1] == version

@@ -27,6 +27,8 @@ WHERE EVERYTHING GOES (repo root = ode-360x-adapter/)
       plugins/ihe/{json_envelope.py, xdm_zip.py, direct_smtp.py, http_transport.py}
     samples/{referral_request.xml, demo.py, demo_test_server.py, inbound_pcc55.json}
     tools/                           test/reference utilities (the stub 360X peer)
+      build_release.py               makes the Python package of a release
+      try_guide.py                   runs the usage guide's commands
       stub_360x_core.py              receiver core (pure python, tested)
       stub_360x_sender.py            sender: builds + sends PCC-55/58 to the adapter
       stub_360x_server.py            thin FastAPI wrapper (receive + send endpoints)

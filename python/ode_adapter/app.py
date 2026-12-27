@@ -25,14 +25,14 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 from pydantic import BaseModel
 
-from . import registry
+from . import __version__, registry
 from .audit import NotAudited, NotRecorded
 from .arex_server import build_router
 from .config import SYS_REFERRAL_ID, settings
 from .engine import Adapter
 from .ports import BackendError
 
-app = FastAPI(title="360/ODE Adapter (OHIA reference)", version="0.1.0")
+app = FastAPI(title="360/ODE Adapter (OHIA reference)", version=__version__)
 adapter = Adapter.from_config()
 
 

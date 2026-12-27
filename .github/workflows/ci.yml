@@ -82,8 +82,47 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: validated, path: validated }
+  package:
+    # The files of a release. The jobs below try these files, and `release` publishes the same ones.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - name: Make the Python package
+        run: python python/tools/build_release.py --out dist
+      - uses: actions/upload-artifact@v4
+        with: { name: release-package, path: dist, if-no-files-found: error }
+  image:
+    # The container image, made and tried on each kind of processor.
+    needs: package
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, processor: amd64 }
+          - { os: ubuntu-24.04-arm, processor: arm64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env: { PROCESSOR: "${{ matrix.processor }}" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - uses: actions/download-artifact@v4
+        with: { name: release-package, path: dist }
+      - name: Make the image
+        run: |
+          version=$(python -c 'import sys; sys.path.insert(0, "python/tools"); import build_release; print(build_release.version())')
+          docker build -f docker/Dockerfile.python -t "ode-bridge:$version" .
+          docker save "ode-bridge:$version" | gzip > "dist/ode-bridge-$version-$PROCESSOR.tar.gz"
+      - name: Follow the guide with Docker
+        run: python -X utf8 python/tools/try_guide.py --docker --files dist
+      - uses: actions/upload-artifact@v4
+        with: { name: "release-image-${{ matrix.processor }}", path: "dist/ode-bridge-*.tar.gz", if-no-files-found: error }
   guide:
     # The commands of docs/ONBOARDING.md, as a new user types them, on the systems that the guide names.
+    needs: package
     strategy:
       fail-fast: false
       matrix:
@@ -96,13 +135,29 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-        with: { fetch-depth: 2 }   # one version back, to update from
       - uses: actions/setup-python@v5
         with: { python-version: "3.12" }
-      - name: Give the checkout a branch, which the guide's `git pull` needs
-        run: git checkout -B main
+      - uses: actions/download-artifact@v4
+        with: { name: release-package, path: dist }
       - name: Follow the guide
-        run: python -X utf8 python/tools/try_guide.py --shell ${{ matrix.shell }}
+        run: python -X utf8 python/tools/try_guide.py --files dist --shell ${{ matrix.shell }}
+  release:
+    # Only for a tag such as v1.0.0. It makes a DRAFT: nobody sees it until an owner publishes it (CHANGE_MANAGEMENT.md).
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [python, fhir-server, fhir-output, package, image, guide]
+    runs-on: ubuntu-latest
+    permissions: { contents: write }
+    env: { TAG: "${{ github.ref_name }}", GH_TOKEN: "${{ github.token }}" }
+    steps:
+      - uses: actions/checkout@v4
+      - name: The tag is the version in the code
+        run: test "$TAG" = "v$(python3 -c 'import sys; sys.path.insert(0, "python/tools"); import build_release; print(build_release.version())')"
+      - uses: actions/download-artifact@v4
+        with: { pattern: "release-*", path: dist, merge-multiple: true }
+      - name: Make the draft
+        run: |
+          echo "How to install it: [the usage guide](https://github.com/$GITHUB_REPOSITORY/blob/$TAG/docs/ONBOARDING.md). What changed: [the changelog](https://github.com/$GITHUB_REPOSITORY/blob/$TAG/CHANGELOG.md). For test data only." > notes.md
+          gh release create "$TAG" dist/* --draft --verify-tag --title "The 360X bridge ${TAG#v}" --notes-file notes.md
   java:
     runs-on: ubuntu-latest
     defaults: { run: { working-directory: java } }
