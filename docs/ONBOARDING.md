@@ -344,6 +344,8 @@ docker cp backup-data/. ode-bridge:/data
 docker start ode-bridge
 ```
 
+This puts back the data, not the settings. For those, copy `backup-data/bridge.env` to your folder, and [start the container again](#the-settings-that-matter). FHIR files that are newer than the backup stay.
+
 ### Take a new version
 
 Each version is on the [releases page](https://github.com/lp-digitalhealth/ode-360x-adapter/releases). The commands here are for version 1.0.0. For a newer one, open [this guide on `main`](https://github.com/lp-digitalhealth/ode-360x-adapter/blob/main/docs/ONBOARDING.md): it names the newest.
@@ -594,7 +596,7 @@ Issues are public: [open one here](https://github.com/lp-digitalhealth/ode-360x-
 
 1. The number of the answer, such as 422, and what you did.
 2. The version: `pip show ode-360x-adapter`, or `docker ps`.
-3. The last lines of the audit log, with only the safe fields. This prints them (or with `python3`, as above). With Docker, first copy the log out: `docker cp ode-bridge:/data/. ode-data`.
+3. The last lines of the audit log, with only the safe fields. This prints them (or with `python3`, as above). With Docker, first make a folder `ode-data` in a new, empty folder, copy only the log into it, and work there: `docker cp ode-bridge:/data/audit.jsonl ode-data`.
 
 ```bash
 python -c "import json; [print({k: v for k, v in json.loads(line).items() if k in ('at', 'action', 'result', 'error', 'error_at')}) for line in open('ode-data/audit.jsonl', encoding='utf-8').readlines()[-10:]]"

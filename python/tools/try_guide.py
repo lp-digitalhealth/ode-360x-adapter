@@ -260,12 +260,15 @@ def follow_docker(terminal: Terminal) -> None:
         terminal.run("Back up", guide.step("Back up", "backup-data\ncp bridge.env"))
         expect("the backup has the record, the log, the referral and the settings",
                all((folder / "backup-data" / name).is_file() for name in ("referrals.sqlite3", "audit.jsonl", "fhir/REF-2027-008.json", "bridge.env")))
-        terminal.run("The log for a report", guide.words(r"first copy the log out: `([^`]+)`"))
-        expect("the audit log is where the guide's command reads it", (folder / "ode-data" / "audit.jsonl").is_file())
+        (folder / "ode-data").mkdir()
+        terminal.run("The log for a report", guide.words(r"copy only the log into it, and work there: `([^`]+)`"))
+        expect("the audit log is where the guide's command reads it, and nothing else", [file.name for file in (folder / "ode-data").iterdir()] == ["audit.jsonl"])
         subprocess.run(["docker", "exec", "ode-bridge", "rm", "/data/referrals.sqlite3"], check=True)        # lose the record, then put it back
-        terminal.run("Restore", guide.step("Back up", "docker cp backup-data"))
+        restore = guide.step("Back up", "docker cp backup-data")
+        expect("the bridge is stopped before its record is put back", restore.startswith("docker stop ode-bridge\n"))
+        terminal.run("Restore", restore)
         terminal.wait("Restore")
-        expect("after the restore it knows the referral", send(terminal, plain)["action"] == "already_received")
+        expect("after the restore it knows the referral", send(terminal, plain).get("action") == "already_received")
 
         # A new token, as in "The settings that matter"
         old = (folder / "bridge.env").read_text(encoding="utf-8")
