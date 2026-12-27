@@ -22,7 +22,6 @@ dict shape (see `_get`), so the two directions stay in step.
 """
 from __future__ import annotations
 
-import re
 import uuid
 
 from . import config, cow
@@ -30,12 +29,6 @@ from .hl7v2 import is_npi
 
 US_CORE = "http://hl7.org/fhir/us/core/StructureDefinition/us-core-"
 RELATIONSHIPS = {"self", "spouse", "child", "parent", "common", "other", "injured"}
-CREDENTIALS = {"DDS", "DMD", "BDS", "MD", "DO", "MBBS", "PhD", "DNP", "NP", "FNP", "APRN", "RN", "PA", "PA-C", "RDH", "MS", "MSc", "MMSc",
-               "MSD", "MPH", "FACS", "FACP", "FACD", "FAGD", "FAAPD", "Jr", "Sr", "II", "III", "IV"}
-# The first word of a family name of several words, and words that name a place and not a person.
-_PARTICLE = re.compile(r"(van|von|der|den|de|del|della|di|da|dos|du|la|le|el|al|bin|ibn|ben|st\.?|san|santa|mac|o)", re.I)
-_NO_PERSON = re.compile(r"\b(unknown|clinic|dental|dentistry|hospital|cent(er|re)|group|practice|department|dept|team|office|provider|"
-                        r"services?|care|health|medical|surgery|desk)\b", re.I)
 
 
 def _urn() -> str:
@@ -90,7 +83,7 @@ def build_referral_bundle(rich: dict, loss_notes: list[str] | None = None) -> di
     # Coverage (billing).
     coverage = None
     cov_in = rich.get("coverage") or {}
-    if cov_in.get("member_id") and not cov_in.get("payer"):
+    if any(cov_in.get(k) for k in ("member_id", "group", "plan")) and not cov_in.get("payer"):
         loss.append("The insurance names no payer: it is not in the FHIR as a Coverage.")
     if cov_in.get("payer"):
         payer_org = _build_payer_org(cov_in)
@@ -146,12 +139,12 @@ def build_referral_bundle(rich: dict, loss_notes: list[str] | None = None) -> di
 # --------------------------------------------------------------------------- #
 def _build_patient(p: dict, numbers_oid: str) -> dict:
     res = {"resourceType": "Patient", "_fullUrl": _urn(),
-           "meta": {"profile": [US_CORE + "patient"]},
            "identifier": [{"system": f"urn:oid:{numbers_oid}",
                            "value": p.get("mrn") or "MRN-UNKNOWN"}]}
     name = {k: v for k, v in (("family", p.get("family")), ("given", [p["given"]] if p.get("given") else None)) if v}
     if name:
         res["name"] = [name]
+        res["meta"] = {"profile": [US_CORE + "patient"]}        # it requires a name
     res["gender"] = p.get("gender") or "unknown"
     if p.get("birthDate"):
         res["birthDate"] = p["birthDate"]
@@ -173,37 +166,27 @@ def _build_patient(p: dict, numbers_oid: str) -> dict:
 
 
 def _person_name(pr: dict) -> dict:
-    """The name as written, and its parts: `family` and `given` if the intake gives them, else only where there is one
-    way to read it. "First Last" and "First M. Last" are; "Dr. Nadia" and "Maria Garcia Lopez" are not."""
-    said, family, given = (str(pr.get(k) or "").strip() for k in ("name", "family", "given"))
-    if family:
-        return {"text": said or f"{given} {family}".strip(), "family": family} | ({"given": given.split()} if given else {})
+    """The name as written, with `family` and `given` if the intake gives them. The parts are never guessed: in "Dr. Dela Cruz",
+    "Referring Dentist" or "Patel dds" a guess is wrong."""
+    said, family = (str(pr.get(k) or "").strip() for k in ("name", "family"))
+    given = pr.get("given") or []
+    given = [str(g) for g in given] if isinstance(given, list) else str(given).split()
     if not said:
         return {}
-    title = re.match(r"((dr|doctor|prof|professor|mr|mrs|ms|mx|miss)\b\.?\s+)*", said, re.I)[0]
-    known = lambda word: word.replace(".", "") in CREDENTIALS
-    name, *after = said[len(title):].split(",")
-    words, suffix = name.split(), " ".join(after).split()
-    while len(words) > 2 and known(words[-1]) and name != name.upper():
-        suffix.insert(0, words.pop())
-    first, middle, last = words[0] if words else "", words[1:-1], words[-1] if words else ""
-    if (len(words) < 2 or not all(map(known, suffix)) or any(map(known, words)) or _NO_PERSON.search(name) or _PARTICLE.fullmatch(first)
-            or not all(re.fullmatch(r"([^\W\d_]|['\u2019.-])+", w) for w in words)
-            or not all(re.fullmatch(r"[^\W\d_]\.?", w) for w in middle) or len(last.strip(".")) < 2):
-        return {"text": said}
-    return {"text": said, "family": last, "given": [first, *middle]} | (
-        {"prefix": title.split()} if title else {}) | ({"suffix": suffix} if suffix else {})
+    return {"text": said} | ({"family": family} if family else {}) | ({"given": given} if given and family else {})
 
 
 def _build_provider_role(pr: dict, loss: list[str]) -> tuple[dict | None, dict | None, dict]:
     npi, name = str(pr.get("npi") or "").strip(), _person_name(pr)
     if npi and not is_npi(npi):
-        loss.append(f"{npi} is not a valid NPI (its check digit is wrong). It is not in the FHIR. The message to the doctor still has it: "
+        loss.append(f"{npi} is not a valid NPI (ten digits, the last one a check digit). It is not in the FHIR. The message to the doctor still has it: "
                     "correct it.")
         npi = ""
     if name and "family" not in name:
-        loss.append(f"\"{name['text']}\": it is not clear which part is the family name. The FHIR has the name as written. To give the "
-                    "parts, add `family` and `given` beside `name`.")
+        loss.append(f"\"{name['text']}\": the FHIR has the name as written, and does not say which part is the family name. To say it, "
+                    "add `family` and `given` beside `name`.")
+    if not name and (pr.get("family") or pr.get("given")):
+        loss.append("A provider has `family` or `given`, but no `name`: nothing of it is sent. Add `name`, as it should be read.")
     pract = None
     if npi or name:
         pract = {"resourceType": "Practitioner", "_fullUrl": _urn()}
@@ -338,11 +321,12 @@ def _build_service_request(rich, direction, patient_url, requester_url, performe
         missing = None if support else "a finding or a reason"
     elif profile == config.PROFILE_ODE_DENTAL_TO_DENTAL:
         cdt = any(c["system"] == config.SYS_CDT for c in code.get("coding", []))
-        missing = "the tooth, for which this intake has no field" + ("" if cdt else ", and a CDT code")
+        missing = "the tooth" + ("" if cdt else " and a CDT code")
     if missing:
         profile = US_CORE + "servicerequest"
         loss.append(
-            f"The ODE guide requires {missing} for this kind of referral. The FHIR does not claim the guide's profile for it.")
+            f"The ODE guide requires {missing} for this kind of referral. The FHIR does not claim the guide's profile for it."
+            + (" This intake has no field for the tooth." if "tooth" in missing else ""))
     sr = {"resourceType": "ServiceRequest", "_fullUrl": _urn(),
           "meta": {"profile": [profile]},
           "identifier": [{"system": config.SYS_REFERRAL_ID,

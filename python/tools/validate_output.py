@@ -40,7 +40,7 @@ PLACED = {
         "patient": _PATIENT | {"birthDate": "1961-08-24", "gender": "female", "phone": "555-0100",
                                "address": {"line": "1 Example St", "city": "Example", "state": "OH", "postalCode": "45000"}},
         "coverage": {"payer": "Example Health Plan", "member_id": "X-1", "group": "G-1", "plan": "P-1", "relationship": "spouse"},
-        "referring_provider": {"name": "Dr. Samuel Okafor, DDS", "npi": "2100000258", "specialty": "General Dentistry",
+        "referring_provider": {"name": "Dr. Samuel Okafor, DDS", "given": "Samuel", "family": "Okafor", "npi": "2100000258", "specialty": "General Dentistry",
                                "organization": "Dental practice", "phone": "555-0101"},
         "rendering_provider": _TO | {"name": "Helen Voss MD", "npi": "2100000241", "specialty": "Nephrology", "phone": "555-0102"},
         "service": {"code": "306206005", "system": "snomed", "display": "Please see this patient"},

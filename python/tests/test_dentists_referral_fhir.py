@@ -59,29 +59,24 @@ def test_a_code_does_not_get_the_dentists_words_as_its_official_name():
     assert second == {"coding": [{"system": config.SYS_RXNORM, "code": "617310"}], "text": "617310"}
 
 
-@pytest.mark.parametrize("said, family, given", [
-    ("Nadia Patel", "Patel", ["Nadia"]), ("Dr. Nadia Patel", "Patel", ["Nadia"]), ("Samuel Okafor, DDS", "Okafor", ["Samuel"]),
-    ("Prof. Dr. Ana M. O'Neil-Smith, DMD, Ph.D.", "O'Neil-Smith", ["Ana", "M."]), ("Evan Cho MD", "Cho", ["Evan"]),
-    ("José Muñoz", "Muñoz", ["José"]), ("Anna Do", "Do", ["Anna"])])
-def test_a_name_with_one_reading_is_split(said, family, given):
-    (who,), loss = dentist(name=said, npi="2100000258")
-    name = who["name"][0]
-    assert (name["text"], name["family"], name["given"]) == (said, family, given) and not loss
-    assert who["meta"]["profile"] == [US_CORE + "practitioner"]
-
-
 @pytest.mark.parametrize("said", [
-    "Nadia", "Dr. Nadia", "Dr. Patel", "Maria Garcia Lopez", "Van Berg", "Patel, Nadia", "Nadia Patel, Riverside", "Smith & Jones",
-    "Riverside Dental", "Unknown provider", "ANNA MARIA DO", "Evan DO", "Nadia P.", "N. P.", "Nadia Patel 2", "MD", ","])
-def test_a_name_that_can_be_read_in_two_ways_stays_as_written(said):
+    "Nadia Patel", "Dr. Patel", "Dr. Dela Cruz", "Maria Garcia Lopez", "Patel dds", "Smith OD", "Referring Dentist", "OKAFOR Samuel"])
+def test_the_parts_of_a_name_are_not_guessed(said):
     (who,), loss = dentist(name=said, npi="2100000258")
     assert who["name"] == [{"text": said}] and "meta" not in who
     assert "which part is the family name" in loss
 
 
-def test_the_parts_of_a_name_can_be_given():
-    (who,), loss = dentist(name="Dr. Maria Garcia Lopez", given="Maria", family="Garcia Lopez", npi="2100000258")
-    assert who["name"] == [{"text": "Dr. Maria Garcia Lopez", "family": "Garcia Lopez", "given": ["Maria"]}] and "meta" in who and not loss
+@pytest.mark.parametrize("given", ["Maria J.", ["Maria", "J."]])
+def test_the_parts_of_a_name_can_be_given(given):
+    (who,), loss = dentist(name="Dr. Maria J. Garcia Lopez", given=given, family="Garcia Lopez", npi="2100000258")
+    assert who["name"] == [{"text": "Dr. Maria J. Garcia Lopez", "family": "Garcia Lopez", "given": ["Maria", "J."]}]
+    assert who["meta"]["profile"] == [US_CORE + "practitioner"] and not loss
+
+
+def test_the_parts_alone_are_told_because_the_doctor_would_not_get_them():
+    found, loss = dentist(given="Nadia", family="Patel")
+    assert not found and "no `name`" in loss
 
 
 def test_nobody_is_made_up_where_only_the_practice_is_named():
@@ -91,7 +86,7 @@ def test_nobody_is_made_up_where_only_the_practice_is_named():
 
 
 def test_without_an_npi_no_profile_is_claimed():
-    (who,), loss = dentist(name="Nadia Patel")
+    (who,), loss = dentist(name="Nadia Patel", given="Nadia", family="Patel")
     assert "meta" not in who and "identifier" not in who and not loss
 
 
@@ -128,8 +123,9 @@ def test_a_relationship_that_is_no_code_stays_text():
     assert cov["relationship"] == {"text": "stepchild"} and "subscriber" not in cov
 
 
-def test_insurance_without_a_payer_is_told():
-    bundle, loss = build(coverage={"member_id": "7"})
+@pytest.mark.parametrize("said", [{"member_id": "7"}, {"group": "G"}, {"plan": "P"}])
+def test_insurance_without_a_payer_is_told(said):
+    bundle, loss = build(coverage=said)
     assert not of(bundle, "Coverage") and "names no payer" in loss
     assert "insurance" not in one(bundle, "ServiceRequest")
 
@@ -137,6 +133,7 @@ def test_insurance_without_a_payer_is_told():
 def test_a_patient_with_few_facts():
     patient = one(build(patient={"mrn": "M-1", "family": "Feld"})[0], "Patient")
     assert patient["gender"] == "unknown" and patient["name"] == [{"family": "Feld"}]
+    assert "meta" in patient and "meta" not in one(build(patient={"mrn": "M-1"})[0], "Patient")      # US Core requires a name
 
 
 def test_the_order_points_to_what_led_to_it():

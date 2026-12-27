@@ -263,7 +263,7 @@ Send this to `POST /ode/referral`:
 ```
 
 - **`organization_oid`** is the OID of the doctor's practice. Ask them for it. Without it no real package can be made. `2.999.2` is an example.
-- **`name`** of the dentist and the doctor: a loss note says if it is not clear which part is the family name. Then add `family` and `given` beside it.
+- **`name`** of the dentist and the doctor is sent as you write it. Add `family` and `given` beside it: US Core requires the family name, and the bridge does not guess it.
 - **`needed_by`** is the date the patient should be seen by. A referral says how soon by a date. "Urgent" is not sent, and is refused if there is no date. A time is not sent either.
 - **`sender`** and **`recipient`** are the secure email addresses of the dentist and the doctor. Without them the package names example addresses.
 - If something is missing, the answer is `422`, and nothing was written or sent.

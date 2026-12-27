@@ -5,8 +5,8 @@
   referral had 19 errors. The referral has its category, a practice is `active`, a diagnosis is on the problem list, and the member number
   has no example address.
 - **Changed:** a medicine is what the patient takes, as reported (`intent: plan`). It was an order, without a prescriber.
-- **Changed:** a provider's name is split into its parts only if it can be read in one way. The name as written stays. If not, a loss
-  note asks for `family` and `given`, which are new in `/ode/referral`.
+- **Changed:** a provider's name is sent as written. Its parts are not guessed: `family` and `given` are new in `/ode/referral`, and a loss
+  note asks for them.
 - **Changed:** a number that is not a valid NPI is not in the FHIR, with a loss note. The message to the doctor still has it.
 - **Changed:** the words of the dentist are the `text` of a code, not its `display`, as in a referral that comes in.
 - **Changed:** insurance without a payer is not a `Coverage`, with a loss note. It is still in the note to the doctor.
