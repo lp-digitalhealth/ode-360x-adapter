@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased — the usage guide on Windows and macOS (#69)
+- **New:** every build runs the Python commands of `docs/ONBOARDING.md` as written, on Windows (PowerShell 5.1 and 7), macOS and
+  Linux (`python/tools/try_guide.py`). All of them worked; no command had to change.
+
 ## Unreleased — a real FHIR server (#61)
 - **Fixed:** with HAPI, a later change (accept, result, cancel) now reaches the referral on the server. The bridge did not
   read where HAPI had stored it. The same for the dentist's own referral, with every FHIR server.

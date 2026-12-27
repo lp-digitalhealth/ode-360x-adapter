@@ -2,6 +2,14 @@
 
 Test/reference utilities that are not part of the adapter package.
 
+## try_guide.py
+Runs the Python commands of [the usage guide](../../docs/ONBOARDING.md) as written, in a new folder, and checks what the
+guide promises. Port 8000 must be free. The build runs it on Windows, macOS and Linux:
+
+```bash
+python -X utf8 python/tools/try_guide.py --shell bash
+```
+
 ## stub_360x_server.py
 Stands in for the medical-side Referral Initiator's 360X endpoint, over plain HTTP,
 so the adapter's **outbound** path can be tested without Direct/HISP/XDM.

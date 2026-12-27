@@ -101,8 +101,7 @@ jobs:
       - name: Give the checkout a branch, which the guide's `git pull` needs
         run: git checkout -B main
       - name: Follow the guide
-        run: python python/tools/try_guide.py --shell ${{ matrix.shell }}
-        env: { PYTHONUTF8: "1" }
+        run: python -X utf8 python/tools/try_guide.py --shell ${{ matrix.shell }}
   java:
     runs-on: ubuntu-latest
     defaults: { run: { working-directory: java } }

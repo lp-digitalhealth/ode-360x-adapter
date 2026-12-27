@@ -75,7 +75,7 @@ pip install -e "./ode-360x-adapter/python[server,fhir]"
 uvicorn ode_adapter.app:app --env-file bridge.env
 ```
 
-If Windows says that running scripts is disabled, allow it for this window with `Set-ExecutionPolicy -Scope Process RemoteSigned`, and try again.
+If Windows says that running scripts is disabled, allow it for this window with `Set-ExecutionPolicy -Scope Process RemoteSigned`, and try again. If it asks for confirmation, answer `Y`.
 
 The bridge runs until you press Ctrl+C. Only this computer can reach it, at `http://localhost:8000`. Do not add `--workers`: one bridge at a time can use its files.
 
@@ -556,4 +556,6 @@ python -c "import json; [print({k: v for k, v in json.loads(line).items() if k i
 
 ---
 
-**What was tried, on 2026-12-26.** The commands for Linux and Docker were run as written, on Linux. The PowerShell commands were run in PowerShell 7 on Linux, except the two about `Activate.ps1` and script rights, which exist only on Windows. **Nothing was run on a Windows or macOS computer.**
+**What was tried.** On every change, GitHub runs this guide's commands for Python as written: on Windows (Windows PowerShell 5.1 and PowerShell 7), macOS and Linux. It installs, sends the sample, answers it, backs up, updates and starts again ([try_guide.py](../python/tools/try_guide.py)). On Windows it starts with scripts disabled, as on a new computer.
+
+**Not tried:** Docker on Windows and macOS (on Linux it was, on 2026-12-26), pressing Ctrl+C on Windows, and a person who follows the guide.
