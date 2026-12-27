@@ -21,6 +21,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 CODE = "https://github.com/lp-digitalhealth/ode-360x-adapter.git"
 WINDOWS = os.name == "nt"
+INTERNET = (6, 28, 35)      # curl: name not found, too slow, no secure connection. The bridge itself has no HTTPS
 CANCEL = "08f-cancel-request"
 
 
@@ -54,8 +55,13 @@ class Terminal:
 
     def run(self, title: str, code: str) -> str:
         print(f"\n=== {title}\n{code}", flush=True)
-        done = subprocess.run(self.command(code), cwd=self.folder, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600)
-        print(done.stdout, done.stderr, f"--- ended with {done.returncode}", sep="\n", flush=True)
+        for wait in (10, 30, 0):
+            done = subprocess.run(self.command(code), cwd=self.folder, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600)
+            print(done.stdout, done.stderr, f"--- ended with {done.returncode}", sep="\n", flush=True)
+            if done.returncode not in INTERNET or not wait:
+                break
+            print(f"The internet, not the guide: again in {wait} seconds", flush=True)
+            time.sleep(wait)
         if done.returncode:
             sys.exit(f"FAILED: {title}")
         return done.stdout
