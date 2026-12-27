@@ -33,6 +33,7 @@ def test_pyproject_declares_arex_extra_and_no_required_deps():
     with open(os.path.join(ROOT, "pyproject.toml"), "rb") as fh:
         meta = tomllib.load(fh)["project"]
     assert meta["dependencies"] == []
+    assert meta["license"] == "Apache-2.0"      # setuptools stops accepting a table here on 2027-02-18
     arex = meta["optional-dependencies"]["arex"]
     assert any(d.startswith("cryptography>=42") for d in arex)
     assert any(d.startswith("httpx>=0.27") for d in arex)

@@ -129,6 +129,11 @@ world the *receiving clinician* acts and bills in.**
 | **dental → dental** | `…/ode-dental-to-dental-referral` | CDT `code` + tooth `bodySite`; reason as text, SNOMED CT optional; medical codes not required |
 | **dental → medical** | `…/ode-dental-to-medical-referral` | CPT/HCPCS `code` when one applies; **no CDT**; reason as text, SNOMED CT and ICD-10-CM optional; screening result in `supportingInfo` |
 
+When the dental side places a referral, a profile is claimed only if what it requires is there. Else the order claims US Core's
+ServiceRequest, with a loss note: dental → dental without the tooth (the intake has no field for it), and dental → medical
+without a finding or a reason. In dental → medical, `supportingInfo` points to the dentist's findings; without one, it has the
+dentist's words as `display`.
+
 Canonical profile base: `http://hl7.org/fhir/us/ode/StructureDefinition/…`.
 The workflow object is `ODEReferralTask` (`…/ode-referral-task`, base FHIR `Task`) and the
 medication list is `ODEMedicationList` (`…/ode-medication-list`, base FHIR `List`). For

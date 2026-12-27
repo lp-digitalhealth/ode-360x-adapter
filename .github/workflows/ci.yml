@@ -51,7 +51,7 @@ jobs:
           ODE_TEST_DATA_DIR: "${{ github.workspace }}/ohia-test-data"
           ODE_TEST_FHIR_SERVER: http://localhost:8080/fhir
   fhir-output:
-    # The files the bridge writes, checked by HL7's validator against the ODE guide.
+    # The FHIR of referrals that the bridge writes, in and out, checked by HL7's validator against the ODE guide.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

@@ -643,9 +643,11 @@ def test_conformance_dental_to_dental_keeps_cdt():
     rich = _rich_med_to_dental("REF-D2D")
     rich["direction"] = "dental-to-dental"
     rich["service"] = {"system": "cdt", "code": "D7210", "display": "Surgical extraction"}
-    b = referral_fhir.build_referral_bundle(rich)
+    loss = []
+    b = referral_fhir.build_referral_bundle(rich, loss)
     sr = _find_all(b, "ServiceRequest")[0]
-    assert sr["meta"]["profile"] == [config.PROFILE_ODE_DENTAL_TO_DENTAL]
+    # The guide's profile requires the tooth, which the intake can not give: it is not claimed.
+    assert sr["meta"]["profile"][0].endswith("us-core-servicerequest") and "the tooth" in loss[0] and "CDT" not in loss[0]
     systems = {c["system"] for c in sr["code"].get("coding", [])}
     assert config.SYS_CDT in systems
 
