@@ -152,12 +152,12 @@ The rest, such as images by ARex and other servers, is in the [bridge's README](
 | | `file` | `generic-r4` (HAPI and others) |
 |---|---|---|
 | A new referral | One file | Stored on the server |
-| A corrected referral with the same number | Replaces the file | **Stored as a second one.** Close the old one by hand |
+| A corrected referral with the same number | Replaces the file | Stored as a new one, which names the first in `replaces`. The bridge closes the first: `cancelled` and `revoked` |
 | An answer, a cancellation request | A second file beside it, `REF-2027-008.update-1.json` | Stored |
-| A change of status | **Not written.** It is in the bridge's record and in its answer | **Does not reach HAPI yet** |
-| Read it back (`/episodes/{id}/inbox`) | Works | **Empty with HAPI** |
+| A change of status | **Not written.** It is in the bridge's record and in its answer | Written to the referral's Task and ServiceRequest |
+| Read it back (`/episodes/{id}/inbox`) | Works | Works |
 
-The two faults with HAPI are in [issue 61](https://github.com/lp-digitalhealth/ode-360x-adapter/issues/61). The other kinds, `onyx`, `medplum` and `ohia-test-server`, were never run against a live server.
+The inbox reads what has the referral's number on the server, and what that names. The bridge's account on the server must be allowed to read all of it, also `Appointment`, `Communication` and `Provenance`. `generic-r4` is tested against a real HAPI server (version 9.0.0) in every build. The other kinds, `onyx`, `medplum` and `ohia-test-server`, were never run against a live server.
 
 ### Answer the doctor
 
@@ -382,7 +382,7 @@ Your data is in the volume and stays.
 
 What counts is the HL7 message. All messages that the bridge knows are in [transactions.md](../spec/mapping/transactions.md).
 
-**Correct a referral** by sending it again with the same number, before the dentist accepts it. With files, the new one replaces the first. With a FHIR server both are stored, and the dental side has to close the old one. After an accept, call the dental practice.
+**Correct a referral** by sending it again with the same number, before the dentist accepts it. With files, the new one replaces the first. With a FHIR server the new one is stored beside the first, and the bridge closes the first. After an accept, call the dental practice.
 
 ### Read the answer
 
@@ -412,7 +412,7 @@ The first time you send the sample, there is one: `360X has no place for the bil
 
 With `file`: `ode-out/<referral number>.json`, a FHIR R4 transaction Bundle. Later messages about it are beside it, as `<referral number>.update-1.json` and so on. If two practices use the same number, the second one's file is `<number>@<practice>.json`. With a server: search `Task` or `ServiceRequest` by `identifier`, `urn:ohia:referral-id|<referral number>`.
 
-**Read the file again before you start work.** Until you accept, the doctor can send a corrected referral with the same number, and it replaces the file without a notice.
+**Read the file again before you start work.** Until you accept, the doctor can send a corrected referral with the same number, and it replaces the file without a notice. With a FHIR server the first Task becomes `cancelled`, with the reason "Replaced by a corrected referral with the same number". Answer the new Task: an answer to the first one is refused, and cancelling the first one sends nothing.
 
 ### What is in it
 
@@ -497,8 +497,8 @@ The answer has a `detail` that says why, in words.
 | **415** | Not from the bridge's 360X address. A gateway in front does not accept `application/zip` | The owner allows it there |
 | **422** | The message was read, or tried, and refused. **Sending the same again does not help** | See the next table |
 | **500**, with "Do not send it again before you have checked" | The work **was done**, and the bridge could not write that down. Often a full disk | Look for the referral first |
-| **500**, only `Internal Server Error` | Often the FHIR server, or the receiver of the `http` transport, is down or refused | Look in the bridge's own window or log, and at the other side. What you sent may have arrived |
-| **502** | The OHIA test server did not take the FHIR | Look there before you send again |
+| **500**, only `Internal Server Error` | Often the receiver of the `http` transport is down or refused | Look in the bridge's own window or log, and at the other side. What you sent may have arrived |
+| **502** | The FHIR server did not answer, or refused. `detail` says which | Look there before you send again |
 | **503** with "nothing was done" | The audit log can not be written | Free the disk or repair the folder's rights, then send again |
 
 The usual causes of a **422**:
@@ -513,6 +513,8 @@ The usual causes of a **422**:
 | `carries no referral id` | Fill `ORC-2`, or `SCH-26` in an appointment |
 | `came with no document` | A referral needs a note or a letter |
 | `are about different patients` | The message, its note and the referral on record do not name the same patient. Nothing was written. **Stop, and find out which one is right** |
+| `Nothing was stored` | The FHIR server refused the referral, and says why. Its owner has to look: the server can have rules of its own |
+| `was replaced by a corrected referral` | You answered the first Task. Read the corrected referral, and answer the Task that is named |
 | `is already under way` | This number was accepted before. A new referral needs a new number |
 | `was used by more than one practice` | Two practices use this number. Say which one you answer. **In a Task:** copy all of its `identifier` from the file of the referral, also the one with `urn:oid:`. **For a visit:** add `"practice"` with that OID. If the doctor's message gave none, call the doctor |
 | `from another practice than the one that is named` | The Task or `practice` names a practice that did not send this referral. Look at the file again |

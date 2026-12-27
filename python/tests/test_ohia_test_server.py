@@ -206,7 +206,7 @@ def test_find_by_referral_uses_identifier_search():
     found = b.find_by_referral("REF-Z")
     assert {r["resourceType"] for r in found} == {"Task", "ServiceRequest"}
     gets = [c for c in server.calls if c["method"] == "GET" and c["path"].startswith("/fhir/")]
-    assert {g["path"] for g in gets} == {"/fhir/Task", "/fhir/ServiceRequest"}
+    assert {g["path"] for g in gets} == {"/fhir/Task", "/fhir/ServiceRequest", "/fhir/Appointment", "/fhir/Communication"}
     assert all("identifier=urn%3Aohia%3Areferral-id%7CREF-Z" in g["query"]
                or "identifier=urn:ohia:referral-id|REF-Z" in g["query"] for g in gets)
     assert not any("referral-id=" in g["query"].replace("urn", "") for g in gets)

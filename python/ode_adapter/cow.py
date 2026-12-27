@@ -125,6 +125,11 @@ def build_medication_list(referral_id: str, patient_ref: str | None,
     return lst
 
 
+def token(system: str, value: str) -> str:
+    """`system|value` for a FHIR search. Unescaped, a comma in a number means "or": it would find others too."""
+    return "|".join(re.sub(r"([\\,|$])", r"\\\1", part) for part in (system, value))
+
+
 def task_output(resources: list[dict]) -> list[dict]:
     """Wrap result resources as Task.output entries (reference by fullUrl/id)."""
     out: list[dict] = []

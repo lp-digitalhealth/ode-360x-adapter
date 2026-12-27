@@ -68,7 +68,8 @@ to a **complete, fully-documented reference implementation (v1.0)**.
 - [ ] `P1` **Polling fallback** for servers without Subscriptions.
 - [ ] `P1` **SMART on FHIR / OAuth2** (backend services) client for the FHIR face; token management.
 - [x] **FHIR backend plugin layer** — `FhirBackend` port + registry; `generic-r4` (any R4 / HAPI), `onyx` (OnyxOS), `medplum` and `ohia-test-server` plugins exist (selectable via config).
-- [ ] `P1` **Live-server validation** against HAPI and **Onyx OnyxOS** (the two candidate backends); confirm transaction-bundle + reference-resolution behavior; validate the `onyx` upsert path.
+- [x] **HAPI**: the build runs the bridge against a real server (`python/tests/test_fhir_server.py`).
+- [ ] `P1` **Live-server validation** against **Onyx OnyxOS**, Medplum and the OHIA test server; validate the `onyx` upsert path.
 - [ ] `P1` Read/search helpers for `Task`, `ServiceRequest`, and result resources.
 
 ## 6. Security & audit
@@ -90,7 +91,7 @@ to a **complete, fully-documented reference implementation (v1.0)**.
 ## 8. Testing
 
 - [ ] `P0` **Unit tests** per module: `hl7v2` parse/build, `xdm` pack/unpack, `state_machine`, `ccda_to_fhir`, `fhir_to_ccda`, stores, `engine`.
-- [ ] `P0` **Integration test** — full round trip (PCC-55 → ODE Native → PCC-57) against HAPI in Docker.
+- [x] **Integration test** — request, answers, results, cancellation and correction against HAPI in Docker, in the build.
 - [ ] `P0` **Scenario tests** — one per Connectathon use case (pediatric perio, teledentistry ×2, extraction ×2, OSA screening).
 - [ ] `P0` **Negative tests** — malformed/missing C-CDA, orphan cancel, out-of-order, duplicate delivery, invalid transition.
 - [ ] `P0` **Validation tests** — generated FHIR validates (US Core/ODE); generated C-CDA validates (schema/Schematron).

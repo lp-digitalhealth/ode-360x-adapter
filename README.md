@@ -47,8 +47,8 @@ To run the interactive browser demo (bridge + UI), see
 [`node/README.md`](node/README.md) — it has copy-paste run steps, including a
 Windows/PowerShell variant.
 
-With HAPI, as in the containers above, the referral is stored, but later status changes and
-the inbox do not work yet: [issue 61](https://github.com/lp-digitalhealth/ode-360x-adapter/issues/61).
+The containers above use HAPI, a real FHIR server: the referral, its later status changes and
+the inbox are all on it.
 
 ## One bridge, in Python
 

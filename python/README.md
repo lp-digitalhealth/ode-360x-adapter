@@ -140,9 +140,9 @@ status) with its loss notes. The loss notes of the conversion are in the answer 
 
 Delivery (`ODE_ADAPTER_ODE_DELIVERY`): `receive` (default) `POST /ode/receive/{use_case}`
 with the ARex callback and a receipt; `hie` `POST /hie/connie/fhir`; `store`
-`POST /fhir` (stored, no ARex callback, no receipt). HTTP 422/413/415 from the server
-become a 422 at the bridge (never retried); 401/502 a 502 (the message never contains
-the token).
+`POST /fhir` (stored, no ARex callback, no receipt). HTTP 422/413/415 for a Bundle
+become a 422 at the bridge (never retried); any other refusal or fault is a 502 (the message never
+contains the token).
 
 ---
 

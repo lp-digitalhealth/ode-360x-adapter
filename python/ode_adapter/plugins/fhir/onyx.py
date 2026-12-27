@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import uuid
 
-from ...config import settings
 from ...registry import register
 from .generic_r4 import GenericR4Backend
 
@@ -27,17 +26,11 @@ class OnyxBackend(GenericR4Backend):
     def submit_referral_bundle(self, bundle: dict) -> dict:
         if self.dry_run or self.load_mode != "upsert":
             return super().submit_referral_bundle(bundle)
-        import httpx
-        puts = self._to_upsert_puts(bundle)
         responses = []
-        with httpx.Client(timeout=settings.request_timeout_seconds) as client:
-            for url, resource in puts:
-                resp = client.put(f"{self.base_url}/{url}", json=resource,
-                                  headers={"Content-Type": "application/fhir+json"})
-                resp.raise_for_status()
-                responses.append({"response": {"status": str(resp.status_code),
-                                               "location": url},
-                                  "resource": resp.json()})
+        for url, resource in self._to_upsert_puts(bundle):
+            stored = self._json("PUT", f"{self.base_url}/{url}", json=resource,
+                                headers={"Content-Type": "application/fhir+json"})
+            responses.append({"response": {"status": "200", "location": url}, "resource": stored})
         return {"resourceType": "Bundle", "type": "transaction-response",
                 "entry": responses}
 

@@ -12,8 +12,8 @@ they disagree). Differs from `generic-r4` in three ways:
            engine under the transient `_receipt` key of the response Bundle.
 * PATHS  — the base URL is the server ROOT (no /fhir); the FHIR store lives at {root}/fhir.
 
-Errors: 401 -> BackendError, 413/415/422 -> BackendBadInput (never retried),
-502/5xx -> BackendError. Messages carry only the status and the server's diagnostics.
+Errors: 413/415/422 on a POST -> BackendBadInput (nothing stored, never retried),
+any other -> BackendError. Messages carry only the status and the server's diagnostics.
 Dry-run (the default) performs no HTTP, like generic-r4.
 """
 from __future__ import annotations
@@ -23,11 +23,11 @@ import logging
 import re
 from typing import Any
 
-from ... import answer_text, config, cow
+from ... import answer_text, config
 from ...config import settings
 from ...ports import BackendBadInput, BackendError
 from ...registry import register
-from .generic_r4 import GenericR4Backend
+from .generic_r4 import GenericR4Backend, _says_gone
 
 log = logging.getLogger("ode_adapter.ohia_test_server")
 
@@ -88,19 +88,19 @@ class OhiaTestServerBackend(GenericR4Backend):
 
     def _raise_for_status(self, resp, method: str, url: str) -> None:
         code = resp.status_code
-        if code < 400:
+        if 200 <= code < 300:
             return
         detail = self._diagnostics(resp)
         msg = self._scrub(f"ohia-test-server {method} {_path(url)} -> HTTP {code}"
                           f"{': ' + detail if detail else ''}")
-        if code in (413, 415, 422):
+        if method == "POST" and code in (413, 415, 422):
             raise BackendBadInput(msg, code)      # nothing stored; never retry
         if code == 401:
             raise BackendError(self._scrub(
                 f"ohia-test-server rejected the access token (HTTP 401) on "
                 f"{method} {_path(url)}; check ode_native_bearer_token "
                 "(header must be 'Authorization: Bearer <token>')."), code)
-        raise BackendError(msg, code)
+        raise BackendError(msg, code, gone=_says_gone(resp))
 
     @staticmethod
     def _diagnostics(resp) -> str:
@@ -141,7 +141,7 @@ class OhiaTestServerBackend(GenericR4Backend):
         resp = self._request("POST", self._delivery_url(), content=body,
                              headers={"Content-Type": "application/fhir+json",
                                       "Accept": "application/fhir+json"})
-        result = resp.json()
+        result = self._stored(self._body(resp, "POST"))
         receipt = self._receipt_from(resp)
         if receipt:
             result["_receipt"] = receipt
@@ -161,73 +161,13 @@ class OhiaTestServerBackend(GenericR4Backend):
                 rid = link.rstrip("/").rsplit("/", 1)[-1]
         return {"id": rid, "link": link} if rid else None
 
-    @staticmethod
-    def _task_patch(status, reason, business_status, outputs, owner, status_reason,
-                    note, period_end) -> list[dict]:
-        status_reason_val = status_reason or ({"text": reason} if reason else None)
-        owner_val = {"reference": owner} if isinstance(owner, str) else owner
-        patch = [{"op": "replace", "path": "/status", "value": status}]
-        if status_reason_val:
-            patch.append({"op": "add", "path": "/statusReason", "value": status_reason_val})
-        if business_status:
-            patch.append({"op": "add", "path": "/businessStatus",
-                          "value": cow.business_status_concept(business_status)})
-        if owner_val:
-            patch.append({"op": "add", "path": "/owner", "value": owner_val})
-        if note:
-            patch.append({"op": "add", "path": "/note", "value": [{"text": note}]})
-        if period_end:
-            patch.append({"op": "add", "path": "/restriction",
-                          "value": {"period": {"end": period_end}}})
-        if outputs:
-            patch.append({"op": "add", "path": "/output", "value": outputs})
-        return patch
-
-    def update_task_status(self, task_id: str, status: str,
-                           reason: str | None = None,
-                           business_status: str | None = None,
-                           outputs: list[dict] | None = None,
-                           *, owner: str | dict | None = None,
-                           status_reason: dict | None = None,
-                           note: str | None = None,
-                           period_end: str | None = None) -> dict:
-        if self.dry_run:
-            return super().update_task_status(
-                task_id, status, reason, business_status, outputs, owner=owner,
-                status_reason=status_reason, note=note, period_end=period_end)
-        patch = self._task_patch(status, reason, business_status, outputs, owner,
-                                 status_reason, note, period_end)
-        return self._request("PATCH", f"{self.fhir_base}/Task/{task_id}",
-                             content=json.dumps(patch).encode(),
-                             headers={"Content-Type": "application/json-patch+json",
-                                      "Accept": "application/fhir+json"}).json()
-
-    def update_request_status(self, request_id: str, status: str,
-                              reason: str | None = None) -> dict:
-        if self.dry_run:
-            return super().update_request_status(request_id, status, reason)
-        patch = [{"op": "replace", "path": "/status", "value": status}]
-        return self._request("PATCH", f"{self.fhir_base}/ServiceRequest/{request_id}",
-                             content=json.dumps(patch).encode(),
-                             headers={"Content-Type": "application/json-patch+json",
-                                      "Accept": "application/fhir+json"}).json()
-
-    # -- reads --------------------------------------------------------------- #
-    def get_task(self, task_id: str) -> dict:
-        if self.dry_run:
-            return super().get_task(task_id)
-        return self._get(f"{self.fhir_base}/Task/{task_id}")
-
+    # -- reads (and status changes: as generic, at the address of the FHIR store) ---- #
     def _get(self, url: str, **kwargs) -> dict:
-        return self._request("GET", url, headers={"Accept": "application/fhir+json"},
-                             **kwargs).json()
+        return self._json("GET", url, headers={"Accept": "application/fhir+json"}, **kwargs)
 
     @property
     def fhir_address(self) -> str:
         return self.fhir_base
-
-    def read(self, address: str) -> dict | None:
-        return None if self.dry_run else self._get(f"{self.fhir_base}/{address}")
 
     def fetch_results(self, task_id: str) -> list[dict]:
         """GET {base}/fhir/{Type}/{id} for each Task.output reference, and for each medication on a list among them."""
@@ -241,25 +181,6 @@ class OhiaTestServerBackend(GenericR4Backend):
             if m and not ref.startswith("urn:"):
                 out.append(self._get(f"{self.fhir_base}/{m.group(1)}/{m.group(2)}"))
         return answer_text.with_listed(out, self.read, self.fhir_address)
-
-    def find_by_referral(self, referral_id: str) -> list[dict]:
-        """Task and ServiceRequest by `identifier` (the server defines no `referral-id`
-        search parameter). The ARex callback receipt is read separately with
-        get_receipt (it is not a FHIR resource)."""
-        if self.dry_run:
-            return []
-        ident = f"{config.SYS_REFERRAL_ID}|{referral_id}"
-        seen: set[tuple[str, str]] = set()
-        out: list[dict] = []
-        for rtype in ("Task", "ServiceRequest"):
-            bundle = self._get(f"{self.fhir_base}/{rtype}", params={"identifier": ident})
-            for e in bundle.get("entry", []):
-                res = e.get("resource") or {}
-                key = (res.get("resourceType", ""), res.get("id", ""))
-                if key not in seen:
-                    seen.add(key)
-                    out.append(res)
-        return out
 
     def receipt_id_for(self, referral_id: str) -> str | None:
         return self._receipts.get(referral_id)
