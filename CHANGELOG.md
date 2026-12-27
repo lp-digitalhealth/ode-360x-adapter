@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased — a real FHIR server (#61)
+- **Fixed:** with HAPI, a later change (accept, result, cancel) now reaches the referral on the server. The bridge did not
+  read where HAPI had stored it. The same for the dentist's own referral, with every FHIR server.
+- **Fixed:** the inbox (`/episodes/{id}/inbox`) shows the referral, the answers and their results. With HAPI it was empty.
+  A server that fails is no longer shown as an empty inbox.
+- **Fixed:** a new note or result is added to those that the Task has. It replaced them.
+- **Changed:** a corrected referral on a FHIR server names the first one in `ServiceRequest.replaces`, and the bridge closes the
+  first one. An answer to the first Task is refused.
+- **Changed:** a FHIR server that fails gives a `502` that says what happened, with every backend. A referral that it refuses
+  gives a `422`, and nothing was stored. Both were a bare `500`.
+- **New:** the build runs the bridge against a real HAPI server.
+
 ## Unreleased — the dentist's own referral (#63)
 - **Fixed:** a referral that the dentist places can be sent as a real package. `rendering_provider.organization_oid` in
   `/ode/referral` takes the OID of the doctor's practice.

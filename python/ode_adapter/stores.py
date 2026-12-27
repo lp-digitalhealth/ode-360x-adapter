@@ -71,6 +71,9 @@ class Episode:
     # The patient (PID) with the birth date that the dentist's own referral gave before it was corrected: an answer can
     # still have that. Empty again once an answer has the new one.
     earlier_patients: list[str] = field(default_factory=list)
+    # On a FHIR server a corrected referral is a new one. The Tasks that it replaced, and what of them is still open there.
+    replaced_tasks: list[str] = field(default_factory=list)
+    to_close: list[str] = field(default_factory=list)
     # The appointment last notified: {"id", "authority", "start", "end", "provider"}.
     appointment: dict | None = None
 

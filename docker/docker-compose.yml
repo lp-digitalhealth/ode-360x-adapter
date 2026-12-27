@@ -8,8 +8,7 @@
 #   HAPI FHIR:  http://localhost:8080/fhir
 #
 # The bridge runs with DRY_RUN=false, so every 360X->FHIR conversion is *written to
-# HAPI*. Later status changes and the harness "inbox" do not work with HAPI yet:
-# https://github.com/lp-digitalhealth/ode-360x-adapter/issues/61
+# HAPI*, later status changes too, and the harness "inbox" reads it back.
 services:
   hapi:
     image: hapiproject/hapi:latest

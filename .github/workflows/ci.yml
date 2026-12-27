@@ -23,6 +23,33 @@ jobs:
       - name: Tests
         run: pytest -q
         env: { ODE_TEST_DATA_DIR: "${{ github.workspace }}/ohia-test-data" }
+  fhir-server:
+    # The bridge against a real FHIR server. Pinned: a new version is a reviewed change here.
+    runs-on: ubuntu-latest
+    services:
+      hapi:
+        image: hapiproject/hapi@sha256:08afec00897a5813b165ff2e8b03ca075986493518bd7a279b9f7c0b89de152f   # v9.0.0-1
+        ports: ["8080:8080"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: lp-digitalhealth/ohia-test-data
+          ref: e3014ebefebacfa4c992af83fc72f2d5def999cd
+          path: ohia-test-data
+          sparse-checkout: 2026-CMS-Connectathon/360x
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - name: Install
+        run: pip install -e "./python[server,fhir,arex,dev]"
+      - name: Wait for HAPI
+        run: curl -fsS --retry 60 --retry-delay 3 --retry-all-errors -o /dev/null http://localhost:8080/fhir/metadata
+      - name: Tests
+        working-directory: python
+        run: pytest -q tests/test_fhir_server.py
+        env:
+          ODE_TEST_DATA_DIR: "${{ github.workspace }}/ohia-test-data"
+          ODE_TEST_FHIR_SERVER: http://localhost:8080/fhir
   fhir-output:
     # The files the bridge writes, checked by HL7's validator against the ODE guide.
     runs-on: ubuntu-latest

@@ -23,7 +23,7 @@ import logging
 import re
 from typing import Any
 
-from ... import answer_text, config, cow
+from ... import answer_text, config
 from ...config import settings
 from ...ports import BackendBadInput, BackendError
 from ...registry import register
@@ -161,28 +161,6 @@ class OhiaTestServerBackend(GenericR4Backend):
                 rid = link.rstrip("/").rsplit("/", 1)[-1]
         return {"id": rid, "link": link} if rid else None
 
-    @staticmethod
-    def _task_patch(status, reason, business_status, outputs, owner, status_reason,
-                    note, period_end) -> list[dict]:
-        status_reason_val = status_reason or ({"text": reason} if reason else None)
-        owner_val = {"reference": owner} if isinstance(owner, str) else owner
-        patch = [{"op": "replace", "path": "/status", "value": status}]
-        if status_reason_val:
-            patch.append({"op": "add", "path": "/statusReason", "value": status_reason_val})
-        if business_status:
-            patch.append({"op": "add", "path": "/businessStatus",
-                          "value": cow.business_status_concept(business_status)})
-        if owner_val:
-            patch.append({"op": "add", "path": "/owner", "value": owner_val})
-        if note:
-            patch.append({"op": "add", "path": "/note", "value": [{"text": note}]})
-        if period_end:
-            patch.append({"op": "add", "path": "/restriction",
-                          "value": {"period": {"end": period_end}}})
-        if outputs:
-            patch.append({"op": "add", "path": "/output", "value": outputs})
-        return patch
-
     def update_task_status(self, task_id: str, status: str,
                            reason: str | None = None,
                            business_status: str | None = None,
@@ -195,8 +173,9 @@ class OhiaTestServerBackend(GenericR4Backend):
             return super().update_task_status(
                 task_id, status, reason, business_status, outputs, owner=owner,
                 status_reason=status_reason, note=note, period_end=period_end)
-        patch = self._task_patch(status, reason, business_status, outputs, owner,
-                                 status_reason, note, period_end)
+        now = self.get_task(task_id) if note or outputs else {}         # what is there stays
+        patch = self._task_patch(now, status, status_reason or ({"text": reason} if reason else None), business_status,
+                                 outputs, {"reference": owner} if isinstance(owner, str) else owner, note, period_end)
         return self._request("PATCH", f"{self.fhir_base}/Task/{task_id}",
                              content=json.dumps(patch).encode(),
                              headers={"Content-Type": "application/json-patch+json",
