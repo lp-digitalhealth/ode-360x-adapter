@@ -82,6 +82,27 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: validated, path: validated }
+  guide:
+    # The commands of docs/ONBOARDING.md, as a new user types them, on the systems that the guide names.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, shell: powershell }   # the one that comes with Windows (5.1)
+          - { os: windows-latest, shell: pwsh }         # PowerShell 7
+          - { os: macos-latest, shell: bash }
+          - { os: ubuntu-latest, shell: bash }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - name: Give the checkout a branch, which the guide's `git pull` needs
+        run: git checkout -B main
+      - name: Follow the guide
+        run: python python/tools/try_guide.py --shell ${{ matrix.shell }}
+        env: { PYTHONUTF8: "1" }
   java:
     runs-on: ubuntu-latest
     defaults: { run: { working-directory: java } }
