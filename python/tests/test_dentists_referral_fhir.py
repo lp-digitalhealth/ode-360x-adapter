@@ -74,6 +74,17 @@ def test_the_parts_of_a_name_can_be_given(given):
     assert who["meta"]["profile"] == [US_CORE + "practitioner"] and not loss
 
 
+def test_a_part_that_is_not_text_is_no_name():
+    (who,), _ = dentist(name="Nadia Patel", given=[None, "", "Nadia"], family="Patel")
+    assert who["name"][0]["given"] == ["Nadia"]
+    (who,), loss = dentist(name="Nadia Patel", family=["Patel"])
+    assert who["name"] == [{"text": "Nadia Patel"}] and "which part is the family name" in loss
+
+
+def test_a_patient_without_a_name_is_told():
+    assert "patient has no name" in build(patient={"mrn": "M-1"})[1] and "patient has no name" not in build()[1]
+
+
 def test_the_parts_alone_are_told_because_the_doctor_would_not_get_them():
     found, loss = dentist(given="Nadia", family="Patel")
     assert not found and "no `name`" in loss

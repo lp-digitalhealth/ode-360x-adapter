@@ -61,6 +61,8 @@ def build_referral_bundle(rich: dict, loss_notes: list[str] | None = None) -> di
     entries: list[dict] = []
 
     patient = _build_patient(rich.get("patient") or {}, config.patient_numbers_oid(rich))
+    if "name" not in patient:
+        loss.append("The patient has no name. US Core requires one, so the FHIR does not fit it. Add `given` and `family`.")
     entries.append(_entry(patient))
 
     # Referring (requester) and rendering (performer) providers.
@@ -168,9 +170,10 @@ def _build_patient(p: dict, numbers_oid: str) -> dict:
 def _person_name(pr: dict) -> dict:
     """The name as written, with `family` and `given` if the intake gives them. The parts are never guessed: in "Dr. Dela Cruz",
     "Referring Dentist" or "Patel dds" a guess is wrong."""
-    said, family = (str(pr.get(k) or "").strip() for k in ("name", "family"))
-    given = pr.get("given") or []
-    given = [str(g) for g in given] if isinstance(given, list) else str(given).split()
+    said, family, given = str(pr.get("name") or "").strip(), pr.get("family"), pr.get("given")
+    family = family.strip() if isinstance(family, str) else ""          # anything but text is no name
+    given = [g.strip() for g in (given.split() if isinstance(given, str) else given if isinstance(given, list) else [])
+             if isinstance(g, str) and g.strip()]
     if not said:
         return {}
     return {"text": said} | ({"family": family} if family else {}) | ({"given": given} if given and family else {})
