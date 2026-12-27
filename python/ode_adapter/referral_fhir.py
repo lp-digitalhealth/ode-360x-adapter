@@ -12,15 +12,30 @@ to be seen by, clinical justification) into the FHIR resources that express all 
     diagnoses, requester, performer, insurance = Coverage, note = justification),
     a COW Task, and a Provenance.
 
+A profile is named only where what it requires was given. Nothing is made up to fit one: what is
+missing for it is told in the loss notes. The build checks the result with HL7's validator
+(tools/validate_output.py).
+
 This is the modern ODE Native representation; the degraded 360X C-CDA form of the same
 referral is built in fhir_to_ccda.build_referral_note. Both consume the same input
 dict shape (see `_get`), so the two directions stay in step.
 """
 from __future__ import annotations
 
+import re
 import uuid
 
 from . import config, cow
+from .hl7v2 import is_npi
+
+US_CORE = "http://hl7.org/fhir/us/core/StructureDefinition/us-core-"
+RELATIONSHIPS = {"self", "spouse", "child", "parent", "common", "other", "injured"}
+CREDENTIALS = {"DDS", "DMD", "BDS", "MD", "DO", "MBBS", "PhD", "DNP", "NP", "FNP", "APRN", "RN", "PA", "PA-C", "RDH", "MS", "MSc", "MMSc",
+               "MSD", "MPH", "FACS", "FACP", "FACD", "FAGD", "FAAPD", "Jr", "Sr", "II", "III", "IV"}
+# The first word of a family name of several words, and words that name a place and not a person.
+_PARTICLE = re.compile(r"(van|von|der|den|de|del|della|di|da|dos|du|la|le|el|al|bin|ibn|ben|st\.?|san|santa|mac|o)", re.I)
+_NO_PERSON = re.compile(r"\b(unknown|clinic|dental|dentistry|hospital|cent(er|re)|group|practice|department|dept|team|office|provider|"
+                        r"services?|care|health|medical|surgery|desk)\b", re.I)
 
 
 def _urn() -> str:
@@ -39,13 +54,15 @@ def _codeable(code: str | None, system: str | None, display: str | None) -> dict
         return None
     cc: dict = {}
     if code and system:                         # without a known system it is no code, only words
-        cc["coding"] = [{"system": system, "code": code, "display": display}]
+        cc["coding"] = [{"system": system, "code": code}]       # `display` is the system's own name: nobody checked it here
     cc["text"] = display or code
     return cc
 
 
-def build_referral_bundle(rich: dict) -> dict:
-    """Return a FHIR transaction Bundle for a structured referral intake."""
+def build_referral_bundle(rich: dict, loss_notes: list[str] | None = None) -> dict:
+    """Return a FHIR transaction Bundle for a structured referral intake. What it could not carry, or not as
+    a profile asks, is appended to `loss_notes`."""
+    loss = loss_notes if loss_notes is not None else []
     referral_id = rich.get("referral_id") or "REF-UNKNOWN"
     direction = (rich.get("direction") or config.DEFAULT_DIRECTION).lower()
     entries: list[dict] = []
@@ -57,7 +74,7 @@ def build_referral_bundle(rich: dict) -> dict:
     ref_role = ref_pract = ref_org = None
     referring = rich.get("referring_provider") or {}
     if referring:
-        ref_pract, ref_org, ref_role = _build_provider_role(referring)
+        ref_pract, ref_org, ref_role = _build_provider_role(referring, loss)
         for r in (ref_pract, ref_org, ref_role):
             if r:
                 entries.append(_entry(r))
@@ -65,7 +82,7 @@ def build_referral_bundle(rich: dict) -> dict:
     rnd_role = rnd_pract = rnd_org = None
     rendering = rich.get("rendering_provider") or {}
     if rendering:
-        rnd_pract, rnd_org, rnd_role = _build_provider_role(rendering)
+        rnd_pract, rnd_org, rnd_role = _build_provider_role(rendering, loss)
         for r in (rnd_pract, rnd_org, rnd_role):
             if r:
                 entries.append(_entry(r))
@@ -73,7 +90,9 @@ def build_referral_bundle(rich: dict) -> dict:
     # Coverage (billing).
     coverage = None
     cov_in = rich.get("coverage") or {}
-    if cov_in.get("payer") or cov_in.get("member_id"):
+    if cov_in.get("member_id") and not cov_in.get("payer"):
+        loss.append("The insurance names no payer: it is not in the FHIR as a Coverage.")
+    if cov_in.get("payer"):
         payer_org = _build_payer_org(cov_in)
         entries.append(_entry(payer_org))
         coverage = _build_coverage(cov_in, patient["_fullUrl"], payer_org["_fullUrl"])
@@ -112,7 +131,7 @@ def build_referral_bundle(rich: dict) -> dict:
         [c["_fullUrl"] for c in conditions],
         [c.get("code") for c in conditions if c.get("code")],
         coverage["_fullUrl"] if coverage else None,
-        support_urls)
+        support_urls, loss)
     entries.append(_entry(service_request))
 
     task = _build_task(referral_id, patient["_fullUrl"], service_request["_fullUrl"], rich.get("needed_by"))
@@ -127,14 +146,13 @@ def build_referral_bundle(rich: dict) -> dict:
 # --------------------------------------------------------------------------- #
 def _build_patient(p: dict, numbers_oid: str) -> dict:
     res = {"resourceType": "Patient", "_fullUrl": _urn(),
-           "meta": {"profile": [
-               "http://hl7.org/fhir/us/core/StructureDefinition/us-core-patient"]},
+           "meta": {"profile": [US_CORE + "patient"]},
            "identifier": [{"system": f"urn:oid:{numbers_oid}",
                            "value": p.get("mrn") or "MRN-UNKNOWN"}]}
-    given = [g for g in [p.get("given")] if g]
-    res["name"] = [{"family": p.get("family") or "", "given": given}]
-    if p.get("gender"):
-        res["gender"] = p["gender"]
+    name = {k: v for k, v in (("family", p.get("family")), ("given", [p["given"]] if p.get("given") else None)) if v}
+    if name:
+        res["name"] = [name]
+    res["gender"] = p.get("gender") or "unknown"
     if p.get("birthDate"):
         res["birthDate"] = p["birthDate"]
     tel = []
@@ -154,43 +172,75 @@ def _build_patient(p: dict, numbers_oid: str) -> dict:
     return res
 
 
-def _build_provider_role(pr: dict) -> tuple[dict, dict | None, dict]:
-    pract = {"resourceType": "Practitioner", "_fullUrl": _urn(),
-             "meta": {"profile": [
-                 "http://hl7.org/fhir/us/core/StructureDefinition/us-core-practitioner"]},
-             "name": [{"text": pr.get("name") or "Unknown Provider"}]}
-    if pr.get("npi"):
-        pract["identifier"] = [{"system": config.SYS_NPI, "value": pr["npi"]}]
+def _person_name(pr: dict) -> dict:
+    """The name as written, and its parts: `family` and `given` if the intake gives them, else only where there is one
+    way to read it. "First Last" and "First M. Last" are; "Dr. Nadia" and "Maria Garcia Lopez" are not."""
+    said, family, given = (str(pr.get(k) or "").strip() for k in ("name", "family", "given"))
+    if family:
+        return {"text": said or f"{given} {family}".strip(), "family": family} | ({"given": given.split()} if given else {})
+    if not said:
+        return {}
+    title = re.match(r"((dr|doctor|prof|professor|mr|mrs|ms|mx|miss)\b\.?\s+)*", said, re.I)[0]
+    known = lambda word: word.replace(".", "") in CREDENTIALS
+    name, *after = said[len(title):].split(",")
+    words, suffix = name.split(), " ".join(after).split()
+    while len(words) > 2 and known(words[-1]) and name != name.upper():
+        suffix.insert(0, words.pop())
+    first, middle, last = words[0] if words else "", words[1:-1], words[-1] if words else ""
+    if (len(words) < 2 or not all(map(known, suffix)) or any(map(known, words)) or _NO_PERSON.search(name) or _PARTICLE.fullmatch(first)
+            or not all(re.fullmatch(r"([^\W\d_]|['\u2019.-])+", w) for w in words)
+            or not all(re.fullmatch(r"[^\W\d_]\.?", w) for w in middle) or len(last.strip(".")) < 2):
+        return {"text": said}
+    return {"text": said, "family": last, "given": [first, *middle]} | (
+        {"prefix": title.split()} if title else {}) | ({"suffix": suffix} if suffix else {})
+
+
+def _build_provider_role(pr: dict, loss: list[str]) -> tuple[dict | None, dict | None, dict]:
+    npi, name = str(pr.get("npi") or "").strip(), _person_name(pr)
+    if npi and not is_npi(npi):
+        loss.append(f"{npi} is not a valid NPI (its check digit is wrong). It is not in the FHIR. The message to the doctor still has it: "
+                    "correct it.")
+        npi = ""
+    if name and "family" not in name:
+        loss.append(f"\"{name['text']}\": it is not clear which part is the family name. The FHIR has the name as written. To give the "
+                    "parts, add `family` and `given` beside `name`.")
+    pract = None
+    if npi or name:
+        pract = {"resourceType": "Practitioner", "_fullUrl": _urn()}
+        if npi and "family" in name:
+            pract["meta"] = {"profile": [US_CORE + "practitioner"]}
+        if npi:
+            pract["identifier"] = [{"system": config.SYS_NPI, "value": npi}]
+        if name:
+            pract["name"] = [name]
 
     org = None
     if pr.get("organization"):
-        org = {"resourceType": "Organization", "_fullUrl": _urn(),
-               "name": pr["organization"],
-               "meta": {"profile": [
-                   "http://hl7.org/fhir/us/core/StructureDefinition/us-core-organization"]}}
+        org = {"resourceType": "Organization", "_fullUrl": _urn(), "active": True,
+               "name": pr["organization"], "meta": {"profile": [US_CORE + "organization"]}}
         if pr.get("organization_oid"):
             org["identifier"] = [{"system": "urn:ietf:rfc:3986",
                                   "value": "urn:oid:" + pr["organization_oid"].strip().removeprefix("urn:oid:")}]
 
-    role = {"resourceType": "PractitionerRole", "_fullUrl": _urn(),
-            "practitioner": {"reference": pract["_fullUrl"]}}
+    role = {"resourceType": "PractitionerRole", "_fullUrl": _urn()}
+    if pract or not org:
+        role["practitioner"] = {"reference": pract["_fullUrl"]} if pract else {"display": "Unknown Provider"}
     if org:
         role["organization"] = {"reference": org["_fullUrl"]}
     if pr.get("specialty"):
-        role["specialty"] = [{"coding": [{"system": config.SYS_NUCC,
-                                          "display": pr["specialty"]}],
-                              "text": pr["specialty"]}]
+        role["specialty"] = [{"text": pr["specialty"]}]         # the intake has no code for it
     if pr.get("phone"):
         role["telecom"] = [{"system": "phone", "value": pr["phone"]}]
     return pract, org, role
 
 
 def _build_payer_org(cov: dict) -> dict:
-    return {"resourceType": "Organization", "_fullUrl": _urn(),
+    return {"resourceType": "Organization", "_fullUrl": _urn(), "active": True,
+            "meta": {"profile": [US_CORE + "organization"]},
             "type": [{"coding": [{
                 "system": "http://terminology.hl7.org/CodeSystem/organization-type",
                 "code": "pay", "display": "Payer"}]}],
-            "name": cov.get("payer") or "Unknown Payer"}
+            "name": cov["payer"]}
 
 
 def _build_coverage(cov: dict, patient_url: str, payer_url: str) -> dict:
@@ -200,13 +250,18 @@ def _build_coverage(cov: dict, patient_url: str, payer_url: str) -> dict:
            "payor": [{"reference": payer_url}]}
     if cov.get("member_id"):
         res["subscriberId"] = cov["member_id"]
-        res["identifier"] = [{"system": "http://hospital.example.org/member-id",
+        # As in a referral that comes in: who gave the number is not known, so it has no system.
+        res["identifier"] = [{"type": {"coding": [{"system": "http://terminology.hl7.org/CodeSystem/v2-0203", "code": "MB"}]},
                               "value": cov["member_id"]}]
-    rel = cov.get("relationship")
+    rel = str(cov.get("relationship") or "").strip()
     if rel:
-        res["relationship"] = {"coding": [{
+        res["relationship"] = ({"coding": [{
             "system": "http://terminology.hl7.org/CodeSystem/subscriber-relationship",
-            "code": rel}], "text": rel}
+            "code": rel.lower()}]} if rel.lower() in RELATIONSHIPS else {}) | {"text": rel}
+    if rel.lower() == "self":
+        res["subscriber"] = {"reference": patient_url}
+    if rel and cov.get("member_id"):            # US Core requires both
+        res["meta"] = {"profile": [US_CORE + "coverage"]}
     if cov.get("group"):
         res["class"] = [{"type": {"coding": [{
             "system": "http://terminology.hl7.org/CodeSystem/coverage-class",
@@ -223,15 +278,13 @@ def _build_condition(dx: dict, patient_url: str) -> dict | None:
     if not code:
         return None
     return {"resourceType": "Condition", "_fullUrl": _urn(),
-            "meta": {"profile": [
-                "http://hl7.org/fhir/us/core/StructureDefinition/"
-                "us-core-condition-problems-health-concerns"]},
+            "meta": {"profile": [US_CORE + "condition-problems-health-concerns"]},
             "clinicalStatus": {"coding": [{
                 "system": "http://terminology.hl7.org/CodeSystem/condition-clinical",
                 "code": "active"}]},
             "category": [{"coding": [{
                 "system": "http://terminology.hl7.org/CodeSystem/condition-category",
-                "code": "encounter-diagnosis"}]}],
+                "code": "problem-list-item"}]}],
             "code": code, "subject": {"reference": patient_url}}
 
 
@@ -242,10 +295,9 @@ def _build_medication(med: dict, patient_url: str) -> dict | None:
     if not code:
         return None
     return {"resourceType": "MedicationRequest", "_fullUrl": _urn(),
-            "meta": {"profile": [
-                "http://hl7.org/fhir/us/core/StructureDefinition/"
-                "us-core-medicationrequest"]},
-            "status": "active", "intent": "order",
+            "meta": {"profile": [US_CORE + "medicationrequest"]},
+            # What the patient takes, as listed. Not an order placed here, and nobody said who prescribed it.
+            "status": "active", "intent": "plan", "reportedBoolean": True,
             "medicationCodeableConcept": code,
             "subject": {"reference": patient_url}}
 
@@ -261,7 +313,7 @@ def _drop_cdt_coding(code: dict) -> dict:
 
 def _build_service_request(rich, direction, patient_url, requester_url, performer_url,
                            condition_urls, dx_codes, coverage_url,
-                           support_urls=None) -> dict:
+                           support_urls, loss) -> dict:
     svc = rich.get("service") or {}
     code = (_codeable(svc.get("code"), config.system_of(svc, config.SYS_CPT), svc.get("display"))
             or {"coding": [{"system": config.SYS_SNOMED, "code": "306206005",
@@ -278,11 +330,26 @@ def _build_service_request(rich, direction, patient_url, requester_url, performe
 
     profile = config.REFERRAL_PROFILE_BY_DIRECTION.get(
         direction, config.PROFILE_ODE_MED_TO_DENTAL)
+    support = [{"reference": u} for u in support_urls]
+    missing = None
+    if profile == config.PROFILE_ODE_DENTAL_TO_MEDICAL:         # it wants the finding that led to the referral
+        said = rich.get("supporting_info") or rich.get("reason_text")
+        support = ([{"reference": u} for u in condition_urls] or ([{"display": said}] if said else [])) + support
+        missing = None if support else "a finding or a reason"
+    elif profile == config.PROFILE_ODE_DENTAL_TO_DENTAL:
+        cdt = any(c["system"] == config.SYS_CDT for c in code.get("coding", []))
+        missing = "the tooth, for which this intake has no field" + ("" if cdt else ", and a CDT code")
+    if missing:
+        profile = US_CORE + "servicerequest"
+        loss.append(
+            f"The ODE guide requires {missing} for this kind of referral. The FHIR does not claim the guide's profile for it.")
     sr = {"resourceType": "ServiceRequest", "_fullUrl": _urn(),
           "meta": {"profile": [profile]},
           "identifier": [{"system": config.SYS_REFERRAL_ID,
                           "value": rich.get("referral_id")}],
           "status": "active", "intent": "order",
+          "category": [{"coding": [{"system": config.SYS_SNOMED, "code": "103696004",
+                                    "display": "Patient referral to specialist"}]}],
           "code": code, "subject": {"reference": patient_url}}
     if rich.get("needed_by"):                   # in 360X the date says how soon. There is no priority
         sr["occurrencePeriod"] = {"end": rich["needed_by"]}
@@ -296,8 +363,8 @@ def _build_service_request(rich, direction, patient_url, requester_url, performe
         sr["performer"] = [{"reference": performer_url}]
     if coverage_url:
         sr["insurance"] = [{"reference": coverage_url}]
-    if support_urls:
-        sr["supportingInfo"] = [{"reference": u} for u in support_urls]
+    if support:
+        sr["supportingInfo"] = support
     if rich.get("supporting_info"):
         sr["note"] = [{"text": rich["supporting_info"]}]
     return sr

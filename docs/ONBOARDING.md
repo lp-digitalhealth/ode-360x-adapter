@@ -254,8 +254,8 @@ Send this to `POST /ode/referral`:
   "direction": "dental-to-medical",
   "needed_by": "2027-03-01",
   "patient": { "mrn": "M-1", "given": "Test", "family": "Patient", "birthDate": "1961-08-24", "gender": "male" },
-  "referring_provider": { "name": "The dentist's name", "organization": "Your practice" },
-  "rendering_provider": { "name": "The doctor's name", "organization": "The doctor's practice", "organization_oid": "2.999.2" },
+  "referring_provider": { "name": "First Last", "organization": "Your practice" },
+  "rendering_provider": { "name": "First Last", "organization": "The doctor's practice", "organization_oid": "2.999.2" },
   "reason_text": "The reason, in the dentist's own words",
   "sender": "dentist@practice.direct.example.org",
   "recipient": "doctor@practice.direct.example.org"
@@ -263,6 +263,7 @@ Send this to `POST /ode/referral`:
 ```
 
 - **`organization_oid`** is the OID of the doctor's practice. Ask them for it. Without it no real package can be made. `2.999.2` is an example.
+- **`name`** of the dentist and the doctor: a loss note says if it is not clear which part is the family name. Then add `family` and `given` beside it.
 - **`needed_by`** is the date the patient should be seen by. A referral says how soon by a date. "Urgent" is not sent, and is refused if there is no date. A time is not sent either.
 - **`sender`** and **`recipient`** are the secure email addresses of the dentist and the doctor. Without them the package names example addresses.
 - If something is missing, the answer is `422`, and nothing was written or sent.

@@ -118,6 +118,9 @@ Returns a downloadable file so you can inspect or replay the payload offline.
 
 ## Notes
 
+- The clinicians are fictional. Their names and NPIs are from `ohia-test-data` (`2026-CMS-Connectathon/npi`).
+- The build checks the FHIR of the dentist's example referral with HL7's validator
+  (`python/tools/validate_output.py`). It reads the example from `lib/payloads.js`.
 - The sample Referral Note C-CDA is read from
   `../python/samples/referral_request.xml` so the harness and the Python reference
   never drift.
