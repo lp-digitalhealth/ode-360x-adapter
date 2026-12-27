@@ -1,5 +1,6 @@
 """A small FHIR server for tests, which answers as HAPI does where the bridge once went wrong (#61): a transaction gives
-back addresses and no resources, an unknown search parameter is refused, pages are short, and it calls itself by another name."""
+back addresses and no resources, an unknown search parameter is refused, pages are short, it calls itself by another name,
+a comma in a search means "or", and the same search gets the same answer again unless `no-cache` is asked for."""
 from __future__ import annotations
 
 import json
@@ -24,6 +25,7 @@ class StandIn:
         self.held: dict[str, dict] = {}
         self.asked: list[tuple[str, str]] = []
         self.pages: dict[str, list[dict]] = {}
+        self.before: dict[str, httpx.Response] = {}
         self.fails = lambda method, path: None          # a status, or an httpx error, to give instead
 
     def client(self, **kw) -> httpx.Client:
@@ -40,7 +42,10 @@ class StandIn:
         if request.method == "POST":
             return self.transaction(json.loads(request.content))
         if request.method == "GET" and "/" not in path:
-            return self.search(path, parse_qs(request.url.query.decode()))
+            again = self.before.get(str(request.url))
+            if not again or request.headers.get("cache-control") == "no-cache":
+                again = self.before[str(request.url)] = self.search(path, parse_qs(request.url.query.decode()))
+            return again
         if path not in self.held:
             return self.refuse(404, f"{path} is not known")
         if request.method == "PATCH":
@@ -88,12 +93,14 @@ class StandIn:
         if "_getpages" in params:
             left = self.pages.pop(params["_getpages"][0])
         else:
-            system, _, value = params["identifier"][0].partition("|")
-            hits = [a for a, r in self.held.items() if a.startswith(kind + "/") and {"system": system, "value": value}.items()
-                    <= {k: v for i in r.get("identifier", []) if i.get("system") == system for k, v in i.items()}.items()]
+            wanted = [tuple(re.sub(r"\\(.)", r"\1", x) for x in re.split(r"(?<!\\)\|", one))
+                      for one in re.split(r"(?<!\\),", params["identifier"][0])]
+            hits = [a for a, r in self.held.items() if a.startswith(kind + "/") and any(
+                (i.get("system"), i.get("value")) in wanted for i in r.get("identifier", []) if isinstance(i, dict))]
+            back = params.get("_revinclude", [""])[0].split(":")[0]
             with_them = [a for a in self.held if a not in hits and (
                 "_include" in params and any(a in references(self.held[h]) for h in hits)
-                or "_revinclude" in params and references(self.held[a]) & set(hits))]
+                or back in ("*", a.split("/")[0]) and references(self.held[a]) & set(hits))]
             left = [self.held[a] for a in hits + with_them]
         page = {"resourceType": "Bundle", "type": "searchset", "entry": [{"resource": r} for r in left[:5]]}
         if left[5:]:

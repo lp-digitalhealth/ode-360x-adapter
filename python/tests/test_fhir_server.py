@@ -234,10 +234,10 @@ def test_a_server_that_does_not_say_where_is_told(broken):
     assert any("did not say where" in n for n in out["loss_notes"])
 
 
-def test_a_server_without_wildcards_still_shows_the_referral(broken):
+def test_a_server_without_revinclude_still_shows_the_referral(broken):
     out = broken.bridge.handle_inbound(broken.message("01-request-coded"))
     was = broken.server.search
-    broken.server.search = lambda kind, params: was(kind, params) if "_include" not in params else broken.server.refuse(400, "no wildcards")
+    broken.server.search = lambda kind, params: was(kind, params) if "_revinclude" not in params else broken.server.refuse(400, "not known")
     assert {out["task_id"], out["service_request_id"]} <= {r["id"] for r in broken.bridge.fhir.find_by_referral(broken.number)}
 
 
@@ -269,3 +269,158 @@ def test_the_inbox_shows_all_that_the_referral_wrote(side):
     seen = [r["resourceType"] for r in side.bridge.fhir.find_by_referral(side.number)]
     missing = {k for k in wrote if seen.count(k) < wrote.count(k)}
     assert not missing
+
+
+def ids(side, number: str | None = None) -> set[str]:
+    return {f"{r['resourceType']}/{r['id']}" for r in side.bridge.fhir.find_by_referral(number or side.number)}
+
+
+def test_a_worklist_does_not_bring_in_another_patient(side):
+    """The dental system keeps a List of what is to do. It names the referrals of all patients."""
+    other = Side(side.base)
+    mine, theirs = (x.bridge.handle_inbound(x.message("01-request-coded")) for x in (side, other))
+    before = ids(side)
+    side.bridge.fhir.submit_referral_bundle({"resourceType": "Bundle", "type": "transaction", "entry": [{
+        "request": {"method": "POST", "url": "List"}, "resource": {"resourceType": "List", "status": "current", "mode": "working",
+        "entry": [{"item": {"reference": f"Task/{x['task_id']}"}} for x in (mine, theirs)]}}]})
+    assert ids(side) == before and not before & ids(other)
+
+
+def test_the_inbox_is_fresh(side):
+    first = side.bridge.handle_inbound(side.message("01-request-coded"))
+    assert f"Task/{first['task_id']}" in ids(side)
+    second = side.bridge.handle_inbound(side.message("01-request-coded", **{"20270216": "20270215"}))
+    assert f"Task/{second['task_id']}" in ids(side)
+    asked = side.bridge.handle_inbound(side.message("08f-cancel-request"))
+    assert f"Task/{asked['cancellation_task_id']}" in ids(side)
+
+
+def test_a_comma_in_a_number_is_not_an_or(side):
+    side.bridge.handle_inbound(side.message("01-request-coded"))
+    assert not ids(side, f"X,{NUMBER}|{side.number}")
+    other = Side(side.base)
+    other.number = f"A,{other.number}"
+    place(other)
+    assert f"Task/{other.bridge.store.get(other.number).task_id}" in ids(other)
+
+
+def test_a_comma_in_an_appointments_number_does_not_change_another_appointment(side):
+    place(side)
+    answer(side, "accept")
+    when = {"start": "2095-02-01T09:00:00-05:00", "end": "2095-02-01T09:30:00-05:00"}
+    answer(side, "appointment-booked", appointment_id=(f"A-{side.number}", "2.999.2.3"), **when)
+    answer(side, "appointment-booked", appointment_id=(f"B,urn:oid:2.999.2.3|A-{side.number}", "2.999.2.3"), **when)
+    assert len(side.all("Appointment")) == 2
+
+
+def test_pages_and_reads_without_end_are_stopped(broken, monkeypatch):
+    broken.bridge.handle_inbound(broken.message("01-request-coded"))
+    monkeypatch.setattr("ode_adapter.plugins.fhir.generic_r4.MOST_READS", 3)
+    with pytest.raises(BackendError, match="names more than 3"):
+        broken.bridge.fhir.find_by_referral(broken.number)
+    broken.server.search = lambda kind, params: httpx.Response(200, json={"resourceType": "Bundle", "link": [
+        {"relation": "next", "url": f"http://inside/fhir?_getpages={len(broken.server.asked)}"}]})
+    with pytest.raises(BackendError, match="more than 100 pages"):
+        broken.bridge.fhir.find_by_referral(broken.number)
+
+
+def test_a_task_that_is_gone_does_not_stop_the_doctors_answer(broken):
+    place(broken)
+    answer(broken, "accept")
+    ep = broken.bridge.store.get(broken.number)
+    del broken.server.held[f"Task/{ep.task_id}"]
+    out = answer(broken, "outcome", note_of("Healed."))
+    assert any(f"Task/{ep.task_id} is no longer" in n for n in out["loss_notes"])
+    assert broken.bridge.store.get(broken.number).status == "completed"
+    assert broken.get(f"ServiceRequest/{ep.service_request_id}")["status"] == "completed"
+
+
+def test_a_confirmed_cancellation_is_closed_also_if_the_task_is_gone(broken):
+    out = broken.bridge.handle_inbound(broken.message("01-request-coded"))
+    broken.bridge.handle_inbound(broken.message("08f-cancel-request"))
+    del broken.server.held[f"Task/{out['task_id']}"]
+    said = broken.bridge.handle_task_event(broken.task("accepted", code=ABORT))
+    assert any("no longer" in n for n in said["loss_notes"]) and broken.bridge.store.get(broken.number).cancellation == "confirmed"
+    assert broken.get(f"ServiceRequest/{out['service_request_id']}")["status"] == "revoked"
+
+
+def test_a_record_from_before_that_has_no_address_says_so(broken):
+    def forget():
+        ep = broken.bridge.store.get(broken.number)
+        ep.task_id = ep.service_request_id = None
+        broken.bridge.store.save(ep)
+    broken.bridge.handle_inbound(broken.message("01-request-coded"))
+    forget()
+    out = broken.bridge.handle_inbound(broken.message("01-request-coded", **{"20270216": "20270215"}))
+    assert any("corrects an earlier referral" in n and "by hand" in n for n in out["loss_notes"])
+    forget()
+    broken.bridge.handle_inbound(broken.message("08f-cancel-request"))
+    out = broken.bridge.handle_task_event(broken.task("accepted", code=ABORT))
+    assert any("does not know where the Task and the ServiceRequest" in n for n in out["loss_notes"])
+
+
+def test_cancelling_the_replaced_task_says_that_nothing_was_sent(broken):
+    first = place(broken)["task_id"]
+    second = place(broken, reason_text="Again.")["task_id"]
+    out = broken.bridge.handle_task_event(broken.task("cancelled", id=first))
+    assert f"cancel Task/{second}" in out["loss_notes"][0] and len(broken.bridge.outbound.sent) == 2
+
+
+@pytest.mark.parametrize("backend", ["generic-r4", "ohia-test-server"])
+def test_a_refusal_after_the_message_is_sent_is_never_a_422(broken, backend):
+    side = Side(BASE, backend, **({"token": "t", "delivery": "store"} if backend != "generic-r4" else {}))
+    place(side)
+    broken.server.fails = lambda method, path: 422 if method == "PATCH" else None
+    assert any("still open" in n for n in place(side, reason_text="Again.")["loss_notes"])
+    assert len(side.bridge.outbound.sent) == 2
+    other = Side(BASE, backend, **({"token": "t", "delivery": "store"} if backend != "generic-r4" else {}))
+    other.bridge.handle_inbound(other.message("01-request-coded"))
+    other.bridge.handle_inbound(other.message("08f-cancel-request"))
+    with pytest.raises(BackendError):
+        other.bridge.handle_task_event(other.task("accepted", code=ABORT))
+    assert len(other.bridge.outbound.sent) == 1
+
+
+@pytest.mark.parametrize("backend", ["generic-r4", "onyx", "ohia-test-server"])
+def test_an_answer_that_is_not_fhir_is_unknown_and_not_a_refusal(broken, backend):
+    side = Side(BASE, backend, **({"token": "t", "delivery": "store"} if backend == "ohia-test-server" else {}))
+    was = broken.server.answer
+    broken.server.answer = lambda r: was(r) and httpx.Response(200, text="<html>")
+    with pytest.raises(BackendError, match="not FHIR"):
+        side.bridge.handle_inbound(side.message("01-request-coded"))
+    broken.server.answer = lambda r: httpx.Response(302)
+    with pytest.raises(BackendError, match="302"):
+        side.bridge.handle_inbound(side.message("01-request-coded"))
+
+
+def test_a_change_without_an_answer_body_is_done(broken):
+    out = broken.bridge.handle_inbound(broken.message("01-request-coded"))
+    was = broken.server.answer
+    broken.server.answer = lambda r: was(r) and httpx.Response(204) if r.method == "PATCH" else was(r)
+    broken.bridge.fhir.update_task_status(out["task_id"], "accepted")
+    assert broken.get(f"Task/{out['task_id']}")["status"] == "accepted"
+
+
+def test_parts_that_are_refused_in_a_200_are_told(broken):
+    broken.server.transaction = lambda bundle: httpx.Response(200, json={"resourceType": "Bundle", "type": "batch-response", "entry": [
+        {"response": {"status": "400", "outcome": {"issue": [{"diagnostics": "no such code"}]}}} for _ in bundle["entry"]]})
+    with pytest.raises(BackendError, match="refused .* parts, and may have stored the others: no such code"):
+        broken.bridge.handle_inbound(broken.message("01-request-coded"))
+
+
+def test_a_404_of_the_token_server_is_not_a_missing_resource(broken):
+    broken.server.answer = lambda r: httpx.Response(404)
+    side = Side(BASE, "medplum", client_id="c", client_secret="s", token_url="http://fhir.test/token")
+    with pytest.raises(BackendError) as told:
+        side.get("Task/1")
+    assert told.value.status is None
+
+
+def test_the_ohia_test_servers_inbox_shows_results_and_visits(broken):
+    side = Side(BASE, "ohia-test-server", token="t", delivery="store")
+    place(side)
+    answer(side, "accept")
+    answer(side, "appointment-booked", appointment_id=("A", "2.999.2.3"), start="2095-02-01T09:00:00-05:00")
+    answer(side, "outcome", note_of("The ulcer has healed."))
+    seen = side.bridge.fhir.find_by_referral(side.number)
+    assert "The ulcer has healed." in str(seen) and {"Appointment", "Patient"} <= {r["resourceType"] for r in seen}

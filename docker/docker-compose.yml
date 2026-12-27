@@ -11,7 +11,7 @@
 # HAPI*, later status changes too, and the harness "inbox" reads it back.
 services:
   hapi:
-    image: hapiproject/hapi:latest
+    image: hapiproject/hapi@sha256:08afec00897a5813b165ff2e8b03ca075986493518bd7a279b9f7c0b89de152f   # v9.0.0-1, as in the build
     ports: ["8080:8080"]
     environment:
       hapi.fhir.fhir_version: R4

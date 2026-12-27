@@ -27,7 +27,7 @@ from __future__ import annotations
 import time
 from urllib.parse import urlsplit
 
-from ... import config
+from ... import config, cow
 from ...config import settings
 from ...ports import BackendError
 from ...registry import register
@@ -67,7 +67,8 @@ class MedplumBackend(GenericR4Backend):
                                      "client_secret": self.client_secret}
         resp = self._call("POST", url, data=sent, headers={"Content-Type": "application/x-www-form-urlencoded"})
         if resp.status_code != 200:                 # what the server says is not repeated: it can quote what was sent
-            raise BackendError(f"the server ({self.name}) gave no access token (HTTP {resp.status_code})", resp.status_code)
+            # Nor its status: a 404 here is not about a resource.
+            raise BackendError(f"the server ({self.name}) gave no access token (HTTP {resp.status_code})")
         try:
             payload = {**resp.json()}
             payload["access_token"]
@@ -94,7 +95,7 @@ class MedplumBackend(GenericR4Backend):
         Entries are merged across resource types and deduped by resourceType/id."""
         if self.dry_run:
             return []
-        ident = f"{config.SYS_REFERRAL_ID}|{referral_id}"
+        ident = cow.token(config.SYS_REFERRAL_ID, referral_id)
         # `_include` values must be sent as repeated query params, not a single
         # comma-joined value; httpx serializes a list into repeated params.
         searches = (
@@ -102,6 +103,8 @@ class MedplumBackend(GenericR4Backend):
                      "_include": ["Task:focus", "Task:patient"]}),
             ("ServiceRequest", {"identifier": ident,
                                 "_include": "ServiceRequest:subject"}),
+            ("Appointment", {"identifier": ident}),
+            ("Communication", {"identifier": ident}),
         )
         out: list[dict] = []
         for rtype, params in searches:

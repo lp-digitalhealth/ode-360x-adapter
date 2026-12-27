@@ -390,7 +390,7 @@ The bridge works on three systems that share no transaction: its record, the FHI
 |---|---|---|
 | The audit log can not be written at the start | `503` | Nothing was done |
 | The message is refused | `422` | Nothing went out. The log has the kind of error and the place in the code, not its words |
-| The FHIR server fails | `502`; `422` if it refused the referral | **After a `422`:** nothing was stored. **After a `502`, unknown:** it may have arrived. The log says `result: unknown`. No record was saved, so the same referral sent again is treated as new |
+| The FHIR server fails | `502`; `422` if it refused the referral | **After a `422`:** nothing was stored. **After a `502`, unknown:** it may have arrived. The log says `result: unknown` for both. No record was saved, so the same referral sent again is treated as new |
 | The work is done, and the record or the log can not be saved | `500`, "Do not send it again before you have checked" | Done, and not recorded |
 | The receiver of the `http` transport fails | A bare `500` | **Unknown:** the message may have arrived. The new status is not saved. For a dentist's own referral, the FHIR is written and there is no record |
 | The FHIR server fails while the first referral is closed, after a corrected one was stored | `502`. For the dentist's own referral `200`, with a loss note | The corrected one is stored and on record. The doctor's message sent again only closes the first |

@@ -28,9 +28,9 @@ class OnyxBackend(GenericR4Backend):
             return super().submit_referral_bundle(bundle)
         responses = []
         for url, resource in self._to_upsert_puts(bundle):
-            resp = self._request("PUT", f"{self.base_url}/{url}", json=resource,
-                                 headers={"Content-Type": "application/fhir+json"})
-            responses.append({"response": {"status": str(resp.status_code), "location": url}, "resource": resp.json()})
+            stored = self._json("PUT", f"{self.base_url}/{url}", json=resource,
+                                headers={"Content-Type": "application/fhir+json"})
+            responses.append({"response": {"status": "200", "location": url}, "resource": stored})
         return {"resourceType": "Bundle", "type": "transaction-response",
                 "entry": responses}
 

@@ -13,6 +13,8 @@ from ...config import settings
 from ...ports import BackendBadInput, BackendError, FhirBackend
 from ...registry import register
 
+WITH_NUMBER = ("Task", "ServiceRequest", "Appointment", "Communication")     # these carry the referral's number
+MOST_PAGES, MOST_READS = 100, 500           # far more than a referral has: a server that never ends must not hold the bridge
 
 @register("fhir", "generic-r4")
 class GenericR4Backend(FhirBackend):
@@ -50,19 +52,34 @@ class GenericR4Backend(FhirBackend):
         return self._checked(self._call(method, url, **kwargs), method, url)
 
     def _json(self, method: str, url: str, **kwargs) -> dict:
+        return self._body(self._request(method, url, **kwargs), method)
+
+    def _body(self, resp, method: str) -> dict:
+        if method in ("PATCH", "PUT") and not getattr(resp, "content", b"?"):
+            return {}                                       # done, and the server has nothing to say about it
         try:
-            found = self._request(method, url, **kwargs).json()
-        except ValueError as exc:
-            if isinstance(exc, BackendBadInput):
-                raise
-            raise BackendError(f"the FHIR server ({self.name}) gave an answer that is not JSON") from None
-        return found if isinstance(found, dict) else {}
+            found = resp.json()
+        except ValueError:
+            found = None
+        if not isinstance(found, dict):
+            raise BackendError(f"the FHIR server ({self.name}) gave an answer to {method} that is not FHIR")
+        return found
+
+    def _stored(self, answer: dict) -> dict:
+        """The answer to a transaction, if nothing in it was refused. A transaction is stored whole or not at all, but a
+        server can treat it as a batch."""
+        refused = [e["response"] for e in answer.get("entry") or [] if str((e.get("response") or {}).get("status", ""))[:1] in ("4", "5")]
+        if refused:
+            why = _said(refused[0].get("outcome"))
+            raise BackendError(f"the FHIR server ({self.name}) refused {len(refused)} of the {len(answer['entry'])} parts, "
+                               f"and may have stored the others{': ' + why if why else ''}")
+        return answer
 
     # -- writes -------------------------------------------------------------- #
     def submit_referral_bundle(self, bundle: dict) -> dict:
         if self.dry_run:
             return self._echo(bundle)
-        return self._json("POST", self.base_url, json=bundle, headers={"Content-Type": "application/fhir+json"})
+        return self._stored(self._json("POST", self.base_url, json=bundle, headers={"Content-Type": "application/fhir+json"}))
 
     def update_task_status(self, task_id: str, status: str,
                            reason: str | None = None,
@@ -90,7 +107,7 @@ class GenericR4Backend(FhirBackend):
                 task["output"] = outputs
             return task
         now = self.get_task(task_id) if note or outputs else {}         # what is there stays
-        return self._json("PATCH", f"{self.base_url}/Task/{task_id}",
+        return self._json("PATCH", f"{self.fhir_address}/Task/{task_id}",
                           json=self._task_patch(now, status, status_reason_val, business_status, outputs, owner_val, note, period_end),
                           headers={"Content-Type": "application/json-patch+json"})
 
@@ -119,7 +136,7 @@ class GenericR4Backend(FhirBackend):
             if reason:
                 sr["_status_reason"] = reason
             return sr
-        return self._json("PATCH", f"{self.base_url}/ServiceRequest/{request_id}",
+        return self._json("PATCH", f"{self.fhir_address}/ServiceRequest/{request_id}",
                           json=[{"op": "replace", "path": "/status", "value": status}],
                           headers={"Content-Type": "application/json-patch+json"})
 
@@ -127,67 +144,73 @@ class GenericR4Backend(FhirBackend):
     def get_task(self, task_id: str) -> dict:
         if self.dry_run:
             return {"resourceType": "Task", "id": task_id, "status": "requested"}
-        return self._json("GET", f"{self.base_url}/Task/{task_id}")
+        return self._json("GET", f"{self.fhir_address}/Task/{task_id}")
 
     @property
     def fhir_address(self) -> str:
         return self.base_url
 
     def read(self, address: str) -> dict | None:
-        return None if self.dry_run else self._json("GET", f"{self.base_url}/{address}")
+        return None if self.dry_run else self._json("GET", f"{self.fhir_address}/{address}")
 
     def find_by_referral(self, referral_id: str) -> list[dict]:
         """Live read: the resources the bridge wrote for this referral. In dry-run nothing was written, so there is
-        nothing to read. By `identifier`, which every R4 server knows, with what they point to and what points to
-        them if the server can do that; and what a Task or a ServiceRequest names."""
+        nothing to read. By `identifier`, which every R4 server knows; then what those resources name."""
         if self.dry_run:
             return []
-        ident = {"identifier": f"{config.SYS_REFERRAL_ID}|{referral_id}"}
+        ident = {"identifier": cow.token(config.SYS_REFERRAL_ID, referral_id)}
         out: list[dict] = []
-        for rtype in ("Task", "ServiceRequest", "Appointment", "Communication"):
-            url = f"{self.base_url}/{rtype}"
+        for rtype in WITH_NUMBER:
+            url = f"{self.fhir_address}/{rtype}"
             try:
-                out += self._search(url, ident | {"_include": "*", "_revinclude": "*"})
+                out += self._search(url, ident | {"_revinclude": "Provenance:target"})
             except BackendError as exc:
                 if exc.status is None or exc.status == 401 or exc.status >= 500 and exc.status != 501:
                     raise
-                out += self._search(url, ident)         # a server that does not know the wildcards
+                if exc.status == 404 and rtype not in ("Task", "ServiceRequest"):
+                    continue                            # a server that does not know the type has none
+                out += self._search(url, ident)         # one that does not know `_revinclude`
         return self._with_what_they_name(out)
 
     def _search(self, url: str, params: dict) -> list[dict]:
         """All pages. The next page is asked for at this server's own address, whatever name it calls itself."""
-        found, asked = [], set()
-        page = self._json("GET", url, params=params)
-        while True:
+        found = []
+        fresh = {"headers": {"Accept": "application/fhir+json", "Cache-Control": "no-cache"}}   # HAPI gives the last answer again for a minute
+        page = self._json("GET", url, params=params, **fresh)
+        for _ in range(MOST_PAGES):
             found += [e["resource"] for e in page.get("entry", [])
                       if e.get("resource") and (e.get("search") or {}).get("mode") != "outcome"]
             following = next((x.get("url") for x in page.get("link", []) if x.get("relation") == "next"), None)
-            if not following or following in asked:
+            if not following:
                 return found
-            asked.add(following)
             where = urlsplit(following)
-            here = url if where.path.rstrip("/").endswith("/" + url.rsplit("/", 1)[1]) else self.base_url
-            page = self._json("GET", f"{here}?{where.query}")
+            here = url if where.path.rstrip("/").endswith("/" + url.rsplit("/", 1)[1]) else self.fhir_address
+            page = self._json("GET", f"{here}?{where.query}", **fresh)
+        raise BackendError(f"the FHIR server ({self.name}) gave more than {MOST_PAGES} pages for one referral")
 
     def _with_what_they_name(self, found: list[dict]) -> list[dict]:
-        """Each resource once, and what a Task, a ServiceRequest or a List names that the search did not bring: FHIR has no
-        `_include` for results (`Task.output`), diagnoses, medicines and allergies."""
+        """Each resource once, and what the referral's own resources name: results, diagnoses, medicines, insurance.
+        FHIR has no `_include` for most of these. Never what names them, and never another Task or request: a worklist of
+        the dental system holds the referrals of all patients. The referral's own were found by its number."""
         out = {f"{r.get('resourceType')}/{r.get('id')}": r for r in found}
-        todo = list(out.values())
+        todo, reads = [r for r in out.values() if r.get("resourceType") in WITH_NUMBER], 0
         while todo:
-            res = todo.pop(0)
-            if res.get("resourceType") not in ("Task", "ServiceRequest", "List", "PractitionerRole", "Coverage"):
-                continue
-            for address in _references(res):
-                address = address.split("/_history/")[0]
-                if address in out or not re.fullmatch(r"[A-Z][A-Za-z]+/[A-Za-z0-9\-.]{1,64}", address):
+            for address in _references(todo.pop(0)):
+                address = address.removeprefix(f"{self.fhir_address}/").split("/_history/")[0]
+                if (address in out or not re.fullmatch(r"[A-Z][A-Za-z]+/[A-Za-z0-9\-.]{1,64}", address)
+                        or address.split("/")[0] in WITH_NUMBER):
                     continue
+                reads += 1
+                if reads > MOST_READS:
+                    raise BackendError(f"one referral on the FHIR server ({self.name}) names more than {MOST_READS} resources")
                 try:
                     out[address] = self.read(address)
-                    todo.append(out[address])
                 except BackendError as exc:
                     if exc.status not in (403, 404, 410):     # deleted since then, or not for the bridge to see
                         raise
+                    continue
+                if address.split("/")[0] in ("List", "PractitionerRole", "Coverage"):
+                    todo.append(out[address])
         return list(out.values())
 
     # -- helpers ------------------------------------------------------------- #
@@ -208,7 +231,14 @@ class GenericR4Backend(FhirBackend):
 def _diagnostics(resp) -> str:
     """What the server says is wrong, if it says it in FHIR."""
     try:
-        issues = resp.json().get("issue") or []
+        return _said(resp.json())
+    except Exception:
+        return ""
+
+
+def _said(outcome) -> str:
+    try:
+        issues = outcome.get("issue") or []
         said = [i.get("diagnostics") or (i.get("details") or {}).get("text") for i in issues]
     except Exception:
         return ""

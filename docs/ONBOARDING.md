@@ -157,7 +157,7 @@ The rest, such as images by ARex and other servers, is in the [bridge's README](
 | A change of status | **Not written.** It is in the bridge's record and in its answer | Written to the referral's Task and ServiceRequest |
 | Read it back (`/episodes/{id}/inbox`) | Works | Works |
 
-`generic-r4` is tested against a real HAPI server (version 9.0.0) in every build. The other kinds, `onyx`, `medplum` and `ohia-test-server`, were never run against a live server.
+The inbox reads what has the referral's number on the server, and what that names. `generic-r4` is tested against a real HAPI server (version 9.0.0) in every build. The other kinds, `onyx`, `medplum` and `ohia-test-server`, were never run against a live server.
 
 ### Answer the doctor
 
@@ -412,7 +412,7 @@ The first time you send the sample, there is one: `360X has no place for the bil
 
 With `file`: `ode-out/<referral number>.json`, a FHIR R4 transaction Bundle. Later messages about it are beside it, as `<referral number>.update-1.json` and so on. If two practices use the same number, the second one's file is `<number>@<practice>.json`. With a server: search `Task` or `ServiceRequest` by `identifier`, `urn:ohia:referral-id|<referral number>`.
 
-**Read the file again before you start work.** Until you accept, the doctor can send a corrected referral with the same number, and it replaces the file without a notice. With a FHIR server the first Task becomes `cancelled`, with the reason "Replaced by a corrected referral with the same number". Answer the new Task: an answer to the first one is refused.
+**Read the file again before you start work.** Until you accept, the doctor can send a corrected referral with the same number, and it replaces the file without a notice. With a FHIR server the first Task becomes `cancelled`, with the reason "Replaced by a corrected referral with the same number". Answer the new Task: an answer to the first one is refused, and cancelling the first one sends nothing.
 
 ### What is in it
 

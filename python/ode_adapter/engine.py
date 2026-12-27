@@ -188,6 +188,8 @@ class Adapter:
         _stamp_provenance(bundle)
 
         _say_whose(_produced(bundle), referral_id, v2.referral_authority)
+        if known:
+            loss_notes += self._first_still_open(known)
         replaced = self._replaces(known, bundle)
         result = self._fhir("submit_referral_bundle", bundle)
         receipt = result.pop("_receipt", None) if isinstance(result, dict) else None
@@ -312,19 +314,21 @@ class Adapter:
         outputs = (_stored_results(written, stored) if self._on_a_server() else cow.task_output(produced)) or None
         if _new_checks(ep, told, env, v2) and not produced:       # no other resource can carry it
             produced = [self._write_checks(referral_id, ep, told, task_ref)]
+        loss_notes += self._no_address(ep)
+        task_snapshot = {}
         if ep.task_id:
-            task_snapshot = self._fhir("update_task_status", ep.task_id, decision.task_status, reason=f"{tx} received",
+            task_snapshot = self._change("update_task_status", "Task", ep.task_id, loss_notes, decision.task_status, reason=f"{tx} received",
                 business_status=decision.business_status, outputs=outputs,
                 owner=owner, status_reason=status_reason, note=note)
-        else:
+        if not task_snapshot:
             task_snapshot = cow.task_snapshot(
-                referral_id, None, decision.task_status, decision.business_status,
+                referral_id, ep.task_id, decision.task_status, decision.business_status,
                 outputs=outputs, owner=owner, status_reason=status_reason, note=note)
         if told:                                 # a copy for the answer: what is written says it already
             task_snapshot = {**task_snapshot}
             _tell_the_reader([task_snapshot], told)
         if decision.request_status != "active" and ep.service_request_id:
-            self._fhir("update_request_status", ep.service_request_id, decision.request_status, reason=f"{tx} received")
+            self._change("update_request_status", "ServiceRequest", ep.service_request_id, loss_notes, decision.request_status, reason=f"{tx} received")
 
         ep.status = decision.task_status
         ep.business_status = decision.business_status
@@ -484,6 +488,8 @@ class Adapter:
 
         task_id, replaced = None, {}
         if bundle is not None:
+            if ep:
+                loss_notes = loss_notes + self._first_still_open(ep)
             replaced = self._replaces(ep, bundle)
             sub = self._fhir("submit_referral_bundle", bundle)
             receipt = sub.pop("_receipt", None) if isinstance(sub, dict) else None
@@ -522,7 +528,7 @@ class Adapter:
         return {"referral_id": referral_id, "transaction": "PCC-55",
                 "packaged": packaged, "loss_notes": loss_notes,
                 "bundle": bundle, "resources": produced,
-                "service_request_id": sr_id, "receipt": receipt}
+                "service_request_id": sr_id, "task_id": task_id, "receipt": receipt}
 
     def _record_of(self, referral_id: str, practices: set[str]) -> Episode | None:
         """The record that the dental side means. Two practices can use one number: then it has to say which."""
@@ -551,16 +557,17 @@ class Adapter:
         status = task.get("status", "")
         if ep and task.get("id") in ep.replaced_tasks:
             if status == "cancelled":           # by the bridge itself
-                return {"referral_id": referral_id, "action": "no_outbound_for_status", "status": status}
+                return {"referral_id": referral_id, "action": "no_outbound_for_status", "status": status, "loss_notes": [
+                    f"Task/{task['id']} was replaced by a corrected referral: nothing was sent. To cancel the referral, cancel Task/{ep.task_id}."]}
             raise ValueError(f"Task/{task['id']} was replaced by a corrected referral: read that one, and answer Task/{ep.task_id}")
         answers_cancellation = _task_code(task) == "abort"
         if ep and ep.cancellation == "closing" and (status == "cancelled" if not answers_cancellation else
                                                     state_machine.cancellation_task_event(status) == "cancel-confirmed"):
             # The message went out the last time, and the FHIR server did not answer. Only that is done again.
-            self._close(ep)
+            left = self._close(ep)
             return {"referral_id": referral_id, "action": "cancellation_closed", "event": "cancel-confirmed",
                     "business_status": ep.business_status,
-                    "loss_notes": ["The other side was told earlier. No message was sent now; the FHIR was closed."]}
+                    "loss_notes": ["The other side was told earlier. No message was sent now; the FHIR was closed."] + left}
         if answers_cancellation:
             if not ep or ep.cancellation != "requested":
                 raise ValueError(f"no cancellation is waiting for an answer: {referral_id}")
@@ -629,20 +636,22 @@ class Adapter:
         ep.note(f"{tx} emitted ({event}); businessStatus={ep.business_status}")
         self.store.save(ep)             # the message is sent, whatever happens next
         if event == "cancel-confirmed":
-            self._close(ep, task=answers_cancellation)
+            loss_notes = loss_notes + self._close(ep, task=answers_cancellation)
         return self._outbound_result(ep, tx, event, packaged, loss_notes)
 
-    def _close(self, ep: Episode, *, task: bool = True) -> None:
+    def _close(self, ep: Episode, *, task: bool = True) -> list[str]:
         """After a confirmed cancellation. The bridge acts for the sender, who has no FHIR: it closes the sender's
         copy. Until both writes are done the episode stays `closing`, and the same answer can be given again."""
         reason = "Cancelled at the sender's request"
+        left = self._no_address(ep, task=task)
         if task and ep.task_id:             # otherwise the dental system closed the Task itself
-            self._fhir("update_task_status", ep.task_id, "cancelled", reason=reason, business_status="cancelled")
+            self._change("update_task_status", "Task", ep.task_id, left, "cancelled", reason=reason, business_status="cancelled")
         if ep.service_request_id:
-            self._fhir("update_request_status", ep.service_request_id, "revoked", reason=reason)
+            self._change("update_request_status", "ServiceRequest", ep.service_request_id, left, "revoked", reason=reason)
         ep.cancellation = "confirmed"
         ep.note("the referral is closed on the FHIR server")
         self.store.save(ep)
+        return left
 
     def _send(self, ep: Episode, tx: str, v2: str, documents: list[XdmDocument]) -> Any:
         """Send to the other side. The episode keeps the addresses as the referral had
@@ -672,6 +681,26 @@ class Adapter:
     def _not_told_where(self, *ids: str | None) -> list[str]:
         return [] if all(ids) or not self._on_a_server() else [
             "The FHIR server did not say where it stored the referral. Later changes of its status can not be written there."]
+
+    def _no_address(self, ep: Episode, *, task: bool = True) -> list[str]:
+        """For example a record from before the bridge could read where HAPI stores a referral."""
+        gone = [kind for kind, known in (("Task", ep.task_id or not task), ("ServiceRequest", ep.service_request_id)) if not known]
+        return [f"The bridge does not know where the {' and the '.join(gone)} of this referral {'are' if gone[1:] else 'is'} on "
+                "the FHIR server: change the status there by hand."] if gone and self._on_a_server() else []
+
+    def _first_still_open(self, known: Episode) -> list[str]:
+        return ["This corrects an earlier referral, and the bridge does not know where that one is on the FHIR server: "
+                "close it there by hand."] if self._no_address(known) else []
+
+    def _change(self, call: str, kind: str, number: str, loss_notes: list[str], *args, **kw) -> dict:
+        """A change of status. What is gone from the server can not be changed, and must not stop the message."""
+        try:
+            return self._fhir(call, number, *args, **kw)
+        except BackendError as exc:
+            if exc.status not in (404, 410):
+                raise
+            loss_notes.append(f"{kind}/{number} is no longer on the FHIR server: this change was not written there.")
+            return {}
 
     def _replaces(self, known: Episode | None, bundle: dict) -> dict:
         """A corrected referral that goes to a FHIR server: it names the one that it replaces, which is closed after it is
@@ -903,7 +932,7 @@ def _wrap_bundle(resources: list[dict]) -> dict:
         if clean["resourceType"] == "Appointment" and len(clean["identifier"]) > 1:
             # A later message about the same appointment updates it (conditional update).
             ident = clean["identifier"][1]
-            query = quote(f"{ident.get('system', '')}|{ident['value']}", safe="")
+            query = quote(cow.token(ident.get("system", ""), ident["value"]), safe="")
             request = {"method": "PUT", "url": f"Appointment?identifier={query}"}
         entries.append({"fullUrl": res.get("_fullUrl"), "resource": clean,
                         "request": request})
