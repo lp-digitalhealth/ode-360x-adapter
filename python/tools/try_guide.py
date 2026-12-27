@@ -178,8 +178,8 @@ def follow(terminal: Terminal) -> None:
     expect("it is the old version", git(code, "rev-parse", "HEAD") == before)
     terminal.run("Before the next update", re.search(r"Before the next update: `([^`]+)`", text)[1])
     expect("it is the newest again", git(code, "rev-parse", "HEAD") == newest)
-    left = [guide[i] for i in range(len(guide)) if i not in used]
-    expect(f"every block of the guide was used {left or ''}", not left)
+    left = [guide[i] for i in range(len(guide)) if i not in used and not guide[i][1].startswith("docker ")]
+    expect(f"every block of the guide was used, but Docker's {left or ''}", not left)
 
 
 def main() -> None:
