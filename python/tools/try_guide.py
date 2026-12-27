@@ -18,6 +18,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -172,6 +173,7 @@ def follow(terminal: Terminal) -> None:
     terminal.run("Download it", download)
     terminal.start("Start it with Python", "\n".join([make, activate, install, serve]))
     python = folder / ".venv" / ("Scripts/python.exe" if WINDOWS else "bin/python")
+    expect("it can reach a FHIR server: httpx is there", subprocess.run([python, "-c", "import httpx"]).returncode == 0)
 
     def installed() -> str:
         """The version in .venv, by the guide's command."""
@@ -244,6 +246,10 @@ def follow_docker(terminal: Terminal) -> None:
     terminal.run("Download the image", f"curl -fsSLO {link}")
     try:
         first = guide.step("Or start it with Docker", "docker run").replace("amd64", processor)
+        update = guide.step("Take a new version", "docker rm").replace("amd64", processor)
+        run = first.splitlines()[-1]
+        expect("the update starts it as part 1 does", update.splitlines()[-1] == run)
+        expect("only this computer can reach it", " -p 127.0.0.1:8000:8000 " in run)
         subprocess.run(["docker", "image", "rm", f"ode-bridge:{version()}"], capture_output=True)        # only the file may give it
         terminal.run("Start it with Docker", first)
         terminal.wait("Start it with Docker")
@@ -251,18 +257,46 @@ def follow_docker(terminal: Terminal) -> None:
         (folder / "ode-out").mkdir()
         terminal.run("Copy the files out", guide.words(r"make the folder `ode-out` once, then: `([^`]+)`"))
         expect("it is in ode-out", (folder / "ode-out" / "REF-2027-008.json").is_file())
-        terminal.run("Back up", guide.step("Back up", "docker cp"))
+        terminal.run("Back up", guide.step("Back up", "backup-data\ncp bridge.env"))
         expect("the backup has the record, the log, the referral and the settings",
                all((folder / "backup-data" / name).is_file() for name in ("referrals.sqlite3", "audit.jsonl", "fhir/REF-2027-008.json", "bridge.env")))
-        terminal.run("Take a new version", guide.step("Take a new version", "docker rm").replace("amd64", processor))
+        terminal.run("The log for a report", guide.words(r"first copy the log out: `([^`]+)`"))
+        expect("the audit log is where the guide's command reads it", (folder / "ode-data" / "audit.jsonl").is_file())
+        subprocess.run(["docker", "exec", "ode-bridge", "rm", "/data/referrals.sqlite3"], check=True)        # lose the record, then put it back
+        terminal.run("Restore", guide.step("Back up", "docker cp backup-data"))
+        terminal.wait("Restore")
+        expect("after the restore it knows the referral", send(terminal, plain)["action"] == "already_received")
+
+        # A new token, as in "The settings that matter"
+        old = (folder / "bridge.env").read_text(encoding="utf-8")
+        token = re.search(r"^ODE_ADAPTER_INBOUND_TOKEN=(\w+)", old, re.M)[1]
+        (folder / "bridge.env").write_text(old.replace(token, token[::-1]), encoding="utf-8")
+        remove = guide.words(r"also the old token\. Run `([^`]+)`")
+        terminal.run("Take the new settings", f"{remove}\n{run}")
+        terminal.wait("Take the new settings")
+        expect("the new token is accepted", send(terminal, plain)["action"] == "already_received")
+        refused = urllib.request.Request("http://localhost:8000/360x/inbound", data=b"x", headers={"Authorization": f"Bearer {token}"})
+        try:
+            status = urllib.request.urlopen(refused, timeout=30).status
+        except urllib.error.HTTPError as answer:
+            status = answer.code
+        expect("the old token is refused", status == 401)
+
+        terminal.run("Take a new version", update)
         terminal.wait("Take a new version")
         expect("the new container still knows the referral", send(terminal, plain)["action"] == "already_received")
         running = subprocess.run(["docker", "exec", "ode-bridge", "python", "-c", "import ode_adapter; print(ode_adapter.__version__)"], capture_output=True, text=True).stdout
         expect(f"it is version {version()}", running.strip() == version())
+        subprocess.run(["docker", "tag", f"ode-bridge:{version()}", f"ode-bridge:{OLDER}"], check=True)
+        remove, image = re.search(r"With Docker: `([^`]+)`, and then the `docker run` line with `([^`]+)` at its end", guide.text).groups()
+        terminal.run("Go back", f"{remove}\n{run.rsplit(' ', 1)[0]} {image.replace('<version>', OLDER)}")
+        terminal.wait("Go back")
+        expect("the old image still knows the referral", send(terminal, plain)["action"] == "already_received")
         guide.all_used()
     finally:
         subprocess.run(["docker", "rm", "-f", "ode-bridge"], capture_output=True)
         subprocess.run(["docker", "volume", "rm", "ode-bridge-data"], capture_output=True)
+        subprocess.run(["docker", "image", "rm", f"ode-bridge:{OLDER}"], capture_output=True)
 
 
 def main() -> None:

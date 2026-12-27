@@ -105,8 +105,9 @@ package, a container image for each of two kinds of processor, and the settings 
 1. In one pull request, change the version in `python/ode_adapter/__init__.py`, in `docs/ONBOARDING.md`, and the first heading of
    `CHANGELOG.md`. A test fails if one of them is forgotten.
 2. After the merge, put a tag on that commit of `main`: `v` and the version, such as `v1.0.0`.
-3. The build tests the files, and makes a **draft** of the release from the same files. If a check fails, there is no draft.
-4. A PMC member looks at the draft and publishes it. Do this soon after the merge: until then, the guide on `main` names files
+3. The build tests the files, and makes a **draft** of the release from the same files. If a check of the bridge fails, there is no draft.
+   The checks of `java/` and `dotnet/` do not stop it.
+4. A PMC member looks at the draft, checks that its tag is on a commit of `main`, and publishes it. Do this soon after the merge: until then, the guide on `main` names files
    that nobody can download.
 5. Try what was published: `python -X utf8 python/tools/try_guide.py --shell bash`, without `--files`.
 

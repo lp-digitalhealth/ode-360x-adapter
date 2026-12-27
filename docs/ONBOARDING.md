@@ -81,7 +81,7 @@ The bridge runs until you press Ctrl+C. Only this computer can reach it, at `htt
 
 ### Or start it with Docker
 
-Download the image for your computer into the folder:
+Download the image for your computer into the folder. If your browser unpacked it, the name ends in `.tar`: use that name.
 
 | Processor | File |
 |---|---|
@@ -127,7 +127,7 @@ Send it again, and the answer says `already_received`. Nothing is written twice.
 
 ### The settings that matter
 
-They are in `bridge.env`. Restart the bridge after a change.
+They are in `bridge.env`. Restart the bridge after a change. **With Docker, `docker restart` is not enough:** it keeps the old settings, also the old token. Run `docker rm -f ode-bridge`, and then the `docker run` line of [part 1](#or-start-it-with-docker) again. Your data stays.
 
 | Setting | Without it | What it does |
 |---|---|---|
@@ -152,7 +152,7 @@ The rest, such as images by ARex and other servers, is in the [bridge's README](
 - So put a web server or gateway in front, with HTTPS. Let the outside reach only `/360x/inbound`, and add your own sign-in there if you have several senders.
 - The bridge itself speaks plain HTTP. Without a gateway, keep it on `localhost`.
 - `/plugins`, `/docs`, `/openapi.json` and `/healthz` need no token. They show no patient data.
-- To change the token, change it in `bridge.env`, restart, and tell each sender. The old one stops at once.
+- To change the token, change it in `bridge.env`, restart [as above](#the-settings-that-matter), and tell each sender. After that the old one is refused. With Docker, send the sample with the old token once: `401` is right.
 
 ### Files or a FHIR server
 
@@ -301,15 +301,15 @@ During a Connectathon or an OHIA test, OHIA hosts a bridge for the teams, and th
 
 Do this after each change, update or new setting, and before an event:
 
-1. Send [the sample referral](#send-the-sample-referral). `200` is right. If this bridge had it before, the answer says `already_received`. That proves only that the bridge runs and kept its record. To prove the conversion too, use a second folder with its own `bridge.env`, while the first bridge is stopped.
-2. Send [an answer](#answer-the-doctor) to the sample, and look at `event`.
+1. Send [the sample referral](#send-the-sample-referral). `200` is right. If this bridge had it before, the answer says `already_received`. That proves only that the bridge runs and kept its record. To prove the conversion too, use a second folder with its own `bridge.env`, while the first bridge is stopped. With Docker, use another name and another volume too: change `--name ode-bridge` and `-v ode-bridge-data` in the `docker run` line.
+2. [Accept](#answer-the-doctor) the sample. The first time, `event` in the answer is `accept`. If this bridge accepted it before, `no_outbound_for_status` is right.
 3. If you changed the code, run its tests: see [Change the code](#change-the-code).
 
 OHIA's tester, [`ohia-facade-tester`](https://github.com/lp-digitalhealth/ohia-facade-tester), does not test a bridge yet. That is planned.
 
 ### Back up
 
-Stop the bridge first: its record is locked while it runs. The copy holds patient data, and `bridge.env` holds the token. Use a new, empty folder for each backup: a copy into an old one can leave old files on top.
+Stop the bridge first: its record is locked while it runs. The copy holds patient data, and `bridge.env` holds the token. Use a new folder for each backup, one that does not exist yet: a copy into an old one can leave old files on top.
 
 Linux or macOS:
 
@@ -336,9 +336,17 @@ docker start ode-bridge
 
 To restore, stop the bridge and put the files back.
 
+Docker, on every system:
+
+```bash
+docker stop ode-bridge
+docker cp backup-data/. ode-bridge:/data
+docker start ode-bridge
+```
+
 ### Take a new version
 
-Each version is on the [releases page](https://github.com/lp-digitalhealth/ode-360x-adapter/releases). The commands here are for version 1.0.0. For a newer one, open this guide again: it always names the newest.
+Each version is on the [releases page](https://github.com/lp-digitalhealth/ode-360x-adapter/releases). The commands here are for version 1.0.0. For a newer one, open [this guide on `main`](https://github.com/lp-digitalhealth/ode-360x-adapter/blob/main/docs/ONBOARDING.md): it names the newest.
 
 1. Read what changed in the [CHANGELOG](../CHANGELOG.md).
 2. Stop the bridge, and back up.
@@ -378,9 +386,9 @@ Your data is in the volume and stays.
 
 5. Start it, and [prove that it still works](#prove-that-it-still-works).
 
-**To go back:** stop the bridge, and install the file of the version you wrote down: `pip install "ode_360x_adapter-<version>-py3-none-any.whl[server,fhir]"`. With Docker, remove the container and run the old image: `ode-bridge:<version>`.
+**To go back:** stop the bridge, and install the file of the version you wrote down: `pip install "ode_360x_adapter-<version>-py3-none-any.whl[server,fhir]"`. With Docker: `docker rm -f ode-bridge`, and then the `docker run` line with `ode-bridge:<version>` at its end.
 
-**If you installed from the source code,** before there were releases: step 4 replaces it. Your data and settings stay. Then you can delete the folder `ode-360x-adapter`.
+**If you installed from the source code,** before there were releases: step 4 replaces it. Your data and settings stay. Keep the folder `ode-360x-adapter` until the new version works, because the old one has no file to go back to. To go back: `pip install -e "./ode-360x-adapter/python[server,fhir]"`, or with Docker the image `ode-bridge`, without a number.
 
 ### Change the code
 
@@ -586,7 +594,7 @@ Issues are public: [open one here](https://github.com/lp-digitalhealth/ode-360x-
 
 1. The number of the answer, such as 422, and what you did.
 2. The version: `pip show ode-360x-adapter`, or `docker ps`.
-3. The last lines of the audit log, with only the safe fields. This prints them (or with `python3`, as above):
+3. The last lines of the audit log, with only the safe fields. This prints them (or with `python3`, as above). With Docker, first copy the log out: `docker cp ode-bridge:/data/. ode-data`.
 
 ```bash
 python -c "import json; [print({k: v for k, v in json.loads(line).items() if k in ('at', 'action', 'result', 'error', 'error_at')}) for line in open('ode-data/audit.jsonl', encoding='utf-8').readlines()[-10:]]"
@@ -598,6 +606,6 @@ python -c "import json; [print({k: v for k, v in json.loads(line).items() if k i
 
 ---
 
-**What was tried.** On every change, GitHub runs this guide's commands as written ([try_guide.py](../python/tools/try_guide.py)), on the files that go into the release. With Python: on Windows (Windows PowerShell 5.1 and PowerShell 7), macOS and Linux. It installs, sends the sample, accepts it, sends a result, agrees to a cancellation, refers a patient, puts a backup back, updates and goes back. On Windows it starts with scripts disabled, as on a new computer. With Docker: on Linux, with both kinds of processor. It installs, sends the sample, copies the files out, backs up and updates.
+**What was tried.** On every change, GitHub runs this guide's commands as written ([try_guide.py](../python/tools/try_guide.py)), on the files that go into the release. With Python: on Windows (Windows PowerShell 5.1 and PowerShell 7), macOS and Linux. It installs, sends the sample, accepts it, sends a result, agrees to a cancellation, refers a patient, puts a backup back, updates and goes back. On Windows it starts with scripts disabled, as on a new computer. With Docker: on Linux, with both kinds of processor. It installs, sends the sample, copies the files out, backs up, restores, changes the token, updates and goes back. There is only one version yet, so there the update and the way back use the same image under another number.
 
 **Not tried:** Docker on Windows and macOS, an appointment (no example is in this guide), pressing Ctrl+C on Windows, and a person who follows the guide.
