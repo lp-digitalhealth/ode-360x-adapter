@@ -15,8 +15,8 @@ from test_demo_page import page
 
 RICH = {"direction": "dental-to-medical", "needed_by": "2095-03-01",
         "patient": {"given": "Ray", "family": "Feld", "mrn": "M-1", "birthDate": "1961-08-24", "gender": "male"},
-        "referring_provider": {"name": "A Dentist", "organization": "Dental practice"},
-        "rendering_provider": {"name": "B Doctor", "organization": "Clinic", "organization_oid": "2.999.2"},
+        "referring_provider": {"name": "A Dentist", "given": "A", "family": "Dentist", "organization": "Dental practice"},
+        "rendering_provider": {"name": "B Doctor", "given": "B", "family": "Doctor", "organization": "Clinic", "organization_oid": "2.999.2"},
         "diagnoses": [{"display": "Ulcer, left side of the tongue"}], "service": {"display": "Biopsy"},
         "reason_text": "Please look at the ulcer."}
 ADDRESSES = {"recipient": "doctor@clinic.direct.example.org", "sender": "dentist@practice.direct.example.org"}

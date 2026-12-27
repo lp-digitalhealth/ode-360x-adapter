@@ -449,11 +449,13 @@ class Adapter:
             rich = {**rich, "referral_id": referral_id, "patient_numbers_oid": f"{context.initiator.oid}.1"}
             if rich.get("referring_provider"):
                 rich["referring_provider"] = {**rich["referring_provider"], "organization_oid": context.initiator.oid}
-            bundle = referral_fhir.build_referral_bundle(rich)
+            fhir_loss: list[str] = []
+            bundle = referral_fhir.build_referral_bundle(rich, fhir_loss)
             _stamp_provenance(bundle)
             _say_whose(_produced(bundle), referral_id, context.authority)
             produced = _produced(bundle)
             cda, loss_notes = fhir_to_ccda.build_referral_note(rich=rich)
+            loss_notes = loss_notes + fhir_loss
             sender = sender or rich.get("sender")
             recipient = recipient or rich.get("recipient")
         else:

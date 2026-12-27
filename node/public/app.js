@@ -64,7 +64,7 @@ const TERMS = {
     sec6: "6 · Treatment plan & conditions",
     service: "Requested treatment",
     conditions: "Conditions / clinical findings",
-    conditionsHint: "why you're referring — coded so the physician can diagnose & bill",
+    conditionsHint: "why you're referring, in your own words — a code is optional",
   },
   medical: {
     sec6: "6 · Requested service & diagnoses",

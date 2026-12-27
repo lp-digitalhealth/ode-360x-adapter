@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased — the FHIR of the dentist's own referral (#66)
+- **Fixed:** the FHIR of a referral that the dentist places passes HL7's validator against the ODE guide. The demo page's
+  referral had 19 errors. The referral has its category, a practice is `active`, a diagnosis is on the problem list, and the member number
+  has no example address.
+- **Changed:** a medicine is what the patient takes, as reported (`intent: plan`). It was an order, without a prescriber.
+- **Changed:** a provider's name is sent as written. Its parts are not guessed: `family` and `given` are new in `/ode/referral`, and a loss
+  note asks for them.
+- **Changed:** a number that is not a valid NPI is not in the FHIR, with a loss note. The message to the doctor still has it.
+- **Changed:** the words of the dentist are the `text` of a code, not its `display`, as in a referral that comes in.
+- **Changed:** insurance without a payer is not a `Coverage`, with a loss note. It is still in the note to the doctor.
+- **Changed:** a dentist's referral to a dentist does not claim the guide's profile, which requires the tooth: the intake has no field for it.
+- **Demo page:** NPIs from `ohia-test-data`, with their names. Three medicines had the code of another drug or product.
+  The dentist's finding is text, without an ICD-10-CM code.
+- **Build:** HL7's validator also checks this FHIR: the demo page's own example, and four made-up referrals.
+- **Packaging:** the licence is an SPDX expression. The build needs setuptools 77.0.3 or later.
+
 ## Unreleased — a real FHIR server (#61)
 - **Fixed:** with HAPI, a later change (accept, result, cancel) now reaches the referral on the server. The bridge did not
   read where HAPI had stored it. The same for the dentist's own referral, with every FHIR server.

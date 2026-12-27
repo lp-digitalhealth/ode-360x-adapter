@@ -6,7 +6,8 @@
 Every referral request of the reference 360X messages (2026-CMS-Connectathon/360x) goes through
 the bridge with the `file` backend, as the package that is really sent where there is one. Each
 file must have no error. So must a harder, made-up note with the first order (`unlike_the_reference.xml`:
-facts that are over, negated, or partly in a table; the insurance of a parent, a prescriber, and the numbers and names of a plan and a group), alone and with the first order's own note beside it. A copy broken on purpose must have one: it shows that the guide's own
+facts that are over, negated, or partly in a table; the insurance of a parent, a prescriber, and the numbers and names of a plan and a group), alone and with the first order's own note beside it. The referrals that a dentist places are checked too: the example of the
+demo page (read from `node/lib/payloads.js`, so Node.js is needed), and the made-up ones in `PLACED`. A copy broken on purpose must have one: it shows that the guide's own
 rules were applied, not skipped. The guide must have been built first (`sushi .` in its folder).
 """
 from __future__ import annotations
@@ -29,6 +30,33 @@ from ode_adapter.plugins.fhir.file_out import FileBackend  # noqa: E402
 PACKAGES = ["hl7.fhir.us.core#6.1.0", "hl7.fhir.uv.cow#1.0.0-ballot"]
 BROKEN = "broken-on-purpose"
 HARDER = HERE / "unlike_the_reference.xml"
+PAGE = HERE.parents[1] / "node" / "lib" / "payloads.js"
+_PATIENT = {"mrn": "M-1", "given": "Test", "family": "Patient"}
+_TO = {"organization": "Clinic", "organization_oid": "2.999.2"}
+# What a dentist can place with POST /ode/referral. The NPIs are fictional, from ohia-test-data.
+PLACED = {
+    "dentist-all-fields": {
+        "direction": "dental-to-medical", "needed_by": "2095-03-01",
+        "patient": _PATIENT | {"birthDate": "1961-08-24", "gender": "female", "phone": "555-0100",
+                               "address": {"line": "1 Example St", "city": "Example", "state": "OH", "postalCode": "45000"}},
+        "coverage": {"payer": "Example Health Plan", "member_id": "X-1", "group": "G-1", "plan": "P-1", "relationship": "spouse"},
+        "referring_provider": {"name": "Dr. Samuel Okafor, DDS", "given": "Samuel", "family": "Okafor", "npi": "2100000258", "specialty": "General Dentistry",
+                               "organization": "Dental practice", "phone": "555-0101"},
+        "rendering_provider": _TO | {"name": "Helen Voss MD", "npi": "2100000241", "specialty": "Nephrology", "phone": "555-0102"},
+        "service": {"code": "306206005", "system": "snomed", "display": "Please see this patient"},
+        "diagnoses": [{"display": "Swollen gums"}, {"code": "E11.9", "system": "icd10", "display": "Diabetes, type 2"},
+                      {"code": "12345", "system": "house codes", "display": "Dry mouth"}],
+        "medications": [{"code": "855332", "system": "rxnorm", "display": "Warfarin, the 5 mg one"}, {"display": "A water pill"}],
+        "reason_text": "The gums do not heal.", "supporting_info": "No improvement in 3 months."},
+    "dentist-few-fields": {
+        "direction": "dental-to-medical", "patient": _PATIENT, "referring_provider": {"name": "The dentist's own name"},
+        "reason_text": "Please look at the ulcer."},
+    "dentist-no-reason": {"direction": "dental-to-medical", "patient": _PATIENT, "referring_provider": {"npi": "2100000258"}},
+    "dentist-odd-fields": {     # an NPI with a wrong check digit, no person, no member number, words for a relationship
+        "direction": "dental-to-dental", "patient": _PATIENT, "referring_provider": {"name": "Maria Garcia Lopez", "npi": "2100000259"},
+        "rendering_provider": _TO | {"specialty": "Oral surgery"}, "coverage": {"payer": "Example Dental Plan", "relationship": "stepchild"},
+        "service": {"code": "D7210", "system": "cdt", "display": "Surgical extraction"}, "medications": [{"code": "0093-7146-56"}]},
+}
 
 
 def convert(folder: Path, out: Path) -> None:
@@ -61,6 +89,19 @@ def convert_harder(folder: Path, out: Path, name: str, *more: dict) -> Path:
     return (out / done["file"]).replace(out / f"{name}.json")
 
 
+def from_the_page() -> dict:
+    """The referral that the demo page's dentist sends when nobody changes a field."""
+    script = f"process.stdout.write(JSON.stringify(require({json.dumps(str(PAGE))}).dentalInitiate('DEMO').body))"
+    return json.loads(subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True).stdout)
+
+
+def place(rich: dict, out: Path, name: str) -> Path:
+    adapter = Adapter(fhir=FileBackend(output_dir=str(out)), codec=registry.create("codec", "json-envelope"),
+                      outbound=registry.create("transport", "capture"))
+    adapter.handle_referral_initiation(referral_id=name, rich=rich)
+    return out / f"{name}.json"
+
+
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--test-data", type=Path, required=True)
@@ -80,6 +121,7 @@ def main() -> int:
     files = [*(out / f"{f.name}.json" for f in folders), convert_harder(folders[0], out, HARDER.stem)]
     files.append(convert_harder(folders[0], out, "two_notes", {
         "id": "document.xml", "mime_type": "text/xml", "content": (folders[0] / "document.xml").read_text("utf-8")}))
+    files += [place(rich, out, name) for name, rich in {"dentist-demo-page": from_the_page(), **PLACED}.items()]
     broken = json.loads(files[0].read_text("utf-8"))
     for e in broken["entry"]:
         if e["resource"]["resourceType"] in ("ServiceRequest", "Task"):

@@ -82,6 +82,7 @@ function inDays(n) { return new Date(Date.now() + n * 24 * 3600 * 1000).toISOStr
 // the receiver to diagnose, treat, AND bill — plus the referring + rendering
 // provider identities. These prefill the intake form and back the fallbacks.
 // --------------------------------------------------------------------------- //
+// The clinicians, their names and NPIs are fictional, from ohia-test-data (2026-CMS-Connectathon/npi).
 // Physician -> dentist: oral evaluation before head & neck radiotherapy.
 const DEFAULT_MED_TO_DENTAL = {
   get needed_by() { return inDays(14); },   // a referral says how soon by a date, never by a word
@@ -90,15 +91,15 @@ const DEFAULT_MED_TO_DENTAL = {
     address: { line: "88 Birch Ln", city: "Aurora", state: "IL", postalCode: "60505" } },
   coverage: { payer: "Aetna PPO", member_id: "W123456789", group: "GRP-4415",
     plan: "PPO", relationship: "self" },
-  referring_provider: { name: "Dr. Evan Cho", npi: "1093817465",
+  referring_provider: { name: "Marcus Whitfield, MD", given: "Marcus", family: "Whitfield", npi: "2100000019",
     specialty: "Radiation Oncology", organization: "Metro Cancer Center", phone: "555-0100" },
-  rendering_provider: { name: "Dr. Nadia Patel", npi: "1841299305",
+  rendering_provider: { name: "Samuel Okafor, DDS", given: "Samuel", family: "Okafor", npi: "2100000258",
     specialty: "General Dentistry", organization: "Riverside Dental Group" },
   service: { code: "99242", system: "cpt", display: "Office/outpatient consultation — oral evaluation before radiation" },
   diagnoses: [{ code: "C01", system: "icd10", display: "Malignant neoplasm of base of tongue" }],
   medications: [
-    { code: "1116635", system: "rxnorm", display: "Ondansetron 8 mg oral tablet" },
-    { code: "197361", system: "rxnorm", display: "Amoxicillin 500 mg oral capsule" },
+    { code: "312086", system: "rxnorm", display: "Ondansetron 8 mg oral tablet" },
+    { code: "308191", system: "rxnorm", display: "Amoxicillin 500 mg oral capsule" },
   ],
   reason_text: "Oral evaluation before radiation. Evaluate and remediate active dental disease and extract non-restorable teeth prior to head & neck radiotherapy.",
   supporting_info: "Planned IMRT to the oropharynx starting in ~3 weeks; no dental evaluation on file. ECOG 1. Requesting evaluation and treatment promptly to avoid delaying RT.",
@@ -112,18 +113,16 @@ const DEFAULT_DENTAL_TO_MED = {
     address: { line: "12 Kestrel Ct", city: "Naperville", state: "IL", postalCode: "60540" } },
   coverage: { payer: "BlueCross BlueShield PPO", member_id: "BC55120097", group: "GRP-7781",
     plan: "PPO", relationship: "self" },
-  referring_provider: { name: "Dr. Nadia Patel", npi: "1841299305",
+  referring_provider: { name: "Samuel Okafor, DDS", given: "Samuel", family: "Okafor", npi: "2100000258",
     specialty: "General Dentistry", organization: "Riverside Dental Group", phone: "555-0170" },
-  rendering_provider: { name: "Dr. Priya Anand", npi: "1558299034",
+  rendering_provider: { name: "Idris Calloway, MD", given: "Idris", family: "Calloway", npi: "2100000274",
     specialty: "Otolaryngology (ENT)", organization: "Metro ENT & Head/Neck Surgery" },
   service: { code: "99244", system: "cpt", display: "Office consultation — evaluation of suspicious oral lesion" },
-  diagnoses: [
-    { code: "D37.09", system: "icd10", display: "Neoplasm of uncertain behavior of oral cavity" },
-    { code: "K13.79", system: "icd10", display: "Other lesions of oral mucosa" },
-  ],
+  // What a dentist finds is text. A medical condition, or a doctor's diagnosis, keeps its code.
+  diagnoses: [{ display: "Non-healing, indurated ulcer of the left lateral tongue, 1.5 cm" }],
   medications: [
     { code: "855332", system: "rxnorm", display: "Warfarin sodium 5 mg oral tablet" },
-    { code: "617314", system: "rxnorm", display: "Atorvastatin 20 mg oral tablet" },
+    { code: "617310", system: "rxnorm", display: "Atorvastatin 20 mg oral tablet" },
   ],
   reason_text: "Referral to ENT for evaluation and biopsy of a persistent, non-healing ulcerated lesion of the left lateral tongue; rule out malignancy.",
   supporting_info: "3-week history of a 1.5 cm indurated ulcer, left lateral tongue, no improvement after removing local irritants. 30 pack-year tobacco history. Clinical photograph attached.",
@@ -139,6 +138,12 @@ function defaultsFor(persona) {
 // --------------------------------------------------------------------------- //
 function pick(v, d) {
   return v !== undefined && v !== null && String(v).trim() !== "" ? v : d;
+}
+
+// The page asks for the name in one field. The parts are known only for the example's own clinicians.
+function namesOf(form, d) {
+  const name = pick(form.name, d.name);
+  return name === d.name ? { name, given: d.given, family: d.family } : { name };
 }
 
 // Merge the intake form over the persona defaults into the rich referral shape the
@@ -177,14 +182,14 @@ function richReferral(referralId, form, persona) {
       relationship: pick(cf.relationship, d.coverage.relationship),
     },
     referring_provider: {
-      name: pick(rf.name, d.referring_provider.name),
+      ...namesOf(rf, d.referring_provider),
       npi: pick(rf.npi, d.referring_provider.npi),
       specialty: pick(rf.specialty, d.referring_provider.specialty),
       organization: pick(rf.organization, d.referring_provider.organization),
       phone: pick(rf.phone, d.referring_provider.phone),
     },
     rendering_provider: {
-      name: pick(nf.name, d.rendering_provider.name),
+      ...namesOf(nf, d.rendering_provider),
       npi: pick(nf.npi, d.rendering_provider.npi),
       specialty: pick(nf.specialty, d.rendering_provider.specialty),
       organization: pick(nf.organization, d.rendering_provider.organization),
