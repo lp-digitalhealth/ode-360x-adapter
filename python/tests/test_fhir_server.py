@@ -17,6 +17,7 @@ from ode_adapter.ports import BackendBadInput, BackendError
 from test_adapter import _consult_cda
 from test_dentists_own_referral import ADDRESSES, RICH
 
+testclient = pytest.importorskip("fastapi.testclient")        # here: it needs the real httpx.Client when it is loaded
 NUMBER = "urn:ohia:referral-id"
 ABORT = {"coding": [{"system": "http://hl7.org/fhir/CodeSystem/task-code", "code": "abort"}]}
 
@@ -178,7 +179,6 @@ def test_the_server_refuses_with_its_reason(side):
 @pytest.mark.parametrize("wrong, said", [(httpx.ConnectError("no http://user:secret@host"), "can not be reached"), (503, "HTTP 503"),
                                          (302, "HTTP 302"), (401, "HTTP 401")])
 def test_a_server_that_fails_is_a_502_with_words(broken, monkeypatch, wrong, said):
-    testclient = pytest.importorskip("fastapi.testclient")
     from ode_adapter import app
     monkeypatch.setattr(app, "adapter", broken.bridge)
     monkeypatch.setattr(app.settings, "inbound_token", "t")
