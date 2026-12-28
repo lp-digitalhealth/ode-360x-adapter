@@ -54,3 +54,17 @@ def test_there_is_one_version_and_the_guide_and_the_changelog_name_it():
     assert len(named) > 10 and {number for found in named for number in found if number} == {version}
     with open(os.path.join(top, "CHANGELOG.md"), encoding="utf-8") as fh:
         assert re.search(r"^## (.+)$", fh.read(), re.M)[1] == version
+
+
+def test_the_commands_of_the_presentation_are_those_of_the_guide():
+    docs = os.path.join(os.path.dirname(ROOT), "docs")
+    commands = {}
+    for name in ("ONBOARDING.md", "INSTALL_PRESENTATION.md"):
+        with open(os.path.join(docs, name), encoding="utf-8") as fh:
+            text = fh.read()
+        commands[name] = re.findall(r"^```(?:bash|powershell)\n.*?^```$", text, re.M | re.S)
+    # The build runs the guide's commands. So the ones that are shown to a team are tried too
+    assert len(commands["INSTALL_PRESENTATION.md"]) == 7
+    assert set(commands["INSTALL_PRESENTATION.md"]) <= set(commands["ONBOARDING.md"])
+    import ode_adapter
+    assert f"Version {ode_adapter.__version__} " in text

@@ -13,6 +13,7 @@ IG is the specification; this repository shows it at work. *(Add the published I
 |---|---|
 | Install the bridge, send it a referral, or read what comes out | [**docs/ONBOARDING.md**](docs/ONBOARDING.md) |
 | Download it, or see what is new | [Releases](https://github.com/lp-digitalhealth/ode-360x-adapter/releases), [CHANGELOG.md](CHANGELOG.md) |
+| Show a team how to install it | [docs/INSTALL_PRESENTATION.md](docs/INSTALL_PRESENTATION.md) |
 | Know how it is built and why, or change it | [**ARCHITECTURE.md**](ARCHITECTURE.md) |
 | Look up every setting and address | [`python/README.md`](python/README.md) |
 | See what each message and field becomes | [`spec/mapping/`](spec/mapping) |

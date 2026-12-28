@@ -102,7 +102,7 @@ the availability of the specifications involved.
 A release is on this repository's [releases page](https://github.com/lp-digitalhealth/ode-360x-adapter/releases): the Python
 package, a container image for each of two kinds of processor, and the settings example. To make one:
 
-1. In one pull request, change the version in `python/ode_adapter/__init__.py`, in `docs/ONBOARDING.md`, and the first heading of
+1. In one pull request, change the version in `python/ode_adapter/__init__.py`, in `docs/ONBOARDING.md` and `docs/INSTALL_PRESENTATION.md`, and the first heading of
    `CHANGELOG.md`. A test fails if one of them is forgotten.
 2. After the merge, put a tag on that commit of `main`: `v` and the version, such as `v1.0.0`.
 3. The build tests the files, and makes a **draft** of the release from the same files. If a check of the bridge fails, there is no draft.
