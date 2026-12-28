@@ -1,10 +1,13 @@
 """The bridge against the reference 360X messages of ohia-test-data (see kidney.py)."""
 from __future__ import annotations
 
+import json
+import xml.etree.ElementTree as ET
+
 import pytest
 
 from kidney import MESSAGES, REFERRAL, adapter, envelope, need_messages, raw
-from ode_adapter import config, cow, hl7v2
+from ode_adapter import ccda_to_fhir, config, cow, hl7v2, registry
 
 APPOINTMENT = ("NS-APT-20270204-01", "2.999.360.8.2.2")
 
@@ -194,3 +197,30 @@ def test_a_message_that_is_not_360x_is_refused(before, after):
     with pytest.raises(ValueError):
         adapter().handle_inbound({**envelope("04-accept"),
                                   "hl7v2": text.replace(before, after)})
+
+
+def test_a_request_to_cancel_an_unknown_referral_says_which_one():
+    task = adapter().handle_inbound(envelope("08f-cancel-request"))["resources"][0]
+    assert task["focus"] == {"type": "Task", "identifier": {"system": "urn:ohia:referral-id", "value": REFERRAL}}
+
+
+def test_the_sentences_of_a_result_do_not_run_together():
+    out = adapter("01-request-coded", "04-accept").handle_inbound(envelope("06-interim-result"))
+    said = next(r["summary"] for r in out["resources"] if r["resourceType"] == "ClinicalImpression")
+    assert "before transplant. Extract tooth #19" in said
+
+
+@pytest.mark.parametrize("folder", ["05-appointment-booked", "08d-appointment-cancelled"])
+def test_a_written_visit_has_both_times_or_says_that_one_is_not_known(folder, tmp_path):
+    adapter(fhir=registry.create("fhir", "file", output_dir=str(tmp_path))).handle_inbound(envelope(folder))
+    written = [e["resource"] for f in tmp_path.iterdir() for e in json.loads(f.read_text("utf-8"))["entry"]]
+    (visit,) = (r for r in written if r["resourceType"] == "Appointment")
+    assert "start" in visit and "end" not in visit and visit["_end"]["extension"][0]["valueCode"] == "unknown"
+    assert not any(k.startswith("_") and k != "_end" for k in visit)
+
+
+@pytest.mark.parametrize("inside, said", [("Plan:<list><item>Extract #19</item><item>Clean</item></list>", "Plan: Extract #19 Clean"),
+                                          ("Loose<paragraph>Next<sup>1</sup>.</paragraph>", "Loose Next1."),
+                                          ("<table><tr><td>Tooth</td><td>19</td></tr></table>", "Tooth 19")])
+def test_blocks_of_a_section_are_words_apart(inside, said):
+    assert ccda_to_fhir._narrative(ET.fromstring(f'<text xmlns="urn:hl7-org:v3">{inside}</text>')) == said

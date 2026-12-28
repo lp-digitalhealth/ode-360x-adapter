@@ -63,7 +63,7 @@ text / a single provider field where v2 has no structured home):
 | **Decline** | `Task.statusReason` (coded, `urn:ohia:cow:decline-reason`), `Task.note` | the reason in words (`ORC-16`); comment in `NTE` |
 | **Interim result** | `ClinicalImpression`, `CarePlan`, `Observation`, `DocumentReference` | C-CDA Consultation Note |
 | **Outcome** | outcome resources | C-CDA Consultation Note. The bridge never adds a result the sender did not state |
-| **Appointment** | `Appointment.start`, `end`, practitioner, type, location | `TQ1-7`, `TQ1-8`, `AIP-3`; type and location in `NTE`. A missing end time is reported, never made up |
+| **Appointment** | `Appointment.start`, `end`, practitioner, type, location | `TQ1-7`, `TQ1-8`, `AIP-3`; type and location in `NTE`. A missing end time is reported, never made up. In the FHIR it says that it is not known (`data-absent-reason`) |
 | **No-show** | `Communication` with reason and reschedule note | `NTE` |
 
 ## 2. Segment / element crosswalk

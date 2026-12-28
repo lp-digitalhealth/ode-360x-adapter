@@ -933,7 +933,8 @@ def _wrap_bundle(resources: list[dict]) -> dict:
     """Wrap plain resources as a FHIR transaction Bundle (POST each)."""
     entries = []
     for res in resources:
-        clean = {k: v for k, v in res.items() if not k.startswith("_")}
+        # A key with "_" is the bridge's own, unless FHIR uses it: an extension on a plain value (`_end`)
+        clean = {k: v for k, v in res.items() if not k.startswith("_") or isinstance(v, dict) and "extension" in v}
         request = {"method": "POST", "url": clean["resourceType"]}
         if clean["resourceType"] == "Appointment" and len(clean["identifier"]) > 1:
             # A later message about the same appointment updates it (conditional update).

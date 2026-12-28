@@ -426,7 +426,7 @@ The bridge works on three systems that share no transaction: its record, the FHI
 | A doctor's message without the OIDs of both practices is accepted, with a loss note. It can not be answered with `xdm-zip` | By design: the sender has to add them |
 | Not tried with real 360X messages from a product, only with OHIA's own samples | [Issue 13](https://github.com/lp-digitalhealth/ode-360x-adapter/issues/13) |
 | Direct (secure email) is not built | [python/TODO.md](python/TODO.md) |
-| The FHIR is for the draft ODE guide, which is not published. HL7's validator runs in the build on referrals, both ways. It does not run on answers | [ode-ig](https://github.com/lp-digitalhealth/ode-ig) |
+| The FHIR is for the draft ODE guide, which is not published. HL7's validator runs in the build on referrals, both ways, and on the answers and results that come in | [ode-ig](https://github.com/lp-digitalhealth/ode-ig) |
 | A dentist's referral to a dentist does not claim the guide's profile. It requires the tooth, and `/ode/referral` has no field for it | [python/TODO.md](python/TODO.md) |
 | No clinician has reviewed the output | The [backlog](https://github.com/lp-digitalhealth/ohia-fhir-test-server/blob/main/docs/working-together/BACKLOG.md#clinical-review) |
 
@@ -459,7 +459,7 @@ Put it in a package of your own with an entry point in the group `ode_adapter.pl
 
 **The layering rule.** `engine.py` and the translation never use a plugin or an HTTP package directly. The engine asks the registry for a plugin by its name. Plugins may use the ports and the core.
 
-**What the build checks:** the tests; each sample message against the bridge, field by field; the bridge against a real HAPI server; the usage guide's commands on Windows, macOS and Linux, and with Docker, on the same files that go into a release; and with HL7's validator against the ODE guide, the FHIR of the referrals that come in and of those that the dentist places (the demo page's example is one).
+**What the build checks:** the tests; each sample message against the bridge, field by field; the bridge against a real HAPI server; the usage guide's commands on Windows, macOS and Linux, and with Docker, on the same files that go into a release; and with HL7's validator against the ODE guide, the FHIR of the referrals that come in, of those that the dentist places (the demo page's example is one), and of the answers, results and cancellations that come in.
 
 ### The folders
 

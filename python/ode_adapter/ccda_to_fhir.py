@@ -28,8 +28,19 @@ def _text(el) -> str:
     return "".join(el.itertext()).strip() if el is not None else ""
 
 
+def _narrative(el) -> str:
+    """The words of a section. A space stands where an item, paragraph or cell begins or ends, so that two sentences do not run together."""
+    def words(node) -> str:
+        inner = (node.text or "") + "".join(words(child) + (child.tail or "") for child in node)
+        return f" {inner} " if node.tag in _BLOCKS else inner
+    return re.sub(r"[ \t]+", " ", words(el)).strip() if el is not None else ""
+
+
 def _urn() -> str:
     return f"urn:uuid:{uuid.uuid4()}"
+
+
+_BLOCKS = {_q(t) for t in ("paragraph", "item", "caption", "list", "td", "th", "tr", "br")}
 
 
 def parse_cda(content: str | bytes):
@@ -147,7 +158,7 @@ def transform_consultation_note(cda_xml: str | bytes, *, referral_id: str,
                                 "v3:component/v3:section", NS):
         code_el = section.find("v3:code", NS)
         loinc = code_el.get("code") if code_el is not None else None
-        narrative = _text(section.find("v3:text", NS))
+        narrative = _narrative(section.find("v3:text", NS))
 
         if loinc == "51847-2":          # Assessment and Plan
             ci = _build_clinical_impression(narrative, patient_url)
@@ -329,7 +340,7 @@ def _build_document_reference(cda_xml: str | bytes, patient_url: str, referral_i
             "identifier": [{"system": config.SYS_REFERRAL_ID, "value": referral_id}],
             "status": "current",
             "type": {"coding": [{"system": config.SYS_LOINC, "code": code,
-                                 "display": "Consultation Note"}]},
+                                 "display": "Consult note"}], "text": "Consultation Note"},
             "subject": {"reference": patient_url},
             "description": ("Interim consultation note" if interim
                             else "Referral outcome consultation note"),

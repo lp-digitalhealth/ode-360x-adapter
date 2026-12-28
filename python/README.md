@@ -57,7 +57,7 @@ curl -s -X POST localhost:8000/360x/inbound -H "Authorization: Bearer $ODE_ADAPT
      -H 'Content-Type: application/zip' --data-binary @package.zip
 ```
 
-The build runs HL7's FHIR validator on such files, and on those of referrals that the dentist places, against the ODE guide:
+The build runs HL7's FHIR validator on such files, on those of referrals that the dentist places, and on what is written from answers and results that come in, against the ODE guide:
 `tools/validate_output.py`. It needs Node.js, to read the demo page's example.
 
 By default `ODE_ADAPTER_DRY_RUN=true` (the ODE client echoes bundles instead of
