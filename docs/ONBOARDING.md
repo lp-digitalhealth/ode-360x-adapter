@@ -128,11 +128,11 @@ OHIA's tester plays the practice that sends the referral and the dental system t
 Linux or macOS:
 
 ```bash
-curl -fsSL -o tester.zip https://github.com/lp-digitalhealth/ohia-facade-tester/archive/b989a9e84513213be73562329bc785f462da605b.zip
+curl -fsSL -o tester.zip https://github.com/lp-digitalhealth/ohia-facade-tester/archive/beddc2e2a157239ec0df6d50995f370eb7d867fd.zip
 python3 -m zipfile -e tester.zip .
 export BRIDGE_URL=http://localhost:8000
 export BRIDGE_TOKEN=$(grep '^ODE_ADAPTER_INBOUND_TOKEN=' bridge.env | cut -d= -f2)
-cd ohia-facade-tester-b989a9e84513213be73562329bc785f462da605b
+cd ohia-facade-tester-beddc2e2a157239ec0df6d50995f370eb7d867fd
 python3 -m tester load uc08
 python3 -m tester run --case bridge --out results.json
 ```
@@ -140,11 +140,11 @@ python3 -m tester run --case bridge --out results.json
 Windows (PowerShell):
 
 ```powershell
-curl.exe -fsSL -o tester.zip https://github.com/lp-digitalhealth/ohia-facade-tester/archive/b989a9e84513213be73562329bc785f462da605b.zip
+curl.exe -fsSL -o tester.zip https://github.com/lp-digitalhealth/ohia-facade-tester/archive/beddc2e2a157239ec0df6d50995f370eb7d867fd.zip
 python -m zipfile -e tester.zip .
 $env:BRIDGE_URL = "http://localhost:8000"
 $env:BRIDGE_TOKEN = (Select-String '^ODE_ADAPTER_INBOUND_TOKEN=' bridge.env).Line.Split('=')[1]
-cd ohia-facade-tester-b989a9e84513213be73562329bc785f462da605b
+cd ohia-facade-tester-beddc2e2a157239ec0df6d50995f370eb7d867fd
 python -m tester load uc08
 python -m tester run --case bridge --out results.json
 ```
