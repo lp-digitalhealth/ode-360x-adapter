@@ -29,11 +29,11 @@ def _text(el) -> str:
 
 
 def _narrative(el) -> str:
-    """The words of a section. A space stands where one item, paragraph or cell ends, so that two sentences do not run together."""
+    """The words of a section. A space stands where an item, paragraph or cell begins or ends, so that two sentences do not run together."""
     def words(node) -> str:
         inner = (node.text or "") + "".join(words(child) + (child.tail or "") for child in node)
-        return inner + (" " if node.tag in _BLOCKS else "")
-    return words(el).strip() if el is not None else ""
+        return f" {inner} " if node.tag in _BLOCKS else inner
+    return re.sub(r"[ \t]+", " ", words(el)).strip() if el is not None else ""
 
 
 def _urn() -> str:

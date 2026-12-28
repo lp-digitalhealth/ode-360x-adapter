@@ -45,7 +45,7 @@ to a **complete, fully-documented reference implementation (v1.0)**.
 
 - [ ] `P0` **Full C-CDA on FHIR inbound mapping** — all relevant sections with multiple entries (Problems, Medications, Allergies, Results, Procedures, Encounters, Vitals, Immunizations, Plan), templateId-aware, beyond one-resource-per-section.
 - [ ] `P0` **Structured outbound** — build a proper C-CDA Consultation Note with **structured entries** where the data exists, not just narrative; keep the narrative+loss path only for dental-origin data.
-- [ ] `P0` **FHIR profile validation** — done for referrals that come in (#16) and that the dentist places (#66), in the build job `fhir-output`; not yet for results. Validate every generated resource against **US Core 6.1 + ODE profiles** (HL7 validator / HAPI) in tests and optionally at runtime.
+- [ ] `P0` **FHIR profile validation** — done for referrals that come in (#16) and that the dentist places (#66), and for answers and results that come in (#76), in the build job `fhir-output`. Validate every generated resource against **US Core 6.1 + ODE profiles** (HL7 validator / HAPI) in tests and optionally at runtime.
 - [ ] `P1` **The tooth in `/ode/referral`** — a dentist-to-dentist referral needs `bodySite` for the guide's profile.
 - [ ] `P0` **C-CDA validation** — schema + Schematron validation of generated documents.
 - [ ] `P0` **Loss-profile catalog** — implement the full dental element list (CDT, tooth Universal/FDI, perio, imaging) with explicit handling + emitted loss notes; make it a documented, testable contract.
