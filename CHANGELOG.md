@@ -1,6 +1,11 @@
 # Changelog
 
-## Next version
+## 1.0.1
+
+### The tester proves that a bridge works (#78)
+- **New:** the usage guide has the commands of OHIA's tester. It sends a referral in five forms, the dentist's answers, a cancellation, and
+  messages that must be refused, and it says pass or fail for each step.
+- **Build:** the same commands run on every change, on Windows, macOS and Linux and with Docker. A change that breaks a step stops the build.
 
 ### The FHIR of an answer that comes in (#76)
 HL7's validator now also checks what the bridge writes from an answer, a result or a cancellation. In 1.0.0 it had these errors:

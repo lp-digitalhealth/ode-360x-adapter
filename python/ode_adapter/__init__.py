@@ -9,4 +9,4 @@ starting point for production adapters. It will require refactoring; see
 README.md, section "What is implemented vs. stubbed."
 """
 
-__version__ = "1.0.0"
+__version__ = "1.0.1"

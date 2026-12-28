@@ -52,6 +52,7 @@ def test_there_is_one_version_and_the_guide_and_the_changelog_name_it():
     # Every address and file name of a download, and every image: a forgotten one would install an old version
     named = re.findall(r"releases/download/v([^/]+)/|ode_360x_adapter-(\d[^-]*)-py3|ode-bridge[-:](\d[\d.]*\d)|(?:bridge,|for) version (\d+\.\d+\.\d+)", guide)
     assert len(named) > 10 and {number for found in named for number in found if number} == {version}
+    assert len(set(re.findall(r"ohia-facade-tester(?:/archive/|-)([0-9a-f]{40})", guide))) == 1        # one tester for all systems
     with open(os.path.join(top, "CHANGELOG.md"), encoding="utf-8") as fh:
         headings = re.findall(r"^## (.+)$", fh.read(), re.M)
     assert headings[headings[0] == "Next version"] == version       # what is not released yet may stand above it

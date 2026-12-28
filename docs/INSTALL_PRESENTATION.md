@@ -2,7 +2,7 @@
 
 From a download to a first referral
 
-Version 1.0.0 · Oral Health Interoperability Alliance (OHIA)
+Version 1.0.1 · Oral Health Interoperability Alliance (OHIA)
 
 *Each part between two lines is one slide. The full guide is [ONBOARDING.md](https://github.com/lp-digitalhealth/ode-360x-adapter/blob/main/docs/ONBOARDING.md).*
 
@@ -43,7 +43,7 @@ You do not need Git, the source code or a FHIR server.
 ## Step 1. Make your settings: Linux or macOS
 
 ```bash
-curl -fsSL -o bridge.env https://github.com/lp-digitalhealth/ode-360x-adapter/releases/download/v1.0.0/bridge.env.example
+curl -fsSL -o bridge.env https://github.com/lp-digitalhealth/ode-360x-adapter/releases/download/v1.0.1/bridge.env.example
 echo "ODE_ADAPTER_INBOUND_TOKEN=$(python3 -c 'import secrets; print(secrets.token_hex(32))')" >> bridge.env
 chmod 600 bridge.env
 ```
@@ -57,7 +57,7 @@ chmod 600 bridge.env
 ## Step 1. Make your settings: Windows
 
 ```powershell
-curl.exe -fsSL -o bridge.env https://github.com/lp-digitalhealth/ode-360x-adapter/releases/download/v1.0.0/bridge.env.example
+curl.exe -fsSL -o bridge.env https://github.com/lp-digitalhealth/ode-360x-adapter/releases/download/v1.0.1/bridge.env.example
 Add-Content bridge.env ("ODE_ADAPTER_INBOUND_TOKEN=" + (python -c "import secrets; print(secrets.token_hex(32))"))
 ```
 
@@ -70,10 +70,10 @@ Add-Content bridge.env ("ODE_ADAPTER_INBOUND_TOKEN=" + (python -c "import secret
 ## Step 2. Start it with Python: Linux or macOS
 
 ```bash
-curl -fsSLO https://github.com/lp-digitalhealth/ode-360x-adapter/releases/download/v1.0.0/ode_360x_adapter-1.0.0-py3-none-any.whl
+curl -fsSLO https://github.com/lp-digitalhealth/ode-360x-adapter/releases/download/v1.0.1/ode_360x_adapter-1.0.1-py3-none-any.whl
 python3 -m venv .venv
 . .venv/bin/activate
-pip install "ode_360x_adapter-1.0.0-py3-none-any.whl[server,fhir]"
+pip install "ode_360x_adapter-1.0.1-py3-none-any.whl[server,fhir]"
 uvicorn ode_adapter.app:app --env-file bridge.env
 ```
 
@@ -86,10 +86,10 @@ It runs until you press Ctrl+C.
 First allow scripts in this window. If it asks, answer `Y`: `Set-ExecutionPolicy -Scope Process RemoteSigned`
 
 ```powershell
-curl.exe -fsSLO https://github.com/lp-digitalhealth/ode-360x-adapter/releases/download/v1.0.0/ode_360x_adapter-1.0.0-py3-none-any.whl
+curl.exe -fsSLO https://github.com/lp-digitalhealth/ode-360x-adapter/releases/download/v1.0.1/ode_360x_adapter-1.0.1-py3-none-any.whl
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
-pip install "ode_360x_adapter-1.0.0-py3-none-any.whl[server,fhir]"
+pip install "ode_360x_adapter-1.0.1-py3-none-any.whl[server,fhir]"
 uvicorn ode_adapter.app:app --env-file bridge.env
 ```
 
@@ -104,8 +104,8 @@ Download the image from the [releases page](https://github.com/lp-digitalhealth/
 - If your browser unpacked it, the name ends in `.tar`: use that name
 
 ```bash
-docker load -i ode-bridge-1.0.0-amd64.tar.gz
-docker run -d --name ode-bridge -p 127.0.0.1:8000:8000 -v ode-bridge-data:/data --env-file bridge.env -e ODE_ADAPTER_OUTPUT_DIR=/data/fhir ode-bridge:1.0.0
+docker load -i ode-bridge-1.0.1-amd64.tar.gz
+docker run -d --name ode-bridge -p 127.0.0.1:8000:8000 -v ode-bridge-data:/data --env-file bridge.env -e ODE_ADAPTER_OUTPUT_DIR=/data/fhir ode-bridge:1.0.1
 ```
 
 ---
@@ -170,7 +170,7 @@ All answers and causes: [the guide, part 5](https://github.com/lp-digitalhealth/
 | Changes it for its own system, or proposes a change | Reviews proposals |
 | Reports a fault, without patient data | Answers. There is no support contract |
 
-The tester does not test a bridge yet. That is planned.
+OHIA's tester proves it with one command, step by step: [the guide, part 1](https://github.com/lp-digitalhealth/ode-360x-adapter/blob/main/docs/ONBOARDING.md#prove-that-it-works).
 
 ---
 
