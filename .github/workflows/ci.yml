@@ -73,6 +73,8 @@ jobs:
         with: { node-version: "22" }
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: "17" }
+      - name: Install the bridge, with what it needs for a FHIR server
+        run: pip install -q "./python[fhir]"
       - name: Build the guide
         run: npx --yes fsh-sushi@3.21.1 ode-ig
       - name: Get the validator
