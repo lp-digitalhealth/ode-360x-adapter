@@ -27,7 +27,7 @@ You need either Python 3.10 or newer, or Docker. Work in a new, empty folder. At
 
 | | |
 |---|---|
-| `ode_360x_adapter-1.0.0-py3-none-any.whl` | The bridge, version 1.0.0. Keep it, to be able to go back to it |
+| `ode_360x_adapter-1.0.1-py3-none-any.whl` | The bridge, version 1.0.1. Keep it, to be able to go back to it |
 | `bridge.env` | Your settings, with the token. **Secret** |
 | `ode-data/` | The record of each referral, and the audit log. **Identifies patients** |
 | `ode-out/` | One FHIR file for each referral. **Patient data** |
@@ -39,7 +39,7 @@ With Docker, the last two are in a Docker volume instead, and the first is an im
 Linux or macOS:
 
 ```bash
-curl -fsSL -o bridge.env https://github.com/lp-digitalhealth/ode-360x-adapter/releases/download/v1.0.0/bridge.env.example
+curl -fsSL -o bridge.env https://github.com/lp-digitalhealth/ode-360x-adapter/releases/download/v1.0.1/bridge.env.example
 echo "ODE_ADAPTER_INBOUND_TOKEN=$(python3 -c 'import secrets; print(secrets.token_hex(32))')" >> bridge.env
 chmod 600 bridge.env
 ```
@@ -47,7 +47,7 @@ chmod 600 bridge.env
 Windows (PowerShell):
 
 ```powershell
-curl.exe -fsSL -o bridge.env https://github.com/lp-digitalhealth/ode-360x-adapter/releases/download/v1.0.0/bridge.env.example
+curl.exe -fsSL -o bridge.env https://github.com/lp-digitalhealth/ode-360x-adapter/releases/download/v1.0.1/bridge.env.example
 Add-Content bridge.env ("ODE_ADAPTER_INBOUND_TOKEN=" + (python -c "import secrets; print(secrets.token_hex(32))"))
 ```
 
@@ -58,20 +58,20 @@ The command after the download makes a new random token. With Docker and no Pyth
 Linux or macOS:
 
 ```bash
-curl -fsSLO https://github.com/lp-digitalhealth/ode-360x-adapter/releases/download/v1.0.0/ode_360x_adapter-1.0.0-py3-none-any.whl
+curl -fsSLO https://github.com/lp-digitalhealth/ode-360x-adapter/releases/download/v1.0.1/ode_360x_adapter-1.0.1-py3-none-any.whl
 python3 -m venv .venv
 . .venv/bin/activate
-pip install "ode_360x_adapter-1.0.0-py3-none-any.whl[server,fhir]"
+pip install "ode_360x_adapter-1.0.1-py3-none-any.whl[server,fhir]"
 uvicorn ode_adapter.app:app --env-file bridge.env
 ```
 
 Windows (PowerShell):
 
 ```powershell
-curl.exe -fsSLO https://github.com/lp-digitalhealth/ode-360x-adapter/releases/download/v1.0.0/ode_360x_adapter-1.0.0-py3-none-any.whl
+curl.exe -fsSLO https://github.com/lp-digitalhealth/ode-360x-adapter/releases/download/v1.0.1/ode_360x_adapter-1.0.1-py3-none-any.whl
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
-pip install "ode_360x_adapter-1.0.0-py3-none-any.whl[server,fhir]"
+pip install "ode_360x_adapter-1.0.1-py3-none-any.whl[server,fhir]"
 uvicorn ode_adapter.app:app --env-file bridge.env
 ```
 
@@ -85,14 +85,14 @@ Download the image for your computer into the folder. If your browser unpacked i
 
 | Processor | File |
 |---|---|
-| Intel or AMD: most computers | [`ode-bridge-1.0.0-amd64.tar.gz`](https://github.com/lp-digitalhealth/ode-360x-adapter/releases/download/v1.0.0/ode-bridge-1.0.0-amd64.tar.gz) |
-| Arm: a Mac with an Apple chip, and some servers. In the first command, write `arm64` for `amd64` | [`ode-bridge-1.0.0-arm64.tar.gz`](https://github.com/lp-digitalhealth/ode-360x-adapter/releases/download/v1.0.0/ode-bridge-1.0.0-arm64.tar.gz) |
+| Intel or AMD: most computers | [`ode-bridge-1.0.1-amd64.tar.gz`](https://github.com/lp-digitalhealth/ode-360x-adapter/releases/download/v1.0.1/ode-bridge-1.0.1-amd64.tar.gz) |
+| Arm: a Mac with an Apple chip, and some servers. In the first command, write `arm64` for `amd64` | [`ode-bridge-1.0.1-arm64.tar.gz`](https://github.com/lp-digitalhealth/ode-360x-adapter/releases/download/v1.0.1/ode-bridge-1.0.1-arm64.tar.gz) |
 
 Docker, on every system:
 
 ```bash
-docker load -i ode-bridge-1.0.0-amd64.tar.gz
-docker run -d --name ode-bridge -p 127.0.0.1:8000:8000 -v ode-bridge-data:/data --env-file bridge.env -e ODE_ADAPTER_OUTPUT_DIR=/data/fhir ode-bridge:1.0.0
+docker load -i ode-bridge-1.0.1-amd64.tar.gz
+docker run -d --name ode-bridge -p 127.0.0.1:8000:8000 -v ode-bridge-data:/data --env-file bridge.env -e ODE_ADAPTER_OUTPUT_DIR=/data/fhir ode-bridge:1.0.1
 ```
 
 Keep `-e ODE_ADAPTER_OUTPUT_DIR=/data/fhir`: without it, the FHIR files are lost with the container. To copy them to your folder, make the folder `ode-out` once, then: `docker cp ode-bridge:/data/fhir/. ode-out`.
@@ -120,6 +120,38 @@ curl.exe -sS -o answer.json -w '%{http_code}\n' -X POST http://localhost:8000/36
 It prints `200`. **Your referral arrived as FHIR:** the file is `ode-out/REF-2027-008.json`, or `/data/fhir/REF-2027-008.json` in the container. Anything else: see [part 5](#5-when-something-goes-wrong).
 
 Send it again, and the answer says `already_received`. Nothing is written twice.
+
+### Prove that it works
+
+OHIA's tester plays the practice that sends the referral and the dental system that answers. It sends the sample in five forms, the dentist's answers, a cancellation, and messages that must be refused, and it compares the results with the published messages. It needs Python 3.10 or newer, also if the bridge runs with Docker. The bridge must run. Use the second terminal, in the folder with `bridge.env`.
+
+Linux or macOS:
+
+```bash
+curl -fsSL -o tester.zip https://github.com/lp-digitalhealth/ohia-facade-tester/archive/beddc2e2a157239ec0df6d50995f370eb7d867fd.zip
+python3 -m zipfile -e tester.zip .
+export BRIDGE_URL=http://localhost:8000
+export BRIDGE_TOKEN=$(grep '^ODE_ADAPTER_INBOUND_TOKEN=' bridge.env | cut -d= -f2)
+cd ohia-facade-tester-beddc2e2a157239ec0df6d50995f370eb7d867fd
+python3 -m tester load uc08
+python3 -m tester run --case bridge --out results.json
+```
+
+Windows (PowerShell):
+
+```powershell
+curl.exe -fsSL -o tester.zip https://github.com/lp-digitalhealth/ohia-facade-tester/archive/beddc2e2a157239ec0df6d50995f370eb7d867fd.zip
+python -m zipfile -e tester.zip .
+$env:BRIDGE_URL = "http://localhost:8000"
+$env:BRIDGE_TOKEN = (Select-String '^ODE_ADAPTER_INBOUND_TOKEN=' bridge.env).Line.Split('=')[1]
+cd ohia-facade-tester-beddc2e2a157239ec0df6d50995f370eb7d867fd
+python -m tester load uc08
+python -m tester run --case bridge --out results.json
+```
+
+It prints `PASS` or `FAIL` for each step, with the reason for a `FAIL`, and at the end `16 of 16 steps passed, 0 failed.` To run it again in the same terminal, the last line is enough.
+
+**It leaves five invented referrals** on the bridge at each run, or on the FHIR server behind it. So use it with a bridge and a server for tests. It needs the settings `ODE_ADAPTER_IHE_CODEC=xdm-zip` and `ODE_ADAPTER_IHE_TRANSPORT=capture`, which `bridge.env` has. With other settings it sends nothing, and says why.
 
 ---
 
@@ -301,11 +333,8 @@ During a Connectathon or an OHIA test, OHIA hosts a bridge for the teams, and th
 
 Do this after each change, update or new setting, and before an event:
 
-1. Send [the sample referral](#send-the-sample-referral). `200` is right. If this bridge had it before, the answer says `already_received`. That proves only that the bridge runs and kept its record. To prove the conversion too, use a second folder with its own `bridge.env`, while the first bridge is stopped. With Docker, use another name and another volume too: change `--name ode-bridge` and `-v ode-bridge-data` in the `docker run` line.
-2. [Accept](#answer-the-doctor) the sample. The first time, `event` in the answer is `accept`. If this bridge accepted it before, `no_outbound_for_status` is right.
-3. If you changed the code, run its tests: see [Change the code](#change-the-code).
-
-OHIA's tester, [`ohia-facade-tester`](https://github.com/lp-digitalhealth/ohia-facade-tester), does not test a bridge yet. That is planned.
+1. Run [the tester](#prove-that-it-works). If your bridge holds referrals that you want to keep apart, or sends its answers on, use a second folder with its own `bridge.env`, while the first bridge is stopped. With Docker, use another name and another volume too: change `--name ode-bridge` and `-v ode-bridge-data` in the `docker run` line.
+2. If you changed the code, run its tests: see [Change the code](#change-the-code).
 
 ### Back up
 
@@ -348,7 +377,7 @@ This puts back the data, not the settings. For those, copy `backup-data/bridge.e
 
 ### Take a new version
 
-Each version is on the [releases page](https://github.com/lp-digitalhealth/ode-360x-adapter/releases). The commands here are for version 1.0.0. For a newer one, open [this guide on `main`](https://github.com/lp-digitalhealth/ode-360x-adapter/blob/main/docs/ONBOARDING.md): it names the newest.
+Each version is on the [releases page](https://github.com/lp-digitalhealth/ode-360x-adapter/releases). The commands here are for version 1.0.1. For a newer one, open [this guide on `main`](https://github.com/lp-digitalhealth/ode-360x-adapter/blob/main/docs/ONBOARDING.md): it names the newest.
 
 1. Read what changed in the [CHANGELOG](../CHANGELOG.md).
 2. Stop the bridge, and back up.
@@ -363,15 +392,15 @@ pip show ode-360x-adapter
 Linux or macOS:
 
 ```bash
-curl -fsSLO https://github.com/lp-digitalhealth/ode-360x-adapter/releases/download/v1.0.0/ode_360x_adapter-1.0.0-py3-none-any.whl
-pip install "ode_360x_adapter-1.0.0-py3-none-any.whl[server,fhir]"
+curl -fsSLO https://github.com/lp-digitalhealth/ode-360x-adapter/releases/download/v1.0.1/ode_360x_adapter-1.0.1-py3-none-any.whl
+pip install "ode_360x_adapter-1.0.1-py3-none-any.whl[server,fhir]"
 ```
 
 Windows (PowerShell):
 
 ```powershell
-curl.exe -fsSLO https://github.com/lp-digitalhealth/ode-360x-adapter/releases/download/v1.0.0/ode_360x_adapter-1.0.0-py3-none-any.whl
-pip install "ode_360x_adapter-1.0.0-py3-none-any.whl[server,fhir]"
+curl.exe -fsSLO https://github.com/lp-digitalhealth/ode-360x-adapter/releases/download/v1.0.1/ode_360x_adapter-1.0.1-py3-none-any.whl
+pip install "ode_360x_adapter-1.0.1-py3-none-any.whl[server,fhir]"
 ```
 
 With Docker, download [the new image](#or-start-it-with-docker) first.
@@ -379,9 +408,9 @@ With Docker, download [the new image](#or-start-it-with-docker) first.
 Docker, on every system:
 
 ```bash
-docker load -i ode-bridge-1.0.0-amd64.tar.gz
+docker load -i ode-bridge-1.0.1-amd64.tar.gz
 docker rm -f ode-bridge
-docker run -d --name ode-bridge -p 127.0.0.1:8000:8000 -v ode-bridge-data:/data --env-file bridge.env -e ODE_ADAPTER_OUTPUT_DIR=/data/fhir ode-bridge:1.0.0
+docker run -d --name ode-bridge -p 127.0.0.1:8000:8000 -v ode-bridge-data:/data --env-file bridge.env -e ODE_ADAPTER_OUTPUT_DIR=/data/fhir ode-bridge:1.0.1
 ```
 
 Your data is in the volume and stays.
@@ -608,6 +637,6 @@ python -c "import json; [print({k: v for k, v in json.loads(line).items() if k i
 
 ---
 
-**What was tried.** On every change, GitHub runs this guide's commands as written ([try_guide.py](../python/tools/try_guide.py)), on the files that go into the release. With Python: on Windows (Windows PowerShell 5.1 and PowerShell 7), macOS and Linux. It installs, sends the sample, accepts it, sends a result, agrees to a cancellation, refers a patient, puts a backup back, updates and goes back. On Windows it starts with scripts disabled, as on a new computer. With Docker: on Linux, with both kinds of processor. It installs, sends the sample, copies the files out, backs up, restores, changes the token, updates and goes back. There is only one version yet, so there the update and the way back use the same image under another number.
+**What was tried.** On every change, GitHub runs this guide's commands as written ([try_guide.py](../python/tools/try_guide.py)), on the files that go into the release. With Python: on Windows (Windows PowerShell 5.1 and PowerShell 7), macOS and Linux. It installs, sends the sample, runs the tester, accepts it, sends a result, agrees to a cancellation, refers a patient, puts a backup back, updates and goes back. On Windows it starts with scripts disabled, as on a new computer. With Docker: on Linux, with both kinds of processor. It installs, sends the sample, runs the tester, copies the files out, backs up, restores, changes the token, updates and goes back. There the update and the way back use the same image under another number.
 
-**Not tried:** Docker on Windows and macOS, an appointment (no example is in this guide), and pressing Ctrl+C on Windows. No person outside the project has followed the guide yet: that is what a Connectathon is for.
+**Not tried:** Docker on Windows and macOS, and pressing Ctrl+C on Windows. No person outside the project has followed the guide yet: that is what a Connectathon is for.

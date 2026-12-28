@@ -159,6 +159,13 @@ def send(terminal: Terminal, guide: Guide) -> dict:
     return json.loads((terminal.folder / "answer.json").read_text(encoding="utf-8"))
 
 
+def prove(terminal: Terminal, guide: Guide) -> None:
+    """The tester's `bridge` case, at the commit that the guide names. A step that fails ends the build."""
+    shown = terminal.run("Prove that it works", guide.step("Prove that it works", "tester run --case bridge"))
+    promised = guide.words(r"at the end `(\d+ of \d+ steps passed, 0 failed\.)`")
+    expect("each step passed, as many as the guide says", promised in shown and "FAIL" not in shown)
+
+
 def follow(terminal: Terminal) -> None:
     folder = terminal.folder
     guide = Guide("bash" if terminal.shell == "bash" else "powershell")
@@ -192,6 +199,7 @@ def follow(terminal: Terminal) -> None:
     terminal.run("The original note", step("Get the original note", "python -c"))
     expect("it is the C-CDA", b"<ClinicalDocument" in (folder / "original.xml").read_bytes())
     expect("the second time it is already received", send(terminal, guide)["action"] == "already_received")
+    prove(terminal, guide)
 
     token = step("Send the sample referral", "curl").splitlines()[1]        # "set TOKEN first, as in part 1"
     post = step("Answer the doctor", "curl")
@@ -257,6 +265,7 @@ def follow_docker(terminal: Terminal) -> None:
         (folder / "ode-out").mkdir()
         terminal.run("Copy the files out", guide.words(r"make the folder `ode-out` once, then: `([^`]+)`"))
         expect("it is in ode-out", (folder / "ode-out" / "REF-2027-008.json").is_file())
+        prove(terminal, plain)
         terminal.run("Back up", guide.step("Back up", "backup-data\ncp bridge.env"))
         expect("the backup has the record, the log, the referral and the settings",
                all((folder / "backup-data" / name).is_file() for name in ("referrals.sqlite3", "audit.jsonl", "fhir/REF-2027-008.json", "bridge.env")))
