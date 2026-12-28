@@ -2,11 +2,12 @@
 from __future__ import annotations
 
 import json
+import xml.etree.ElementTree as ET
 
 import pytest
 
 from kidney import MESSAGES, REFERRAL, adapter, envelope, need_messages, raw
-from ode_adapter import config, cow, hl7v2, registry
+from ode_adapter import ccda_to_fhir, config, cow, hl7v2, registry
 
 APPOINTMENT = ("NS-APT-20270204-01", "2.999.360.8.2.2")
 
@@ -216,3 +217,10 @@ def test_a_written_visit_has_both_times_or_says_that_one_is_not_known(folder, tm
     (visit,) = (r for r in written if r["resourceType"] == "Appointment")
     assert "start" in visit and "end" not in visit and visit["_end"]["extension"][0]["valueCode"] == "unknown"
     assert not any(k.startswith("_") and k != "_end" for k in visit)
+
+
+@pytest.mark.parametrize("inside, said", [("Plan:<list><item>Extract #19</item><item>Clean</item></list>", "Plan: Extract #19 Clean"),
+                                          ("Loose<paragraph>Next<sup>1</sup>.</paragraph>", "Loose Next1."),
+                                          ("<table><tr><td>Tooth</td><td>19</td></tr></table>", "Tooth 19")])
+def test_blocks_of_a_section_are_words_apart(inside, said):
+    assert ccda_to_fhir._narrative(ET.fromstring(f'<text xmlns="urn:hl7-org:v3">{inside}</text>')) == said
