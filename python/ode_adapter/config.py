@@ -88,23 +88,25 @@ DOC_CONSULTATION_NOTE = "11488-4"     # Consultation Note -> outbound PCC-57 / P
 # --- COW subset (scoped to what 360X supports; see spec/mapping/360x-cow-crosswalk.md) ---
 # Referral-id loop key (system used on ServiceRequest.identifier / Task.identifier).
 SYS_REFERRAL_ID = "urn:ohia:referral-id"
+# HL7's own way to say that a value is not known.
+EXT_ABSENT = "http://hl7.org/fhir/StructureDefinition/data-absent-reason"
 # ODE referral sub-status axis — the granular, 360X-driven progress axis layered on
 # top of Task.status. This is the CodeSystem the ODE contract (openapi.yaml) uses for
 # Task.businessStatus. `received`/`scheduled` are the contract's example codes; the
 # rest are the additional 360X-driven states this bridge tracks.
 COW_BUSINESS_STATUS_SYSTEM = "http://hl7.org/fhir/us/ode/CodeSystem/ode-referral-sub-status"
-COW_BUSINESS_STATUS = {
+COW_BUSINESS_STATUS = {        # the displays are those of the guide: HL7's validator refuses others
     "received":           "Received",
     "scheduled":          "Scheduled",
-    "referral-sent":      "Referral sent",
-    "accepted":           "Accepted by fulfiller",
-    "declined":           "Declined by fulfiller",
-    "pa-approved":        "Prior authorization approved",
-    "appointment-booked": "Appointment booked",
-    "appointment-noshow": "Appointment no-show",
-    "interim-results":    "Interim results available",
-    "outcome-final":      "Final outcome available",
-    "cancelled":          "Cancelled by initiator",
+    "referral-sent":      "Referral Sent",
+    "accepted":           "Accepted",
+    "declined":           "Declined",
+    "pa-approved":        "Prior Authorization Approved",
+    "appointment-booked": "Appointment Booked",
+    "appointment-noshow": "Appointment No-Show",
+    "interim-results":    "Interim Results",
+    "outcome-final":      "Outcome Final",
+    "cancelled":          "Cancelled",
 }
 # --- Reply-content value sets ---
 # Coded decline reasons -> Task.statusReason (PCC-56 decline). Provisional.

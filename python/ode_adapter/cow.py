@@ -91,8 +91,9 @@ def build_cancellation_task(referral_id: str, *, task_ref: str | None,
             "status": "requested", "intent": "order",
             "code": {"coding": [{"system": "http://hl7.org/fhir/CodeSystem/task-code",
                                  "code": "abort"}]}}
-    if task_ref:
-        task["focus"] = {"reference": task_ref}
+    # A referral that is not known here has no address. Its number says which one is meant.
+    task["focus"] = {"reference": task_ref} if task_ref else {
+        "type": "Task", "identifier": {"system": config.SYS_REFERRAL_ID, "value": referral_id}}
     if patient_name:
         task["for"] = {"display": patient_name}
     if requester:
@@ -152,8 +153,9 @@ def build_appointment(referral_id: str, *, status: str,
                       patient_name: str = "", provider: dict | None = None,
                       comment: str | None = None) -> dict:
     """The appointment a PCC-60 message is about. The same appointment id in a later
-    message is the same appointment. 360X often gives no end time: none is made up,
-    although FHIR asks for one on a booked appointment."""
+    message is the same appointment. 360X often gives no end time, and none is made up.
+    FHIR asks for both times or neither, and for both on a visit that is booked. So a time
+    that is not known says so (data-absent-reason)."""
     appt = {"resourceType": "Appointment", "_fullUrl": _urn(),
             "identifier": [{"system": config.SYS_REFERRAL_ID, "value": referral_id}],
             "status": status}
@@ -171,6 +173,10 @@ def build_appointment(referral_id: str, *, status: str,
             appt[name] = value
         else:                           # an instant needs a zone; keep what was said
             comments.append(f"Appointment {name} as sent, without a time zone: {value}")
+    if status != "cancelled" or "start" in appt or "end" in appt:
+        for name in ("start", "end"):
+            if name not in appt:
+                appt[f"_{name}"] = {"extension": [{"url": config.EXT_ABSENT, "valueCode": "unknown"}]}
     if comments:
         appt["comment"] = "\n".join(comments)
     if service_request_ref:

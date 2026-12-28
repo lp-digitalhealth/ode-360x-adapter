@@ -714,7 +714,7 @@ def test_a_cancellation_of_an_unknown_referral_is_written(tmp_path):
     result = adapter(fhir=registry.create("fhir", "file", output_dir=str(tmp_path))).handle_inbound(envelope(folder))
     task = json.loads(next(tmp_path.iterdir()).read_text("utf-8"))["entry"][0]["resource"]
     assert result["action"] == "cancellation_no_episode" and "does not know" in result["loss_notes"][0]
-    assert "focus" not in task and len(task["identifier"]) == 2
+    assert task["focus"]["identifier"] in task["identifier"] and "reference" not in task["focus"] and len(task["identifier"]) == 2
 
 
 # ----------------------------------------------------------------- the interface

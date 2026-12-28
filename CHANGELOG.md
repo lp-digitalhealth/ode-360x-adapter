@@ -1,5 +1,15 @@
 # Changelog
 
+## Next version
+
+### The FHIR of an answer that comes in (#76)
+HL7's validator now also checks what the bridge writes from an answer, a result or a cancellation. In 1.0.0 it had these errors:
+- **Fixed:** a visit without an end time says that the time is not known. FHIR allows both times or neither. No time is made up.
+- **Fixed:** the status of a referral has the names of the ODE guide, for example "Accepted". It was "Accepted by fulfiller". The codes are the same.
+- **Fixed:** the note of a result has the LOINC name "Consult note". "Consultation Note" stands beside it, as text.
+- **Fixed:** a request to cancel a referral that the bridge does not know names the referral by its number. It named nothing.
+- **Fixed:** in the summary of a result, a space stands between two items. The sentences ran together.
+
 ## 1.0.0
 
 The first release with a number. The Python package said 0.1.0 until now, whatever it held. What this version can not do yet

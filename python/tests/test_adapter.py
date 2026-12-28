@@ -474,6 +474,7 @@ def test_reply_pcc60_appointment_writes_booked_appointment():
     assert appt["resourceType"] == "Appointment" and appt["status"] == "booked"
     assert appt["start"] == "2026-07-15T14:00:00Z"
     assert "end" not in appt and r["loss_notes"]           # not given, so not made up
+    assert appt["_end"]["extension"][0]["valueCode"] == "unknown" and "_start" not in appt     # FHIR: both times or neither
 
 
 def test_reply_pcc61_noshow_writes_communication():

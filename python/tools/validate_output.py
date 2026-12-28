@@ -7,7 +7,8 @@ Every referral request of the reference 360X messages (2026-CMS-Connectathon/360
 the bridge with the `file` backend, as the package that is really sent where there is one. Each
 file must have no error. So must a harder, made-up note with the first order (`unlike_the_reference.xml`:
 facts that are over, negated, or partly in a table; the insurance of a parent, a prescriber, and the numbers and names of a plan and a group), alone and with the first order's own note beside it. The referrals that a dentist places are checked too: the example of the
-demo page (read from `node/lib/payloads.js`, so Node.js is needed), and the made-up ones in `PLACED`. A copy broken on purpose must have one: it shows that the guide's own
+demo page (read from `node/lib/payloads.js`, so Node.js is needed), and the made-up ones in `PLACED`. So is what a FHIR server and a folder hold
+after each answer, result and cancellation (`ANSWERS`), also when the bridge does not know the referral. A copy broken on purpose must have one: it shows that the guide's own
 rules were applied, not skipped. The guide must have been built first (`sushi .` in its folder).
 """
 from __future__ import annotations
@@ -18,14 +19,17 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
-sys.path[:0] = [str(HERE.parent)]
+sys.path[:0] = [str(HERE.parent), str(HERE.parent / "tests")]
 
 import ode_adapter.plugins  # noqa: E402,F401
 from ode_adapter import registry  # noqa: E402
 from ode_adapter.engine import Adapter  # noqa: E402
 from ode_adapter.plugins.fhir.file_out import FileBackend  # noqa: E402
+from ode_adapter.plugins.fhir.generic_r4 import GenericR4Backend  # noqa: E402
+from hapi_stand_in import BASE, StandIn  # noqa: E402
 
 PACKAGES = ["hl7.fhir.us.core#6.1.0", "hl7.fhir.uv.cow#1.0.0-ballot"]
 BROKEN = "broken-on-purpose"
@@ -71,6 +75,40 @@ def convert(folder: Path, out: Path) -> None:
     (written,) = (out / folder.name).iterdir()
     written.replace(out / f"{folder.name}.json")
     (out / folder.name).rmdir()
+
+
+# What was received before each answer or cancellation. Alone, the bridge does not know the referral: it writes other notes then.
+ANSWERS = {"04-accept": ["01-request-coded"], "05-appointment-booked": ["01-request-coded", "04-accept"],
+           "06-interim-result": ["01-request-coded", "04-accept"], "07-outcome": ["01-request-coded", "04-accept"],
+           "08a-decline": ["01-request-coded"], "08b-decline-after-accept": ["01-request-coded", "04-accept"],
+           "08c-appointment-rescheduled": ["01-request-coded", "04-accept", "05-appointment-booked"],
+           "08d-appointment-cancelled": ["01-request-coded", "04-accept", "05-appointment-booked"],
+           "08e-no-show": ["01-request-coded", "04-accept", "05-appointment-booked"],
+           "08f-cancel-request": ["01-request-coded", "04-accept"], "08g-cancel-confirmed": ["01-request-coded", "04-accept", "08f-cancel-request"]}
+
+
+def convert_answer(messages: Path, folder: str, before: list[str], out: Path, name: str) -> list[Path]:
+    """What a FHIR server holds after an answer, with the Task as it was changed; and the file of the `file` backend, if it writes one."""
+    def receive(fhir) -> None:
+        adapter = Adapter(fhir=fhir, codec=registry.create("codec", "json-envelope"), outbound=registry.create("transport", "capture"))
+        for message in (*before, folder):
+            adapter.handle_inbound((messages / message / "package.zip").read_bytes())
+
+    server = StandIn()
+    with mock.patch("httpx.Client", server.client):
+        receive(GenericR4Backend(base_url=BASE, dry_run=False))
+    if not server.held:
+        sys.exit(f"the bridge wrote no FHIR from {name}")
+    held = out / f"{name}.json"
+    held.write_text(json.dumps({"resourceType": "Bundle", "type": "collection", "entry": [
+        {"fullUrl": f"{BASE}/{address}", "resource": resource} for address, resource in server.held.items()]}), "utf-8")
+    with tempfile.TemporaryDirectory() as work:
+        receive(FileBackend(output_dir=work))
+        updates = [f for f in sorted(Path(work).iterdir()) if ".update-" in f.name]
+        copies = [out / f"{name}.file-{n}.json" for n, _ in enumerate(updates, 1)]
+        for f, copy in zip(updates, copies):
+            copy.write_bytes(f.read_bytes())
+    return [held, *copies]
 
 
 def convert_harder(folder: Path, out: Path, name: str, *more: dict) -> Path:
@@ -122,6 +160,12 @@ def main() -> int:
     files.append(convert_harder(folders[0], out, "two_notes", {
         "id": "document.xml", "mime_type": "text/xml", "content": (folders[0] / "document.xml").read_text("utf-8")}))
     files += [place(rich, out, name) for name, rich in {"dentist-demo-page": from_the_page(), **PLACED}.items()]
+    published = {f.name for f in messages.iterdir() if f.is_dir() and f not in folders}
+    if published != set(ANSWERS):
+        sys.exit(f"the answers in the reference messages have changed: {sorted(published ^ set(ANSWERS))}")
+    for folder, before in ANSWERS.items():
+        files += convert_answer(messages, folder, before, out, folder)
+        files += convert_answer(messages, folder, [], out, f"{folder}-unknown-referral")
     broken = json.loads(files[0].read_text("utf-8"))
     for e in broken["entry"]:
         if e["resource"]["resourceType"] in ("ServiceRequest", "Task"):
