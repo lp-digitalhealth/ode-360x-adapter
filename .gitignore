@@ -8,6 +8,7 @@ ode-out/
 
 # Python packaging metadata
 *.egg-info/
+dist/
 
 # .NET build output
 [Bb]in/

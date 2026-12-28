@@ -1,10 +1,24 @@
 # Changelog
 
-## Unreleased — the usage guide on Windows and macOS (#69)
+## 1.0.0
+
+The first release with a number. The Python package said 0.1.0 until now, whatever it held. What this version can not do yet
+is in [ARCHITECTURE.md](ARCHITECTURE.md#10-known-limits).
+
+### One download (#72)
+- **New:** the bridge is a download: a Python package, and a container image for each of two kinds of processor. They are on the
+  repository's [releases](https://github.com/lp-digitalhealth/ode-360x-adapter/releases). Git and the source code are no longer needed.
+- **New:** the usage guide says who proves that the bridge works after a change, how a team proposes a change, and when OHIA runs a
+  bridge for the teams.
+- **Changed:** the version stands in one place, `ode_adapter/__init__.py`. A running bridge shows it at `/docs`.
+- **Build:** the files are made once. The guide's commands run on those files, now also with Docker, and the same files go into the release.
+- What the bridge does with a message did not change.
+
+### The usage guide on Windows and macOS (#69)
 - **New:** every build runs the Python commands of `docs/ONBOARDING.md` as written, on Windows (PowerShell 5.1 and 7), macOS and
   Linux (`python/tools/try_guide.py`). All of them worked; no command had to change.
 
-## Unreleased — the FHIR of the dentist's own referral (#66)
+### The FHIR of the dentist's own referral (#66)
 - **Fixed:** the FHIR of a referral that the dentist places passes HL7's validator against the ODE guide. The demo page's
   referral had 19 errors. The referral has its category, a practice is `active`, a diagnosis is on the problem list, and the member number
   has no example address.
@@ -20,7 +34,7 @@
 - **Build:** HL7's validator also checks this FHIR: the demo page's own example, and four made-up referrals.
 - **Packaging:** the licence is an SPDX expression. The build needs setuptools 77.0.3 or later.
 
-## Unreleased — a real FHIR server (#61)
+### A real FHIR server (#61)
 - **Fixed:** with HAPI, a later change (accept, result, cancel) now reaches the referral on the server. The bridge did not
   read where HAPI had stored it. The same for the dentist's own referral, with every FHIR server.
 - **Fixed:** the inbox (`/episodes/{id}/inbox`) shows the referral, the answers and their results. With HAPI it was empty.
@@ -38,7 +52,7 @@
   change the status there by hand.
 - **New:** the build runs the bridge against a real HAPI server.
 
-## Unreleased — the dentist's own referral (#63)
+### The dentist's own referral (#63)
 - **Fixed:** a referral that the dentist places can be sent as a real package. `rendering_provider.organization_oid` in
   `/ode/referral` takes the OID of the doctor's practice.
 - **Fixed:** the package is made before the FHIR is written. What is refused leaves nothing behind.
@@ -50,7 +64,7 @@
 - **New:** a loss note at once if a doctor's referral gives no OID for a practice or for its number: no answer can be packed.
 - **Demo page:** "To be seen by" takes the place of "Priority".
 
-## Unreleased — whose message is this? (#64)
+### Whose message is this? (#64)
 - **Fixed:** an answer is compared with its own document, and an answer or a later message with the referral: number, date of
   birth, name and sex. Before, only the number was compared. A corrected referral can not replace one about somebody else.
 - **New:** "Check the patient" notes, where the receiver reads them, for what the bridge can not compare: a letter, a PDF, an
@@ -58,7 +72,7 @@
 - **Fixed:** if two practices use the same referral number, the one that is meant can be answered: by the Task's identifier with
   the practice's OID, or by `practice` in `/ode/appointment-event`. A Task that names another practice is refused.
 
-## Unreleased — a usage guide and an architecture document (#60)
+### A usage guide and an architecture document (#60)
 - **New:** `docs/ONBOARDING.md`, for the team that owns the bridge, a practice system that sends 360X and a dental system
   that receives FHIR. `docs/bridge.env.example` holds the settings to start with.
 - **Rewritten:** `ARCHITECTURE.md`: parts, the way of each message, what is stored, installation, security, failures and decisions.
@@ -66,7 +80,7 @@
 - **Known faults, now written down, not fixed:** with HAPI, later status changes and the inbox do not work (#61); a referral that the dentist
   places can not be sent as a real package (#63).
 
-## Unreleased — a code of an unknown system (#56)
+### A code of an unknown system (#56)
 - **Fixed, Python:** a referral from the dental intake form labelled a diagnosis code as ICD-10-CM when it did not know the
   code's system, also SNOMED CT sent as `http://snomed.info/sct`. The same happened with services (CPT) and medications
   (RxNorm). A system is now known by its short name, its address or its OID. A code whose system is not known is not sent
@@ -75,24 +89,24 @@
   only if it is written like one, such as `K13.79`. `D7140` as a service is no longer called CPT.
 - **Fixed, demo page:** the page does the same in the 360X messages that it builds.
 
-## Unreleased — the guide's new version (#54)
+### The guide's new version (#54)
 - **Build:** the bridge's output is checked against the guide with US Core profiles for people and organizations.
 - **Specification:** a medication can be a `MedicationRequest` or a `MedicationStatement`, and a receiver looks in both. Provenance
   is recommended, not required.
 
-## Unreleased — medicines in a medication list (#57)
+### Medicines in a medication list (#57)
 - **Fixed, Python:** an answer that held only a medication list (`List`) left out the medicines on it, and only a loss note
   said so. The bridge now reads them from the FHIR server.
 - **Python:** the doctor reads when a medicine on the list could not be read, was taken off the list or is known only by its
   name, and that a list without any medicine does not by itself say that the patient takes none. A list's own title is shown.
 - A list with another code, such as medicines to avoid, is not read as medicines that the patient takes: it stays in a loss note.
 
-## Unreleased — the guide's new version (#52)
+### The guide's new version (#52)
 - **Build:** the bridge's output is checked against the guide as merged on 2026-12-26.
 - **Specification:** a dentist's diagnosis is text, kept as written. A SNOMED CT code beside it is optional. SNODENT is not
   asked for, and ICD-10-CM is not asked of a dentist for a dental diagnosis. A medical condition keeps its ICD-10-CM code.
 
-## Unreleased — more for US Core (#50)
+### More for US Core (#50)
 - **Python:** a practice's own NPI is carried, and the prescriber of a drug with the date, if the sender names one.
 - **Python:** the name of an insurance group and the number of a plan are carried.
 - **Fixed, Python:** the number of an insurance group was also given as its name.
@@ -102,7 +116,7 @@
   referral's patient, and was sent. It is refused now. One other word gives a loss note.
 - **Build:** tests against `ohia-test-data` with the practices' NPIs.
 
-## Unreleased — answers that go back to the doctor (#48)
+### Answers that go back to the doctor (#48)
 - **Fixed, Python:** a procedure that was not done, or was entered in error, was sent as if it was done.
 - **Fixed, Python:** problems, medications, allergies, reports, orders and most findings were left out of the answer
   without a word. Every result is now one line of text with its status, date, notes and other details.
@@ -112,15 +126,15 @@
 - **Python:** a referral that is declined without a reason gives a loss note. A code and its explanation are both sent.
 - **Python:** no appointment can be booked on a cancelled or declined referral, or end before it starts.
 
-## Unreleased — .NET and Java refuse 360X messages (#44)
+### .NET and Java refuse 360X messages (#44)
 - **Changed, .NET and Java:** both refuse every 360X message with the reason, and their READMEs say so at the top.
   The .NET host answers `501`. The Python bridge is the one to use.
 
-## Unreleased — a cancellation that could not be finished (#32)
+### A cancellation that could not be finished (#32)
 - **Fixed, Python:** if the FHIR server fails after a cancellation is confirmed, the same answer can be given again.
   The bridge then closes the Task and the ServiceRequest, and sends no second 360X message.
 
-## Unreleased — every note in a package, and the order field by field (#43)
+### Every note in a package, and the order field by field (#43)
 - **Python:** every C-CDA in a package is read, not only the first. Each problem, medication and allergy says which
   note it is from. What two notes say in exactly the same way is carried once; a loss note says where they do not agree.
   An older note is named as older, and keeps its own medication list with its own date.
@@ -134,14 +148,14 @@
 - **Spec:** `spec/mapping/v2-to-fhir.md` shows, for each field of the order, what HL7's guide says and what we do.
 - **Build:** tests against `ohia-test-data` `84ce0df`, where no referral says "urgent".
 
-## Unreleased — how long a referral is kept (#40)
+### How long a referral is kept (#40)
 - The Docker setup and the setup steps offer `ODE_ADAPTER_STORE_KEEP_DAYS`. The default stays 90 days.
 - **Python:** a value that is not a number of days stops the bridge with a message that names the setting.
 
-## Unreleased — the license (#39)
+### The license (#39)
 - The license is Apache 2.0. The `LICENSE` file said CC0, while the README and the packages said Apache 2.0.
 
-## Unreleased — what an order says about time and language (#37)
+### What an order says about time and language (#37)
 - **Changed, Python:** the date to be seen by tells how urgent a referral is, as 360X says. A priority flag in the
   order (`TQ1-9`) is passed on as written, and is no longer turned into a FHIR priority.
 - **Changed, Python:** the loss notes say when an order has no date to be seen by, not when it has no priority.
@@ -153,17 +167,17 @@
 - **Fixed, Python:** a date of birth that was not in HL7's form was dropped without a word.
 - **Fixed, Python:** a time that does not exist, such as 25:60, is no longer written.
 
-## Unreleased — the insured person (#35)
+### The insured person (#35)
 - **Fixed, Python:** a child on a parent's insurance was written as the parent. `IN1-17` and FHIR's
   `Coverage.relationship` look from opposite sides.
 - **Python:** an insured person who is not the patient is carried with name and date of birth, as HL7's *v2 to FHIR* says.
 - **File output:** later files of a second practice with the same referral number carry the practice in their name.
 
-## Unreleased — an audit log (#33)
+### An audit log (#33)
 - **Python:** one line for each thing the bridge did, with IDs, result and SHA-256, and no clinical content
   (`ODE_ADAPTER_AUDIT_FILE`). What can not be logged is not done.
 
-## Unreleased — what the bridge keeps (#30)
+### What the bridge keeps (#30)
 - **Python:** a small record of each referral, in an SQLite file. The bridge can answer a referral after a restart.
 - **Changed:** the bridge no longer keeps the message, the FHIR or the loss notes. The loss notes are in the answer
   only. `GET /episodes/{id}/inbox` reads from the FHIR server or the file; in a dry run it is empty.
@@ -177,26 +191,26 @@
 - A referral that the dental side places is refused, before anything is sent, if it has no number or one that
   another practice's referral has.
 
-## Unreleased — newest reference messages
+### Newest reference messages
 - **Build:** tests against `ohia-test-data` `25d6583`, where every NPI is a safe test number.
 
-## Unreleased — more of what a note says (#26)
+### More of what a note says (#26)
 - **Fixed (clinical), Python:** an allergy that the note marks as inactive was shown as active. An end date still to
   come was read as over when the note's time has no zone. A priority became a second diagnosis or allergy.
 - **Python:** severity, criticality, directions, reason, dose ranges, timing, body site, comments, and who recorded
   an entry are carried, as HL7's *C-CDA on FHIR* 2.0.0 says. What is not read is named in the loss notes.
 - A record marked `nullified` is not carried.
 
-## Unreleased — Python only (documents)
+### Python only (documents)
 - Owner decision: the bridge is Python. .NET and Java are out of scope and stay in the repository as they were.
   .NET still builds the older messages, which are not correct 360X; Java builds none.
 
-## Unreleased — a sender signs in (#18)
+### A sender signs in (#18)
 - **Python:** `POST /360x/inbound` needs `Authorization: Bearer <token>`, the value of
   `ODE_ADAPTER_INBOUND_TOKEN`. Without that setting every push is refused.
 - The demo page, the stub sender and `docker/docker-compose.yml` send it.
 
-## Unreleased — real packages in, valid ODE files out (#16)
+### Real packages in, valid ODE files out (#16)
 - **Python:** `xdm-zip` reads and writes the 360X package; `POST /360x/inbound` takes
   `application/zip`. A referral request converts from any form a practice sends: coded, text
   sections, or (marked as not standard 360X) a PDF, a text block or a plain letter. The original is
@@ -205,7 +219,7 @@
 - **`file` backend:** one transaction Bundle for each referral.
 - **Build:** HL7's FHIR validator checks these files against the ODE guide (job `fhir-output`).
 
-## Unreleased — the messages follow 360X (#13)
+### The messages follow 360X (#13)
 - **Python:** the HL7 v2 messages now follow 360X Rev. 1.2. Every status is an `OSU^O51` told apart
   by ORC-1 and ORC-5; the first answer is PCC-55; the referral id carries its authority and sits in
   `SCH-26` for appointments; every message names the patient; appointments can be moved and
@@ -219,18 +233,18 @@
   message about a referral it has no request for.
 - The demo page sends the same messages. .NET is unchanged and still sends the old ones; Java sends none.
 
-## Unreleased — the build fails when a test fails (#12)
+### The build fails when a test fails (#12)
 - **Build:** the three jobs no longer end in `|| true`. Python installs the `arex` extra and
   `pyjwt`, without which 33 tests broke and six test files were skipped. The Java and .NET tests
   now run.
 
-## Unreleased — profile names and ARex wording
+### Profile names and ARex wording
 - **Python and .NET:** the bridge no longer names `ode-dental-procedure` or
   `ode-perio-observation`. The ODE guide does not define them. The resources are unchanged.
 - **ARex:** the name is *Attachment Reference Exchange*. The draft does define a signing form
   (FHIR Canonical JSON); the bridge still does not check signatures and still says so.
 
-## Unreleased — ARex attachments and the `ohia-test-server` backend (#2)
+### ARex attachments and the `ohia-test-server` backend (#2)
 - **Spec:** `spec/mapping/attachments.md` now moves attachments by ARex (draft v0.2.0)
   instead of a CDex `$submit-attachment` push; the bridge is both an ARex content
   consumer and a content server. New `spec/contract/ohia-test-server.md`; new
@@ -243,7 +257,7 @@
 - **.NET:** the same pieces. 237 checks pass. Engine attachment handling is not built.
 - Nothing was run against the live test server; see each language's `STATUS.md`.
 
-## Unreleased — earlier changes not previously recorded here
+### Earlier changes not previously recorded here
 Entries added afterwards from the git history (commits `10e5b0e`, `0d6942d`,
 `567f6d1`, `3482bdb`); the test counts are the ones those commits state.
 - **Symmetric / bidirectional adapter** (`10e5b0e`): dental-initiated referrals
