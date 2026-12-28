@@ -51,7 +51,7 @@ curl.exe -fsSL -o bridge.env https://github.com/lp-digitalhealth/ode-360x-adapte
 Add-Content bridge.env ("ODE_ADAPTER_INBOUND_TOKEN=" + (python -c "import secrets; print(secrets.token_hex(32))"))
 ```
 
-The command after the download makes a new random token. With Docker and no Python, put 64 random characters there yourself. Open `bridge.env` and set your practice's name and OID. For a first test, the example values work.
+The command after the download makes a new random token. With Docker and no Python, the token stays empty: write 64 random characters after `ODE_ADAPTER_INBOUND_TOKEN=` yourself. Open `bridge.env` and set your practice's name and OID. For a first test, the example values work.
 
 ### Start it with Python
 
@@ -610,4 +610,4 @@ python -c "import json; [print({k: v for k, v in json.loads(line).items() if k i
 
 **What was tried.** On every change, GitHub runs this guide's commands as written ([try_guide.py](../python/tools/try_guide.py)), on the files that go into the release. With Python: on Windows (Windows PowerShell 5.1 and PowerShell 7), macOS and Linux. It installs, sends the sample, accepts it, sends a result, agrees to a cancellation, refers a patient, puts a backup back, updates and goes back. On Windows it starts with scripts disabled, as on a new computer. With Docker: on Linux, with both kinds of processor. It installs, sends the sample, copies the files out, backs up, restores, changes the token, updates and goes back. There is only one version yet, so there the update and the way back use the same image under another number.
 
-**Not tried:** Docker on Windows and macOS, an appointment (no example is in this guide), pressing Ctrl+C on Windows, and a person who follows the guide.
+**Not tried:** Docker on Windows and macOS, an appointment (no example is in this guide), and pressing Ctrl+C on Windows. No person outside the project has followed the guide yet: that is what a Connectathon is for.

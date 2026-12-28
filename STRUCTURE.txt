@@ -51,7 +51,7 @@ WHERE EVERYTHING GOES (repo root = ode-360x-adapter/)
     src/test/java/net/oralhealthalliance/ode/
   node/                              dual-persona demo UI (server.js, lib/payloads.js, public/)
 
-  docs/                              ONBOARDING.md (usage guide), bridge.env.example,
+  docs/                              ONBOARDING.md (usage guide), INSTALL_PRESENTATION.md, bridge.env.example,
                                      fhir-servers.md, running-a-fhir-server.md
   docker/                            Dockerfile.python, docker-compose.yml
   wiki/Home.md
