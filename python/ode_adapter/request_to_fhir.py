@@ -1378,7 +1378,8 @@ class _Request:
             self.loss += media_handler(media, {
                 "referral_id": self.referral_id, "patient_url": self.patient, "service_request_url": self.sr_url,
                 "service_request": sr, "task": task, "entries": self.entries})
-        self.loss.append("360X has no place for the billing rail or the inextricable linkage: neither is stated here.")
+        self.loss.append("The 360X format cannot say which benefit pays (dental or medical), or whether the dental care is tied to a covered medical "
+                         "treatment. Ask the practice if you need to know.")
         task["note"] = [{"authorString": "360X bridge", "text": "How the bridge read this referral:\n"
                          + "\n".join(f"- {x}" for x in self.loss)}]
         self.add(sr)
