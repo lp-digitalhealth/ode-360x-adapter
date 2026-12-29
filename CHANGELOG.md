@@ -1,5 +1,11 @@
 # Changelog
 
+## Next version
+
+### A note in plain words
+- **Changed:** the note that stands in every referral no longer speaks of a "billing rail" and an "inextricable linkage". It says that the
+  360X format cannot tell which benefit pays, or whether the dental care is tied to a covered medical treatment.
+
 ## 1.0.1
 
 ### The tester proves that a bridge works (#78)

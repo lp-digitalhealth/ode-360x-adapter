@@ -173,6 +173,8 @@ def test_text_request_is_text_and_says_so():
         assert len(found) == count
         assert all(set(r[element]) == {"text"} and "no code" in r["note"][0]["text"] for r in found)
     listed = " ".join(result["loss_notes"])
+    # a practice reads this note on a page, so it is in plain words
+    assert "which benefit pays (dental or medical)" in listed and "billing rail" not in listed and "inextricable" not in listed
     assert all(x in listed for x in ("Not coded by the sender", "Clopidogrel (Plavix)", "Long-term insulin use"))
     assert "Not coded by the sender" in one(b, "Task")["note"][0]["text"]
 
