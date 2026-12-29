@@ -483,7 +483,7 @@ This prints the notes, on every system (on Linux and macOS without the environme
 python -c "import json; print(*json.load(open('answer.json', encoding='utf-8'))['loss_notes'], sep='\n')"
 ```
 
-The first time you send the sample, there is one. It says that the 360X format cannot tell which benefit pays, or whether the dental care is tied to a covered medical treatment. It is in every referral, and there is nothing to do.
+The first time you send the sample, there is one: `The 360X format cannot say which benefit pays (dental or medical), or whether the dental care is tied to a covered medical treatment. Ask the practice if you need to know.` It is in every referral, and there is nothing to do.
 
 ---
 
