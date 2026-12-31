@@ -469,7 +469,7 @@ Some practices send only the document. The bridge takes that as a new referral, 
 
 | What the v2 message would say | Where the bridge reads it |
 |---|---|
-| That it is a referral | The document is a Referral Note (`57133-1`), or it has a Patient Referral Act that is still open. Anything else is refused, and a consultation note always: it can be the answer to a referral, and that needs its message |
+| That it is a referral | The document is a Referral Note (`57133-1`), or it has a Patient Referral Act that is still open under Reason for Referral. Anything else is refused, and a consultation note always: it can be the answer to a referral, and that needs its message |
 | The referral's number, and who gave it | The `id` of the Patient Referral Act. Without one, the document's own `setId` or `id`, and `loss_notes` says so |
 | The patient | `recordTarget`. A name and a patient number are required |
 | The two practices | The author's practice, and the information recipient's. If the document gives no OID for the second, answers name this bridge's own |

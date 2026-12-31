@@ -118,10 +118,11 @@ def main_note(trees: list) -> int:
 
 def who_asks_whom(root) -> tuple:
     """(author, recipient) of a document that has no order to say it. A device can stand first as an author, and one who only
-    gets a copy (TRC) as a recipient."""
+    gets a copy (TRC) as a recipient. If no author is a person, it is the first one with an organization."""
     authors = root.findall("v3:author/v3:assignedAuthor", NS)
     recipients = [r for r in root.findall("v3:informationRecipient", NS) if r.get("typeCode") != "TRC"]
-    return (next((a for a in authors if a.find("v3:assignedPerson", NS) is not None), None),
+    return (next((a for a in authors if a.find("v3:assignedPerson", NS) is not None),
+                 next((a for a in authors if a.find("v3:representedOrganization", NS) is not None), None)),
             next((r.find("v3:intendedRecipient", NS) for r in recipients), None))
 
 

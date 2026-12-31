@@ -85,7 +85,7 @@ class XdmZipCodec(IheCodec):
                 documents.append(XdmDocument(uri, mime, data))
         if len(messages) > 1:
             raise ValueError(f"a 360X package has one HL7 v2 message; this one has {len(messages)}")
-        lost = [n for n, data in files.items() if data.lstrip(b"\xef\xbb\xbf\r\n ").startswith(b"MSH|") or n.upper().endswith(".HL7")]
+        lost = [n for n, data in files.items() if data.lstrip(b"\xef\xbb\xbf\x0b\t\r\n ").startswith((b"MSH|", b"FHS|", b"BHS|")) or n.upper().endswith(".HL7")]
         if messages and not messages[0].strip() or not messages and lost:
             raise ValueError(f"a 360X package has one HL7 v2 message; this one has a file for it ({posixpath.basename((lost or ['?'])[0])}) that is empty, "
                              f"or that METADATA.XML does not call {V2_MIME}")

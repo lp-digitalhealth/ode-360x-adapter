@@ -194,6 +194,9 @@ class Adapter:
                            f"{self.config.organization_oid}.")
         if alone:
             told = v2.told + told + (["It takes the place of a document received before with the same number."] if known else [])
+            if known:                                    # a file has no addresses: the ones on record stay
+                env.sender_direct_address = env.sender_direct_address or known.sender_direct_address
+                env.recipient_direct_address = env.recipient_direct_address or known.recipient_direct_address
         loss_notes: list[str] = []
         handler = attachments.InboundAttachmentHandler(
             self.config, self.publisher, getattr(self.publisher, "registry", None))

@@ -17,7 +17,9 @@ from .xdm import InboundEnvelope, XdmDocument
 
 REFERRAL_ACT = "2.16.840.1.113883.10.20.22.4.140"       # C-CDA: Patient Referral Act
 REASON_FOR_REFERRAL = "42349-1"
-CONSULTATION_NOTE = "11488-4"                           # what a consultant writes back
+# (template, LOINC code). A practice may use the code of its specialty instead, such as 57134-9, so the template counts too.
+REFERRAL_NOTE = "2.16.840.1.113883.10.20.22.1.14", config.DOC_REFERRAL_NOTE
+CONSULTATION_NOTE = "2.16.840.1.113883.10.20.22.1.4", config.DOC_CONSULTATION_NOTE      # what a consultant writes back
 
 
 def is_document(raw) -> bool:
@@ -48,14 +50,13 @@ class DocumentRequest:
         if not any(t is not None for t in trees):
             raise ValueError("there is no HL7 v2 message and no C-CDA: the bridge can not tell whose referral this is")
         numbers = {i: _asked(t) for i, t in enumerate(trees) if t is not None}
-        asks = [i for i, t in enumerate(trees) if t is not None and _code(t) != CONSULTATION_NOTE
-                and (_code(t) == config.DOC_REFERRAL_NOTE or numbers[i] is not None)]
+        asks = [i for i in numbers if _is(trees[i], REFERRAL_NOTE)] or [
+            i for i in numbers if numbers[i] is not None and not _is(trees[i], CONSULTATION_NOTE)]
         if not asks:
             kinds = ", ".join(_kind(t) for t in trees if t is not None)
             raise ValueError(f"the document came without an HL7 v2 message, and does not ask for a referral ({kinds}). "
                              "A referral is a Referral Note, or has a Patient Referral Act. The answer to a referral needs its message")
-        first = main_note(trees)
-        self.main = first if first in asks else asks[0]
+        self.main = main_note([t if i in asks else None for i, t in enumerate(trees)])
         root = trees[self.main]
         self.told = ["This referral came as a document alone, without an HL7 v2 order. Who asks, who is asked and the referral's number are "
                      "read from the document."]
@@ -94,6 +95,10 @@ def _code(root) -> str | None:
     return code.get("code") if code is not None else None
 
 
+def _is(root, kind: tuple[str, str]) -> bool:
+    return _code(root) == kind[1] or any(t.get("root") == kind[0] for t in root.findall("v3:templateId", NS))
+
+
 def _kind(root) -> str:
     code = root.find("v3:code", NS)
     return (code.get("displayName") or code.get("code") if code is not None else None) or "no document code"
@@ -101,14 +106,11 @@ def _kind(root) -> str:
 
 def _asked(root) -> set | None:
     """The numbers of the referrals that the document asks for: an empty set if they have none, None if it asks for none.
-    A referral that is only mentioned, over, or not wanted does not count. What stands under Reason for Referral goes first."""
-    def acts(where) -> list:
-        return [a for a in where.iterfind(".//v3:act", NS) if any(t.get("root") == REFERRAL_ACT for t in a.findall("v3:templateId", NS))
-                and a.get("moodCode") in ("INT", "RQO") and a.get("negationInd") != "true"
-                and (a.find("v3:statusCode", NS) is None or a.find("v3:statusCode", NS).get("code") in (None, "active", "new", "held"))]
-
-    reasons = [s for s in root.iterfind(".//v3:section", NS) if _code(s) == REASON_FOR_REFERRAL]
-    found = [a for s in reasons for a in acts(s)] or acts(root)
+    It asks under Reason for Referral. A referral in a plan or a history can be to somebody else; one that is over or not wanted does not count."""
+    found = [a for s in root.iterfind(".//v3:section", NS) if _code(s) == REASON_FOR_REFERRAL
+             for a in s.iterfind(".//v3:act", NS) if any(t.get("root") == REFERRAL_ACT for t in a.findall("v3:templateId", NS))
+                and a.get("moodCode") in ("INT", "RQO") and a.get("negationInd") not in ("true", "1")
+             and (a.find("v3:statusCode", NS) is None or a.find("v3:statusCode", NS).get("code") in (None, "active", "new", "held"))]
     return {n for a in found if (n := next(filter(None, map(_id, a.findall("v3:id", NS))), None))} if found else None
 
 

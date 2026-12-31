@@ -255,7 +255,8 @@ def repack(folder: str, change) -> bytes:
 
 
 @pytest.mark.parametrize("old, new", [(b'moodCode="INT"', b'moodCode="EVN"'), (b'<statusCode code="active"/>', b'<statusCode code="completed"/>'),
-                                      (b'<act classCode="PCPR"', b'<act negationInd="true" classCode="PCPR"')])
+                                      (b'<act classCode="PCPR"', b'<act negationInd="true" classCode="PCPR"'),
+                                      (b'<act classCode="PCPR"', b'<act negationInd="1" classCode="PCPR"')])
 def test_a_referral_that_is_only_mentioned_gives_no_number(old, new):
     mentioned = act().replace(old, new, 1).replace(REFERRAL.encode(), b"CARDIO-9")
     assert mentioned != act().replace(REFERRAL.encode(), b"CARDIO-9")
@@ -263,7 +264,7 @@ def test_a_referral_that_is_only_mentioned_gives_no_number(old, new):
     assert request_of(text.replace(act(), act() + mentioned)).referral_id == REFERRAL
     only = request_of(text.replace(act(), mentioned))
     assert only.referral_id != "CARDIO-9" and any("gives no referral number" in x for x in only.told)
-    summary = text.replace(b'code="57133-1"', b'code="34133-9"', 1).replace(act(), mentioned)
+    summary = text.replace(b'code="57133-1"', b'code="34133-9"', 1).replace(b"22.1.14", b"22.1.2").replace(act(), mentioned)
     with pytest.raises(ValueError, match="does not ask for a referral"):
         request_of(summary)
 
@@ -316,3 +317,51 @@ def test_two_patients_are_refused():
 def test_a_document_in_utf_16():
     text = document("01-request-coded").decode("utf-8").replace('encoding="UTF-8"', 'encoding="UTF-16"')
     assert adapter().handle_inbound(text.encode("utf-16"))["referral_id"] == REFERRAL
+
+
+def plan() -> bytes:
+    """A summary whose plan has an open referral to somebody else."""
+    text = document("01-request-coded").replace(act(), b"").replace(b'code="57133-1"', b'code="34133-9"', 1).replace(b"22.1.14", b"22.1.2")
+    return text.replace(b"</structuredBody>", b'<component><section><code code="18776-5" codeSystem="2.16.840.1.113883.6.1"/><title>Plan</title><text>Cardiology</text>'
+                        + act().replace(REFERRAL.encode(), b"CARDIO-9") + b"</section></component></structuredBody>")
+
+
+def test_a_referral_to_somebody_else_in_a_plan_is_not_the_dentists():
+    assert b"CARDIO-9" in plan()
+    with pytest.raises(ValueError, match="does not ask for a referral"):
+        request_of(plan())
+    assert request_of(document("01-request-coded"), plan()).referral_id == REFERRAL
+    beside = request_of(document("03b-request-pdf-in-ccda"), plan())
+    assert beside.main == 0 and "CARDIO" not in beside.referral_id and any("gives no referral number" in x for x in beside.told)
+
+
+def test_an_author_that_is_only_a_device_still_names_the_practice():
+    text = document("01-request-coded")
+    person = re.search(rb"<assignedPerson>.*?</assignedPerson>", text[text.index(b"<author>"):], re.S)[0]
+    changed = text.replace(person, b"<assignedAuthoringDevice><softwareName>Records</softwareName></assignedAuthoringDevice>", 1)
+    assert changed != text
+    a = adapter()
+    bundle = a.handle_inbound(changed)["bundle"]
+    assert "The Kidney and Hypertension Center" in {o["name"] for o in of(bundle, "Organization")}
+    assert a.store.get(REFERRAL, ORDER_OID).context.initiator.oid == "2.999.360.8.1"
+
+
+def test_the_code_of_a_specialty_is_still_a_referral_or_a_consultation():
+    dental = document("01-request-coded").replace(b'code="57133-1"', b'code="57134-9"', 1).replace(act(), b"")
+    assert request_of(dental).patient
+    answer = document("07-outcome").replace(b'code="11488-4"', b'code="34099-2"', 1)
+    reason = document("01-request-coded")
+    section = next(s for s in re.findall(rb"<component>\s*<section.*?</section>\s*</component>", reason, re.S) if b"42349-1" in s and act() in s)
+    with pytest.raises(ValueError, match="does not ask for a referral"):
+        request_of(answer.replace(b"</structuredBody>", section + b"</structuredBody>"))
+
+
+def test_a_corrected_file_keeps_the_addresses():
+    a = adapter()
+    a.handle_inbound(document("01-request-coded"))
+    ep = a.store.get(REFERRAL, ORDER_OID)
+    ep.sender_direct_address, ep.recipient_direct_address = "kidney@x", "dental@y"
+    a.store.save(ep)
+    a.handle_inbound(document("01-request-coded").replace(b"in more than three years", b"in more than four years"))
+    ep = a.store.get(REFERRAL, ORDER_OID)
+    assert (ep.sender_direct_address, ep.recipient_direct_address) == ("kidney@x", "dental@y")
