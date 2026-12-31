@@ -79,15 +79,19 @@ class XdmZipCodec(IheCodec):
             if size and size != str(len(data)) or digest and digest.lower() != hashlib.sha1(data).hexdigest():
                 raise ValueError(f"{uri} is not the file that METADATA.XML describes: size or hash differs")
             mime = entry.get("mimeType") or ""
-            if "hl7-v2" in mime:
+            if "hl7-v2" in mime.lower():
                 messages.append(data)
             else:
                 documents.append(XdmDocument(uri, mime, data))
         if len(messages) > 1:
             raise ValueError(f"a 360X package has one HL7 v2 message; this one has {len(messages)}")
+        lost = [n for n, data in files.items() if data.lstrip(b"\xef\xbb\xbf\r\n ").startswith(b"MSH|") or n.upper().endswith(".HL7")]
+        if messages and not messages[0].strip() or not messages and lost:
+            raise ValueError(f"a 360X package has one HL7 v2 message; this one has a file for it ({posixpath.basename((lost or ['?'])[0])}) that is empty, "
+                             f"or that METADATA.XML does not call {V2_MIME}")
         package = meta.find(".//rim:RegistryPackage", RIM)
         return InboundEnvelope(
-            direct_message_id="", transaction="", hl7v2=_v2_text(messages[0]) if messages else "", documents=documents,
+            direct_message_id="", transaction="", hl7v2=_v2_text(messages[0]) if messages else "", documents=documents, documents_alone=not messages,
             submission_set_id=_external(package, "XDSSubmissionSet.uniqueId"),
             sender_direct_address=_address(_slot(package, "authorTelecommunication", deep=True)),
             recipient_direct_address=_address(_slot(package, "intendedRecipient")))

@@ -11,6 +11,8 @@ import pytest
 from kidney import MESSAGES, REFERRAL, adapter, envelope, need_messages, package
 from ode_adapter import app as app_module, registry
 from ode_adapter.config import SYS_REFERRAL_ID
+from ode_adapter.document_request import DocumentRequest
+from ode_adapter.xdm import InboundEnvelope, XdmDocument
 
 ORDER_OID = "2.999.360.8.1.2"
 
@@ -92,7 +94,7 @@ def test_the_version_set_names_a_document_through_its_corrections():
     corrected = re.sub(rb'<id root="[^"]+"/>', b'<id root="11111111-2222-4333-8444-555555555555"/>', in_set, count=1)
     assert a.handle_inbound(in_set)["referral_id"] == "S-1"
     again = a.handle_inbound(corrected)
-    assert again["referral_id"] == "S-1" and any("takes the place" in x for x in again["loss_notes"])
+    assert again["referral_id"] == "S-1" and any("takes the place of a document" in x for x in again["loss_notes"])
 
 
 def test_the_same_document_again_writes_nothing():
@@ -122,11 +124,12 @@ def test_what_can_not_be_told_apart_is_refused():
 
 def test_a_file_that_only_a_person_can_read_needs_a_message():
     with pytest.raises(ValueError, match="no HL7 v2 message and no C-CDA"):
-        adapter().handle_inbound(envelope("03c-request-plain-letter") | {"hl7v2": ""})
+        DocumentRequest([XdmDocument("letter.txt", "text/plain", b"Dear Dr. Okafor")])
 
 
 def test_another_patient_under_the_same_number_is_refused():
-    a = adapter("01-request-coded")
+    a = adapter()
+    a.handle_inbound(document("01-request-coded"))
     other = document("01-request-coded").replace(b"KHC-0061142", b"KHC-0000001").replace(b"<family>Brooks", b"<family>Other").replace(b'"19680912"', b'"19700101"')
     with pytest.raises(ValueError, match="different patients"):
         a.handle_inbound(other)
@@ -168,3 +171,148 @@ def test_over_http(monkeypatch):
     assert ok.status_code == 200 and ok.json()["referral_id"] == REFERRAL
     refused = send(document("07-outcome"))
     assert refused.status_code == 422 and "does not ask for a referral" in refused.json()["detail"]
+
+
+# ---- what must not be taken for a new referral ------------------------------------------------------------
+
+ACT = re.compile(rb'<entry><act classCode="PCPR".*?</act></entry>', re.S)
+
+
+def act() -> bytes:
+    return ACT.search(document("01-request-coded"))[0]
+
+
+def documents(*files: bytes) -> InboundEnvelope:
+    return InboundEnvelope("", "", "", "", "", "", [XdmDocument(f"{n}.xml", "text/xml", f) for n, f in enumerate(files)], documents_alone=True)
+
+
+def request_of(*files: bytes) -> DocumentRequest:
+    return DocumentRequest(documents(*files).documents)
+
+
+def test_an_answer_that_repeats_the_referral_is_not_a_new_one():
+    note = document("07-outcome")
+    with_act = note.replace(b"</text></section>", b"</text>" + act() + b"</section>", 1)
+    assert with_act != note
+    a = adapter("01-request-coded")
+    before = a.store.all()
+    with pytest.raises(ValueError, match="does not ask for a referral"):
+        a.handle_inbound(with_act)
+    assert a.store.all() == before
+
+
+def test_a_document_can_not_take_over_the_dentists_own_referral():
+    a = adapter()
+    a.handle_inbound(document("01-request-coded"))
+    ep = a.store.get(REFERRAL, ORDER_OID)
+    ep.initiated_by = "dental"
+    a.store.save(ep)
+    with pytest.raises(ValueError, match="was placed by this practice"):
+        a.handle_inbound(document("01-request-coded"))
+
+
+def test_after_its_order_the_document_changes_nothing():
+    a = adapter("01-request-coded")
+    before = a.store.get(REFERRAL, ORDER_OID)
+    assert a.handle_inbound(document("01-request-coded"))["action"] == "already_received"
+    with pytest.raises(ValueError, match="came with an HL7 v2 order before"):
+        a.handle_inbound(document("01-request-coded").replace(b"in more than three years", b"in more than four years"))
+    after = a.store.get(REFERRAL, ORDER_OID)
+    assert (after.context, after.task_id, after.sender_direct_address) == (before.context, before.task_id, "kidney@x")
+
+
+def test_the_order_after_the_document_adds_the_date():
+    a = adapter()
+    a.handle_inbound(document("01-request-coded"))
+    done = a.handle_inbound(envelope("01-request-coded"))
+    assert of(done["bundle"], "ServiceRequest")[0]["occurrencePeriod"] == {"end": "2027-02-16"}
+
+
+@pytest.mark.parametrize("mime", [b"text/plain", b"application/edi-hl7", b"application/octet-stream"])
+def test_a_message_under_another_name_is_not_a_missing_one(mime):
+    renamed = repack("01-request-coded", lambda name, data: data.replace(b"x-application/hl7-v2+er7", mime) if name.endswith("METADATA.XML") else data)
+    with pytest.raises(ValueError, match="does not call"):
+        adapter().handle_inbound(renamed)
+
+
+def test_the_type_of_the_message_in_capitals_is_the_same_type():
+    capitals = repack("01-request-coded", lambda name, data: data.replace(b"hl7-v2+er7", b"HL7-V2+ER7") if name.endswith("METADATA.XML") else data)
+    assert not any("without an HL7 v2 order" in x for x in adapter().handle_inbound(capitals)["loss_notes"])
+
+
+def test_an_envelope_that_lost_its_message_is_refused():
+    for lost in ("", None):
+        with pytest.raises((ValueError, TypeError, AttributeError)):
+            adapter().handle_inbound(envelope("01-request-coded") | {"hl7v2": lost})
+
+
+def repack(folder: str, change) -> bytes:
+    out = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(package(folder))) as old, zipfile.ZipFile(out, "w") as new:
+        for name in old.namelist():
+            new.writestr(name, change(name, old.read(name)))
+    return out.getvalue()
+
+
+@pytest.mark.parametrize("old, new", [(b'moodCode="INT"', b'moodCode="EVN"'), (b'<statusCode code="active"/>', b'<statusCode code="completed"/>'),
+                                      (b'<act classCode="PCPR"', b'<act negationInd="true" classCode="PCPR"')])
+def test_a_referral_that_is_only_mentioned_gives_no_number(old, new):
+    mentioned = act().replace(old, new, 1).replace(REFERRAL.encode(), b"CARDIO-9")
+    assert mentioned != act().replace(REFERRAL.encode(), b"CARDIO-9")
+    text = document("01-request-coded")
+    assert request_of(text.replace(act(), act() + mentioned)).referral_id == REFERRAL
+    only = request_of(text.replace(act(), mentioned))
+    assert only.referral_id != "CARDIO-9" and any("gives no referral number" in x for x in only.told)
+    summary = text.replace(b'code="57133-1"', b'code="34133-9"', 1).replace(act(), mentioned)
+    with pytest.raises(ValueError, match="does not ask for a referral"):
+        request_of(summary)
+
+
+def test_a_number_that_says_it_is_unknown_is_none():
+    text = document("01-request-coded")
+    unknown = text.replace(b'<id root="2.999.360.8.1.2" extension="REF-2027-008"/>', b'<id root="2.16.840.1.113883.4.6" extension="N/A" nullFlavor="UNK"/>')
+    assert any("gives no referral number" in x for x in request_of(unknown).told)
+    patient = b'<id root="2.999.360.8.1.1" extension="KHC-0061142"/>'
+    also = text.replace(patient, b'<id root="2.999.5" extension="UNKNOWN" nullFlavor="UNK"/><id root="2.16.840.1.113883.4.1" extension="999-88-7777"/>' + patient)
+    pid = request_of(also).patient
+    assert "UNKNOWN" not in pid and "7777" not in pid and "KHC-0061142" in pid
+    practice = text.replace(b'<representedOrganization><id root="2.999.360.8.1"/>', b'<representedOrganization><id root="2.16.840.1.113883.4.6" nullFlavor="UNK"/>', 1)
+    assert practice != text and request_of(practice).sender.oid == ""
+
+
+def test_a_device_or_a_copy_is_not_who_asks_or_who_is_asked():
+    text = document("01-request-coded")
+    device = (b'<author><time value="20270202"/><assignedAuthor><id root="1.2.3"/><assignedAuthoringDevice><softwareName>Records</softwareName></assignedAuthoringDevice>'
+              b'<representedOrganization><id root="1.2.3"/><name>A Vendor</name></representedOrganization></assignedAuthor></author>')
+    copy = (b'<informationRecipient typeCode="TRC"><intendedRecipient><receivedOrganization><id root="2.999.70"/><name>Family Doctors</name></receivedOrganization>'
+            b'</intendedRecipient></informationRecipient>')
+    changed = text.replace(b"<author>", device + b"<author>", 1).replace(b"<informationRecipient>", copy + b"<informationRecipient>", 1)
+    got = request_of(changed)
+    assert (got.sender.name, got.orderer.family, got.receiver.name) == ("The Kidney and Hypertension Center", "Voss", "Northside Health Center")
+    bundle = adapter().handle_inbound(changed)["bundle"]
+    names = {o["name"] for o in of(bundle, "Organization")}
+    assert names == {"The Kidney and Hypertension Center", "Northside Health Center"} and "requester" in of(bundle, "ServiceRequest")[0]
+
+
+def test_several_documents_are_asked_together():
+    note, summary = document("03b-request-pdf-in-ccda"), document("01-request-coded").replace(b'code="57133-1"', b'code="34133-9"', 1).replace(act(), b"")
+    a = adapter()
+    a.codec.unpack = lambda raw: documents(note, summary)
+    done = a.handle_inbound({})
+    assert done["event"] == "request" and len(of(done["bundle"], "Condition")) == 5 and len(of(done["bundle"], "DocumentReference")) >= 2
+    one = document("01-request-coded")
+    assert request_of(one.replace(act(), b""), one).referral_id == REFERRAL
+    with pytest.raises(ValueError, match="more than one referral"):
+        request_of(one, one.replace(REFERRAL.encode(), b"REF-2"))
+
+
+def test_two_patients_are_refused():
+    text = document("01-request-coded")
+    target = re.search(rb"<recordTarget>.*?</recordTarget>", text, re.S)[0]
+    with pytest.raises(ValueError, match="more than one patient"):
+        request_of(text.replace(target, target + target.replace(b"KHC-0061142", b"KHC-222")))
+
+
+def test_a_document_in_utf_16():
+    text = document("01-request-coded").decode("utf-8").replace('encoding="UTF-8"', 'encoding="UTF-16"')
+    assert adapter().handle_inbound(text.encode("utf-16"))["referral_id"] == REFERRAL

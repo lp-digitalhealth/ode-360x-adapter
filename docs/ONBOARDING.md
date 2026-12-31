@@ -469,7 +469,7 @@ Some practices send only the document. The bridge takes that as a new referral, 
 
 | What the v2 message would say | Where the bridge reads it |
 |---|---|
-| That it is a referral | The document is a Referral Note (`57133-1`), or it has a Patient Referral Act. Anything else is refused: a consultation note can be the answer to a referral, and that needs its message |
+| That it is a referral | The document is a Referral Note (`57133-1`), or it has a Patient Referral Act that is still open. Anything else is refused, and a consultation note always: it can be the answer to a referral, and that needs its message |
 | The referral's number, and who gave it | The `id` of the Patient Referral Act. Without one, the document's own `setId` or `id`, and `loss_notes` says so |
 | The patient | `recordTarget`. A name and a patient number are required |
 | The two practices | The author's practice, and the information recipient's. If the document gives no OID for the second, answers name this bridge's own |
@@ -477,6 +477,8 @@ Some practices send only the document. The bridge takes that as a new referral, 
 | The date to be seen by | **Nowhere.** No date is made up. `loss_notes` tells the dentist to read the note or ask |
 
 The dentist's answers go back as real 360X packages, with a v2 message. A practice that can not read them needs a phone call.
+
+A document alone can correct one that came alone before. It can not correct a referral that came with an order, because the date would be lost, nor one that the dentist placed: those are refused.
 
 **Correct a referral** by sending it again with the same number, before the dentist accepts it. With files, the new one replaces the first. With a FHIR server the new one is stored beside the first, and the bridge closes the first. After an accept, call the dental practice.
 

@@ -135,7 +135,7 @@ class Adapter:
         env = document_request.envelope(raw) if document_request.is_document(raw) else codec.unpack(raw)
         if env.transaction and env.transaction not in state_machine.TRANSACTIONS:
             raise ValueError(f"Unsupported inbound transaction: {env.transaction}")
-        alone = not env.hl7v2 and bool(env.documents)
+        alone = env.documents_alone
         v2 = document_request.DocumentRequest(env.documents) if alone else hl7v2.parse(env.hl7v2)
         event = v2.event
         for name, what in (("PID", "patient"), ("ORC", "order")):
@@ -168,8 +168,14 @@ class Adapter:
         referral_id = v2.referral_id
         known = self.store.get(referral_id, v2.referral_authority)
         known = known if known and known.context else None
-        received = fingerprint(v2.raw)
-        if known and known.received_sha256 == received:   # the same message again: nothing new to write
+        received, documents = fingerprint(v2.raw), document_request.fingerprint_of(env.documents)
+        if alone and known and known.initiated_by == "dental":
+            raise ValueError(f"referral {referral_id} was placed by this practice. A document alone can not answer it: send it with its HL7 v2 message")
+        same = known and (known.received_sha256 == received or alone and known.documents_sha256 == documents)
+        if alone and known and not known.came_alone and not same:
+            raise ValueError(f"referral {referral_id} came with an HL7 v2 order before. A document alone can not correct it, because the date to be seen by "
+                             "and the insurance would be lost: send it with its order")
+        if same:                                          # the same message again: nothing new to write
             known.note("PCC-55 received again; nothing changed")
             self.store.save(known)
             self._close_replaced(known)                      # if the FHIR server failed to do it the first time
@@ -187,13 +193,12 @@ class Adapter:
             v2.told.append(f"The document gives no OID for {v2.receiver.name or 'the practice that is asked'}. Answers name this bridge's own, "
                            f"{self.config.organization_oid}.")
         if alone:
-            told = v2.told + told + (["It takes the place of a referral received before with the same number. If that one gave a date to be "
-                                      "seen by, or insurance, this one may not have it: compare the two."] if known else [])
+            told = v2.told + told + (["It takes the place of a document received before with the same number."] if known else [])
         loss_notes: list[str] = []
         handler = attachments.InboundAttachmentHandler(
             self.config, self.publisher, getattr(self.publisher, "registry", None))
         bundle = request_to_fhir.transform_request(
-            env.documents, referral_id=referral_id, v2=None if alone else v2, media_handler=handler,
+            env.documents, referral_id=referral_id, v2=None if alone else v2, main=v2.main if alone else None, media_handler=handler,
             loss_notes=loss_notes, told=told)
         loss_notes += _missing_oids(v2, "ask the sender to send it again with the OID", IN_A_DOCUMENT if alone else IN_AN_ORDER)
         _stamp_provenance(bundle)
@@ -216,7 +221,7 @@ class Adapter:
             recipient_direct_address=env.recipient_direct_address,
             task_id=task_id, service_request_id=sr_id, status="requested",
             business_status="referral-sent", initiated_by="medical",
-            context=v2.context(), received_sha256=received, file=written,
+            context=v2.context(), received_sha256=received, documents_sha256=documents, came_alone=alone, file=written,
             loss_count=len(loss_notes), manifest_ids=list(handler.manifest_ids),
             receipt_id=receipt.get("id") if receipt else None,
             history=list(known.history) if known else [], **replaced)

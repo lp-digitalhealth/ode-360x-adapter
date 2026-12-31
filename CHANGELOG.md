@@ -5,8 +5,10 @@
 ### A C-CDA without a v2 message (#82)
 - **New:** the bridge takes a referral that is a C-CDA alone: the file itself, or a package that holds only documents. The number, the patient
   and the practices are read from the document. It makes up no date to be seen by, and tells the dentist that there was no order.
-- A document that does not ask for a referral, such as a consultation note, is refused without its message.
-- What the bridge does with a package that has a v2 message did not change.
+- A document that does not ask for a referral is refused without its message, and a consultation note always.
+- A document alone can not replace a referral that came with an order, or one that the dentist placed.
+- A package whose v2 message is empty, or has another type in `METADATA.XML`, is still refused: a message that got lost is not a document alone.
+- **Changed for every C-CDA:** an `id` with a `nullFlavor` (it says that the number is unknown) is not used as a number any more.
 
 ### A note in plain words
 - **Changed:** the note that stands in every referral no longer speaks of a "billing rail" and an "inextricable linkage". It says that the

@@ -87,17 +87,18 @@ NOT_CODED = "Text as the sender wrote it. The sender gave no code, and the bridg
 
 def transform_request(documents: list[XdmDocument], *, referral_id: str,
                       v2: V2Message | None = None, media_handler=None,
-                      loss_notes: list[str] | None = None, told: list[str] = ()) -> dict:
+                      loss_notes: list[str] | None = None, told: list[str] = (), main: int | None = None) -> dict:
     """The Bundle. What could not be carried is appended to `loss_notes`, and written on the Task.
-    `told`: what the caller already has to say there.
+    `told`: what the caller already has to say there. `main`: which document is the referral note, if the caller knows.
 
     `media_handler(media, ctx)` delivers images embedded in the document (default: inline)."""
     if not documents:
         raise ValueError("PCC-55 came with no document: a referral needs a note or a letter")
     trees = [parse_cda(d.content) if "xml" in d.mime_type else None for d in documents]
-    notes, main = [i for i, t in enumerate(trees) if t is not None], main_note(trees)
+    alone = main is not None
+    notes, main = [i for i, t in enumerate(trees) if t is not None], main if alone else main_note(trees)
     request = _Request(referral_id, v2, trees[main], documents[main],
-                       [(trees[i], documents[i]) for i in notes if i != main])
+                       [(trees[i], documents[i]) for i in notes if i != main], alone)
     request.loss[:0] = told
     for i, doc in enumerate(documents):
         request.attach(doc, trees[i], main=i == main)
@@ -115,10 +116,19 @@ def main_note(trees: list) -> int:
     return max(named, key=lambda i: _date(trees[i].find("v3:effectiveTime", NS)) or "", default=(with_sections or notes or [0])[0])
 
 
+def who_asks_whom(root) -> tuple:
+    """(author, recipient) of a document that has no order to say it. A device can stand first as an author, and one who only
+    gets a copy (TRC) as a recipient."""
+    authors = root.findall("v3:author/v3:assignedAuthor", NS)
+    recipients = [r for r in root.findall("v3:informationRecipient", NS) if r.get("typeCode") != "TRC"]
+    return (next((a for a in authors if a.find("v3:assignedPerson", NS) is not None), None),
+            next((r.find("v3:intendedRecipient", NS) for r in recipients), None))
+
+
 class _Request:
     def __init__(self, referral_id: str, v2: V2Message | None, root, document: XdmDocument,
-                 others: list[tuple] = ()):
-        self.referral_id, self.v2, self.root = referral_id, v2, root
+                 others: list[tuple] = (), alone: bool = False):
+        self.referral_id, self.v2, self.root, self.alone = referral_id, v2, root, alone
         self.entries: list[dict] = []
         self.loss: list[str] = []           # for people: what is not in a structured field
         self.notes: list[str] = []          # ServiceRequest.note: the sender's own text
@@ -351,8 +361,9 @@ class _Request:
         find = lambda path: self.root.find(path, NS) if self.root is not None else None
         orderer = self.v2.orderer if self.v2 else None
         sender, receiver = (self.v2.sender, self.v2.receiver) if self.v2 else (Party(), Party())
-        author = _read_person(find(".//v3:author/v3:assignedAuthor"), "assignedPerson",
-                              "representedOrganization")
+        wrote, reads = (find(".//v3:author/v3:assignedAuthor"), find(".//v3:informationRecipient/v3:intendedRecipient")
+                        ) if not self.alone else who_asks_whom(self.root)
+        author = _read_person(wrote, "assignedPerson", "representedOrganization")
         if orderer and orderer.other_id:
             self.loss.append(f"The number of {orderer.display() or 'the orderer'} ({orderer.other_id}) is not a US NPI: not carried."
                              if not _social_security(self.v2.get("ORC", 12)) and not _social_security(self.v2.get("OBR", 16)) else
@@ -365,8 +376,7 @@ class _Request:
         self.author, org = self._person(author, orderer if same else None, sender)
         self.requester, self.practice = (self.author, org) if same else self._person(
             _read_person(None, "", ""), orderer, sender)
-        reader = _read_person(find(".//v3:informationRecipient/v3:intendedRecipient"),
-                              "informationRecipient", "receivedOrganization")
+        reader = _read_person(reads, "informationRecipient", "receivedOrganization")
         self.performer, _ = self._person(reader, None, receiver)
 
     def _person(self, who: dict, xcn: Provider | None, party: Party) -> tuple[str | None, str | None]:
@@ -1775,7 +1785,7 @@ def _read_person(el, person: str, organization: str) -> dict:
     if el is None:
         return out
     for i in el.findall("v3:id", NS):
-        if i.get("root") == NPI_OID and i.get("extension"):
+        if i.get("root") == NPI_OID and i.get("extension") and not i.get("nullFlavor"):
             out["npi"] = i.get("extension")
     name = el.find(f"v3:{person}/v3:name", NS)
     if name is not None:
@@ -1788,8 +1798,10 @@ def _read_person(el, person: str, organization: str) -> dict:
     out["contact"] = _contact(el)
     org = el.find(f"v3:{organization}", NS)
     if org is not None:
-        number = next((i.get("root") for i in org.findall("v3:id", NS) if i.get("root") and not i.get("extension")), "")
-        npi = next((i.get("extension") for i in org.findall("v3:id", NS) if i.get("root") == NPI_OID and i.get("extension")), "")
+        number = next((i.get("root") for i in org.findall("v3:id", NS) if i.get("root") and not i.get("extension")
+                       and not i.get("nullFlavor")), "")
+        npi = next((i.get("extension") for i in org.findall("v3:id", NS) if i.get("root") == NPI_OID and i.get("extension")
+                    and not i.get("nullFlavor")), "")
         out["org"] = {"name": _text(org.find("v3:name", NS)), "oid": number, "npi": npi, "contact": _contact(org)}
     return out
 
