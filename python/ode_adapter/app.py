@@ -1,6 +1,7 @@
 """FastAPI app — the two faces of the 360/ODE Adapter.
 
-  POST /360x/inbound     accept an inbound 360X message: an XDM package (ZIP) or a JSON envelope.
+  POST /360x/inbound     accept an inbound 360X message: an XDM package (ZIP), a C-CDA
+                         by itself, or a JSON envelope.
                          Needs the shared token (ODE_ADAPTER_INBOUND_TOKEN)
   POST /ode/task-event   accept an ODE Native Task change, emit outbound 360X
   GET  /episodes         the record the bridge keeps of each referral
@@ -124,10 +125,11 @@ def plugins() -> dict:
 
 @app.post("/360x/inbound", openapi_extra={"requestBody": {"required": True, "content": {
     "application/zip": {"schema": {"type": "string", "format": "binary"}},
+    "application/xml": {"schema": {"type": "string"}},
     "application/json": {"schema": {"type": "object"}}}}})
 async def inbound_360x(request: Request) -> dict:
     """One 360X message: the XDM package itself (application/zip), or its content as a JSON
-    envelope (application/json)."""
+    envelope (application/json). Or a referral that is a C-CDA alone (application/xml)."""
     _signed_in(request)           # before the body is read
     body = b""
     async for chunk in request.stream():

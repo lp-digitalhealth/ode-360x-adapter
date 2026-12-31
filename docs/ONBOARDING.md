@@ -453,7 +453,7 @@ The tests run from the source code: `pip install -e ".[server,fhir,arex,dev]"` a
 | | |
 |---|---|
 | One `IHE_XDM/<folder>/METADATA.XML`, and no more than 200 files | It names every file. If it gives a size and a hash (SHA-1), they must be right |
-| Exactly one HL7 v2 message | Type `x-application/hl7-v2+er7` in `METADATA.XML` |
+| One HL7 v2 message | Type `x-application/hl7-v2+er7` in `METADATA.XML`. Only a new referral can come without it: [below](#a-c-cda-without-a-v2-message) |
 | In a referral: at least one document | A C-CDA with codes or text, a PDF, or a letter. The [sample folder](https://github.com/lp-digitalhealth/ohia-test-data/tree/main/2026-CMS-Connectathon/360x) has an example of each; the plain letter is there without a package |
 | The referral's number, and who gave it | `ORC-2`, or `SCH-26` in an appointment. Use the same number in every message about it |
 | The OID of both practices | `MSH-4` and `MSH-6`. Without them, and the OID of who gave the referral number, the referral is accepted, but the dentist's answer can not be packed. The bridge says so in `loss_notes` when the referral comes in |
@@ -462,6 +462,23 @@ The tests run from the source code: `pip install -e ".[server,fhir,arex,dev]"` a
 | In a time of an appointment | A time zone. Without one the time is not carried, and a note says so |
 
 What counts is the HL7 message. All messages that the bridge knows are in [transactions.md](../spec/mapping/transactions.md).
+
+#### A C-CDA without a v2 message
+
+Some practices send only the document. The bridge takes that as a new referral, in two ways: the C-CDA file itself as the body of the `POST` (`Content-Type: application/xml`), or an XDM package that holds a C-CDA and no v2 message.
+
+| What the v2 message would say | Where the bridge reads it |
+|---|---|
+| That it is a referral | The document is a Referral Note (`57133-1`), or it has a Patient Referral Act that is still open under Reason for Referral. Anything else is refused, and a consultation note always: it can be the answer to a referral, and that needs its message |
+| The referral's number, and who gave it | The `id` of the Patient Referral Act. Without one, the document's own `setId` or `id`, and `loss_notes` says so |
+| The patient | `recordTarget`. A name and a patient number are required |
+| The two practices | The author's practice, and the information recipient's. If the document gives no OID for the second, answers name this bridge's own |
+| The insurance | Its words are in `ServiceRequest.note`. There is no `Coverage` |
+| The date to be seen by | **Nowhere.** No date is made up. `loss_notes` tells the dentist to read the note or ask |
+
+The dentist's answers go back as real 360X packages, with a v2 message. A practice that can not read them needs a phone call.
+
+A document alone can correct one that came alone before. It can not correct a referral that came with an order, because the date would be lost, nor one that the dentist placed: those are refused.
 
 **Correct a referral** by sending it again with the same number, before the dentist accepts it. With files, the new one replaces the first. With a FHIR server the new one is stored beside the first, and the bridge closes the first. After an accept, call the dental practice.
 
@@ -591,6 +608,9 @@ The usual causes of a **422**:
 | `an XDM package has one METADATA.XML` | It must be at `IHE_XDM/<folder>/METADATA.XML` |
 | `size or hash differs` | A file was changed after `METADATA.XML` was written. Make the package again |
 | `is not a 360X status`, `not a 360X message` | Compare `MSH-9`, `ORC-1` and `ORC-5` with [transactions.md](../spec/mapping/transactions.md) |
+| `does not ask for a referral` | A document came without its v2 message, and it is not a referral. Send the message with it |
+| `no HL7 v2 message and no C-CDA` | A PDF or a letter alone does not say whose it is in a way that a system can read. Send it with a v2 message, or inside a C-CDA |
+| `does not say who the patient is` | A C-CDA alone needs the patient's name and number in `recordTarget` |
 | `carries no referral id` | Fill `ORC-2`, or `SCH-26` in an appointment |
 | `came with no document` | A referral needs a note or a letter |
 | `are about different patients` | The message, its note and the referral on record do not name the same patient. Nothing was written. **Stop, and find out which one is right** |

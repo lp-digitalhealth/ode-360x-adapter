@@ -22,13 +22,14 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 from urllib.parse import quote
 
-from . import (answer_text, attachments, ccda_to_fhir, cow, fhir_to_ccda, hl7v2, referral_fhir,
+from . import (answer_text, attachments, ccda_to_fhir, cow, document_request, fhir_to_ccda, hl7v2, referral_fhir,
                registry, request_to_fhir, state_machine)
 from .audit import AuditLog, NotAudited, NotRecorded, audited, fingerprint, where
 from .capability_links import CapabilityLinks, LinkExpired, LinkInvalid
 from .config import (APPOINTMENT_TYPES, DECLINE_REASONS, NOSHOW_REASONS, SYS_NPI, SYS_REFERRAL_ID, Settings,
                      settings as _global_settings)
 from .ccda_to_fhir import parse_cda
+from .document_request import DocumentRequest
 from .ports import (BackendError, ContentFetcher, ContentPublisher, FhirBackend, IheCodec,
                     IheOutboundTransport)
 from .stores import CorrelationStore, Directory, Episode, SqliteStore
@@ -127,16 +128,18 @@ class Adapter:
     def handle_inbound(self, raw: bytes | str | dict) -> dict:
         """Read one 360X message. What it means is taken from the HL7 v2 message, not from
         the transaction name on the envelope: the same `OSU^O51` can be PCC-55 to PCC-59.
-        A real XDM package (a ZIP) is always recognized, whatever codec is configured."""
+        A real XDM package (a ZIP) is always recognized, whatever codec is configured. So is a C-CDA by itself:
+        without a v2 message, a document can be a new referral and nothing else."""
         zipped = isinstance(raw, bytes) and raw[:2] == b"PK"
         codec = registry.create("codec", "xdm-zip") if zipped else self.codec
-        env = codec.unpack(raw)
+        env = document_request.envelope(raw) if document_request.is_document(raw) else codec.unpack(raw)
         if env.transaction and env.transaction not in state_machine.TRANSACTIONS:
             raise ValueError(f"Unsupported inbound transaction: {env.transaction}")
-        v2 = hl7v2.parse(env.hl7v2)
+        alone = env.documents_alone
+        v2 = document_request.DocumentRequest(env.documents) if alone else hl7v2.parse(env.hl7v2)
         event = v2.event
         for name, what in (("PID", "patient"), ("ORC", "order")):
-            if len(v2.segments.get(name, [])) > 1:
+            if not alone and len(v2.segments.get(name, [])) > 1:
                 raise ValueError(f"the message names more than one {what}; a 360X message is about one referral")
         self.audit.about(referral_id=v2.referral_id, authority=v2.referral_authority, event=event,
                          message_id=v2.control_id, direct_message_id=env.direct_message_id,
@@ -160,12 +163,19 @@ class Adapter:
                     self.store.save(ep)
         return result
 
-    def _inbound_referral_request(self, env: InboundEnvelope, v2: hl7v2.V2Message) -> dict:
+    def _inbound_referral_request(self, env: InboundEnvelope, v2: hl7v2.V2Message | DocumentRequest) -> dict:
+        alone = isinstance(v2, DocumentRequest)
         referral_id = v2.referral_id
         known = self.store.get(referral_id, v2.referral_authority)
         known = known if known and known.context else None
-        received = fingerprint(v2.raw)
-        if known and known.received_sha256 == received:   # the same message again: nothing new to write
+        received, documents = fingerprint(v2.raw), document_request.fingerprint_of(env.documents)
+        if alone and known and known.initiated_by == "dental":
+            raise ValueError(f"referral {referral_id} was placed by this practice. A document alone can not answer it: send it with its HL7 v2 message")
+        same = known and (known.received_sha256 == received or alone and known.documents_sha256 == documents)
+        if alone and known and not known.came_alone and not same:
+            raise ValueError(f"referral {referral_id} came with an HL7 v2 order before. A document alone can not correct it, because the date to be seen by "
+                             "and the insurance would be lost: send it with its order")
+        if same:                                          # the same message again: nothing new to write
             known.note("PCC-55 received again; nothing changed")
             self.store.save(known)
             self._close_replaced(known)                      # if the FHIR server failed to do it the first time
@@ -177,14 +187,23 @@ class Adapter:
         if known and (known.accepted or known.cancellation or known.status not in ("requested", "received")):
             raise ValueError(f"referral {referral_id} is already under way ({known.business_status or known.status}): "
                              "a new request with the same number would put it back to the start")
-        told = _same_patient_as_before(known.context.patient, v2) if known else []
+        told = _same_patient_as_before(known.context.patient, v2.patient if alone else v2) if known else []
+        if alone and not v2.receiver.oid:            # the practice that is asked is the one that this bridge answers for
+            v2.receiver.oid = self.config.organization_oid
+            v2.told.append(f"The document gives no OID for {v2.receiver.name or 'the practice that is asked'}. Answers name this bridge's own, "
+                           f"{self.config.organization_oid}.")
+        if alone:
+            told = v2.told + told + (["It takes the place of a document received before with the same number."] if known else [])
+            if known:                                    # a file has no addresses: the ones on record stay
+                env.sender_direct_address = env.sender_direct_address or known.sender_direct_address
+                env.recipient_direct_address = env.recipient_direct_address or known.recipient_direct_address
         loss_notes: list[str] = []
         handler = attachments.InboundAttachmentHandler(
             self.config, self.publisher, getattr(self.publisher, "registry", None))
         bundle = request_to_fhir.transform_request(
-            env.documents, referral_id=referral_id, v2=v2, media_handler=handler,
+            env.documents, referral_id=referral_id, v2=None if alone else v2, main=v2.main if alone else None, media_handler=handler,
             loss_notes=loss_notes, told=told)
-        loss_notes += _missing_oids(v2, "ask the sender to send it again with the OID")
+        loss_notes += _missing_oids(v2, "ask the sender to send it again with the OID", IN_A_DOCUMENT if alone else IN_AN_ORDER)
         _stamp_provenance(bundle)
 
         _say_whose(_produced(bundle), referral_id, v2.referral_authority)
@@ -205,7 +224,7 @@ class Adapter:
             recipient_direct_address=env.recipient_direct_address,
             task_id=task_id, service_request_id=sr_id, status="requested",
             business_status="referral-sent", initiated_by="medical",
-            context=v2.context(), received_sha256=received, file=written,
+            context=v2.context(), received_sha256=received, documents_sha256=documents, came_alone=alone, file=written,
             loss_count=len(loss_notes), manifest_ids=list(handler.manifest_ids),
             receipt_id=receipt.get("id") if receipt else None,
             history=list(known.history) if known else [], **replaced)
@@ -1035,7 +1054,7 @@ def _compare_patient(patient: str | None, v2: hl7v2.V2Message, documents: list[X
     return list(dict.fromkeys(told))
 
 
-def _same_patient_as_before(patient: str, v2: hl7v2.V2Message) -> list[str]:
+def _same_patient_as_before(patient: str, v2: hl7v2.V2Message | str) -> list[str]:
     """A corrected referral takes the place of the first. It may correct the patient's birth date or name,
     but it can not be about somebody else."""
     before, now = (request_to_fhir.patient_to_compare(x) for x in (patient, v2))
@@ -1259,15 +1278,19 @@ def _how_soon(rich: dict | None) -> tuple[dict | None, list[str]]:
     return rich, told + [f"The word \"{word}\" was not sent. The date {day.iso} tells the doctor how soon."]
 
 
-def _missing_oids(v2: hl7v2.V2Message, what_to_do: str) -> list[str]:
+IN_AN_ORDER = ("MSH-4", "MSH-6", "ORC-2")
+IN_A_DOCUMENT = ("the author's practice", "the information recipient", "the Patient Referral Act")
+
+
+def _missing_oids(v2: hl7v2.V2Message | DocumentRequest, what_to_do: str, places: tuple = IN_AN_ORDER) -> list[str]:
     """360X names both practices, and who gave the referral's number, by OID. Without them no correct package can be made."""
     told = "The referral gives no OID for {}. 360X requires it. Without it, no message about this referral can be packed correctly for sending (XDM): {}."
-    missing = [what for what, oid in (("the practice that sends it (MSH-4)", v2.sender.oid),
-                                      ("the practice that receives it (MSH-6)", v2.receiver.oid)) if not _is_oid(oid)]
+    missing = [what for what, oid in ((f"the practice that sends it ({places[0]})", v2.sender.oid),
+                                      (f"the practice that receives it ({places[1]})", v2.receiver.oid)) if not _is_oid(oid)]
     out = [told.format(", or for ".join(missing), what_to_do)] if missing else []
     if not _is_oid(v2.referral_authority):
         # The number and who gave it name the referral: with an OID added, it would come in as a second one.
-        out.append(told.format("who gave the referral its number (ORC-2)", "ask the sender how to answer. If they send it again with "
+        out.append(told.format(f"who gave the referral its number ({places[2]})", "ask the sender how to answer. If they send it again with "
                                "the OID, it comes in as a second referral, and this one has to be declined or cancelled"))
     return out
 

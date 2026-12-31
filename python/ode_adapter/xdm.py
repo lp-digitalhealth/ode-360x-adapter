@@ -1,4 +1,4 @@
-"""The 360X package, unpacked: one HL7 v2 message and the documents sent with it.
+"""The 360X package, unpacked: one HL7 v2 message and the documents sent with it. Or documents alone (document_request.py).
 
 A codec (plugins/ihe) produces and consumes these. `xdm-zip` reads and writes the real IHE XDM
 ZIP file; `json-envelope` takes the same content as JSON, from a front end that has already
@@ -45,6 +45,7 @@ class InboundEnvelope:
     transaction: str                       # as the sender labels it; may be empty
     hl7v2: str                             # the workflow v2 message: this decides
     documents: list[XdmDocument] = field(default_factory=list)
+    documents_alone: bool = False          # sent without a v2 message, on purpose: a message that got lost is not that
 
     @classmethod
     def from_dict(cls, d: dict) -> "InboundEnvelope":

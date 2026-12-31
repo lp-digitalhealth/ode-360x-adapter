@@ -56,6 +56,9 @@ class Episode:
     # SHA-256 of the request as received, to know it when it comes again; how many loss notes
     # its answer had; and the file written for it.
     received_sha256: str | None = None
+    # A document that came without an order (document_request.py), and the documents of a request, to know them when they come again.
+    came_alone: bool = False
+    documents_sha256: str | None = None
     loss_count: int = 0
     file: str | None = None
     # What every later 360X message repeats: ids, patient, the two practices.

@@ -242,7 +242,7 @@ def _build_patient(role, *, demographics: bool = True) -> dict:
         return res
     # Social security numbers are not needed to treat a referral: they stay in the document.
     ids = [i for i in role.findall("v3:id", NS)
-           if i.get("extension") and i.get("root") and i.get("root") != SSN_OID]
+           if i.get("extension") and i.get("root") and i.get("root") != SSN_OID and not i.get("nullFlavor")]
     if ids:
         res["identifier"] = [{"system": oid_system(i.get("root")), "value": i.get("extension")}
                              for i in ids]
