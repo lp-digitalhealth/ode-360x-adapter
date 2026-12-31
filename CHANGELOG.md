@@ -2,6 +2,12 @@
 
 ## Next version
 
+### A C-CDA without a v2 message (#82)
+- **New:** the bridge takes a referral that is a C-CDA alone: the file itself, or a package that holds only documents. The number, the patient
+  and the practices are read from the document. It makes up no date to be seen by, and tells the dentist that there was no order.
+- A document that does not ask for a referral, such as a consultation note, is refused without its message.
+- What the bridge does with a package that has a v2 message did not change.
+
 ### A note in plain words
 - **Changed:** the note that stands in every referral no longer speaks of a "billing rail" and an "inextricable linkage". It says that the
   360X format cannot tell which benefit pays, or whether the dental care is tied to a covered medical treatment.

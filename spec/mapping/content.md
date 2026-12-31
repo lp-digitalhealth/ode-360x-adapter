@@ -40,6 +40,11 @@ Python: `python/ode_adapter/request_to_fhir.py`. Tested with the reference messa
 | C-CDA with text in its sections | `text` only, one resource for each line | "no code" in `note`, and in the loss notes |
 | C-CDA around a text block or a PDF | none; the text goes to `ServiceRequest.note`, a PDF is attached and not read | "Not standard 360X" |
 | A plain letter or PDF beside the order | the same | "Not standard 360X" |
+| A C-CDA alone, without an order | as above, by the kind of C-CDA | "came as a document alone", and no date to be seen by |
+
+**A C-CDA without an order** (`python/ode_adapter/document_request.py`). Only a new referral can come this way: the document is a Referral Note (57133-1) or has a
+Patient Referral Act (`2.16.840.1.113883.10.20.22.4.140`). The referral's number is the act's `id`; else the document's `setId`; else its `id`.
+Requester and performer come from `author` and `informationRecipient`.
 
 **More than one C-CDA in a package**
 

@@ -83,11 +83,11 @@ class XdmZipCodec(IheCodec):
                 messages.append(data)
             else:
                 documents.append(XdmDocument(uri, mime, data))
-        if len(messages) != 1:
+        if len(messages) > 1:
             raise ValueError(f"a 360X package has one HL7 v2 message; this one has {len(messages)}")
         package = meta.find(".//rim:RegistryPackage", RIM)
         return InboundEnvelope(
-            direct_message_id="", transaction="", hl7v2=_v2_text(messages[0]), documents=documents,
+            direct_message_id="", transaction="", hl7v2=_v2_text(messages[0]) if messages else "", documents=documents,
             submission_set_id=_external(package, "XDSSubmissionSet.uniqueId"),
             sender_direct_address=_address(_slot(package, "authorTelecommunication", deep=True)),
             recipient_direct_address=_address(_slot(package, "intendedRecipient")))

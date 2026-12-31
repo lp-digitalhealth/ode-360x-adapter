@@ -95,11 +95,7 @@ def transform_request(documents: list[XdmDocument], *, referral_id: str,
     if not documents:
         raise ValueError("PCC-55 came with no document: a referral needs a note or a letter")
     trees = [parse_cda(d.content) if "xml" in d.mime_type else None for d in documents]
-    # The referral note: the newest C-CDA that calls itself one, else the first with sections, else the first, else the first file.
-    notes = [i for i, t in enumerate(trees) if t is not None]
-    with_sections = [i for i in notes if trees[i].find("v3:component/v3:structuredBody", NS) is not None]
-    named = [i for i in with_sections if trees[i].find(f"v3:code[@code='{config.DOC_REFERRAL_NOTE}']", NS) is not None]
-    main = max(named, key=lambda i: _date(trees[i].find("v3:effectiveTime", NS)) or "", default=(with_sections or notes or [0])[0])
+    notes, main = [i for i, t in enumerate(trees) if t is not None], main_note(trees)
     request = _Request(referral_id, v2, trees[main], documents[main],
                        [(trees[i], documents[i]) for i in notes if i != main])
     request.loss[:0] = told
@@ -109,6 +105,14 @@ def transform_request(documents: list[XdmDocument], *, referral_id: str,
     if loss_notes is not None:
         loss_notes.extend(request.loss)
     return bundle
+
+
+def main_note(trees: list) -> int:
+    """Which file is the referral note: the newest C-CDA that calls itself one, else the first with sections, else the first, else the first file."""
+    notes = [i for i, t in enumerate(trees) if t is not None]
+    with_sections = [i for i in notes if trees[i].find("v3:component/v3:structuredBody", NS) is not None]
+    named = [i for i in with_sections if trees[i].find(f"v3:code[@code='{config.DOC_REFERRAL_NOTE}']", NS) is not None]
+    return max(named, key=lambda i: _date(trees[i].find("v3:effectiveTime", NS)) or "", default=(with_sections or notes or [0])[0])
 
 
 class _Request:
@@ -1349,7 +1353,11 @@ class _Request:
             self.loss.append(f"The order says to see the patient by \"{seen_by}\", which is not a date: not carried as one.")
             self._note("See the patient by", seen_by)
             seen_by = None
-        if not seen_by:
+        if not v2:
+            self.loss.append("Without an order there is no date to be seen by that a system can read. Read the note, or ask the sender how soon.")
+            if not self.insurance:
+                self.loss.append("Without an order there is no insurance that a system can read. If the note names one, it is there in words.")
+        elif not seen_by:
             self.loss.append("The order gives no date to be seen by that can be read. Read the note, or ask the sender how soon."
                              if timed or self.noted else
                              "The order gives no date to be seen by. In 360X that means no special urgency.")
