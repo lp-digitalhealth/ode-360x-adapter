@@ -4,12 +4,13 @@
 
 ### The mapping comes from HL7's own files (#92, #93)
 - **New:** the bridge reads its code tables from the files of HL7's two guides, *C-CDA on FHIR* 2.0.0 and *v2-to-FHIR* 1.0.0. They lie unchanged in `ode_adapter/hl7/`.
-- **New:** `spec/mapping/ccda-to-fhir.md` compares the bridge with the guide field by field, and `for-hl7.md` has drafts of issues for HL7 where a guide lacks something.
+- **New:** `spec/mapping/ccda-to-fhir.md` compares the bridge with the guide field by field, and `for-the-authors.md` has our requests to the guides' authors, and where we knowingly do something else.
 - **Fixed, in the answer to a referral:** a coded procedure that was cancelled, stopped or not done was written as `completed`, and a result that is not final
   as `final`. Both now have the sender's status, date and number. One that is only planned, or that the sender withdrew, stays in the document.
 - **Changed:** sex `UN` is `other`, not `unknown`. Every address, name and phone of the patient is carried, with its use and dates; pagers and web addresses too.
-  A prescription in a list of medicines (`moodCode="INT"`) has the intent `order`. A problem that ended on an unknown day says so.
-- **Changed, in the C-CDA that the bridge writes:** an unknown sex is sent as unknown, not as `UN`.
+  An address that is marked confidential is not carried any more, and a loss note says so. A prescription in a list of medicines (`moodCode="INT"`) has the intent `order`. A problem that ended on an unknown day says so. One that is called active and has an end date is `inactive`, not `resolved`.
+- **New:** an allergy in an `IAM` segment beside a document is quoted in the note. Before, only the name of the segment was told.
+- **Changed, in the C-CDA that the bridge writes:** an unknown sex is sent as unknown (`NI`), not as `UN`.
 
 ### An HL7 v2 message alone (#88)
 - **New:** the bridge takes the HL7 v2 message itself, without a package or a document. The dentist is told that no list of medications, allergies or

@@ -9,7 +9,7 @@ from __future__ import annotations
 import base64
 import re
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 import xml.parsers.expat as expat
 import xml.etree.ElementTree as ET
 
@@ -143,7 +143,7 @@ def extract_observation_media(root) -> list[EmbeddedMedia]:
 
 
 def transform_consultation_note(cda_xml: str | bytes, *, referral_id: str,
-                                interim: bool = False) -> dict:
+                                interim: bool = False, loss_notes: list[str] | None = None) -> dict:
     """Parse a 360X Consultation Note C-CDA (PCC-57 outcome or PCC-59 interim) into a
     FHIR transaction Bundle of outcome resources.
 
@@ -152,8 +152,10 @@ def transform_consultation_note(cda_xml: str | bytes, *, referral_id: str,
     (assessment), any structured Procedure/Observation entries, a CarePlan (plan),
     and a DocumentReference wrapping the whole note so the original document is
     retained. Dental narrative carried only as text (the loss profile) is preserved
-    in the DocumentReference.
+    in the DocumentReference. What of a coded entry could not be carried goes to `loss_notes`.
     """
+    from .request_to_fhir import _Narrative         # the reader of both kinds of note
+    loss = loss_notes if loss_notes is not None else []
     root = parse_cda(cda_xml)
 
     patient = patient_of(root)
@@ -178,13 +180,13 @@ def transform_consultation_note(cda_xml: str | bytes, *, referral_id: str,
                 outcome_urls.append(cp["_fullUrl"])
         elif loinc == "47519-4":        # Procedures (structured, if present)
             for proc in section.findall(".//v3:procedure", NS):
-                p = _build_procedure(proc, patient_url)
+                p = _build_procedure(proc, patient_url, _Narrative(section), loss)
                 if p:
                     entries.append(_entry("POST", "Procedure", p))
                     outcome_urls.append(p["_fullUrl"])
         elif loinc == "30954-2":        # Results (structured, if present)
             for obs in section.findall(".//v3:observation", NS):
-                o = _build_result_observation(obs, patient_url)
+                o = _build_result_observation(obs, patient_url, _Narrative(section), loss)
                 if o:
                     entries.append(_entry("POST", "Observation", o))
                     outcome_urls.append(o["_fullUrl"])
@@ -223,23 +225,27 @@ def identifiers(el) -> list[dict]:
             for i in el.findall("v3:id", NS) if i.get("root") and not i.get("nullFlavor")]
 
 
+def is_confidential(el) -> bool:
+    """An address that the patient wants kept private. HL7's table has no place in FHIR for that mark, and without it the address must not travel."""
+    return "CONF" in (el.get("use") or "").split()
+
+
 def _use(el, uses: dict[str, str]) -> dict:
-    """`use` can hold several codes: the first one that HL7's table knows."""
-    found = next((uses[u] for u in (el.get("use") or "").split() if u in uses), None)
+    """`use` can hold several codes: the first one that HL7's table knows. But one that is no longer good (BAD) is never shown as good."""
+    said = (el.get("use") or "").split()
+    found = next((uses[u] for u in sorted(said, key=lambda u: u != "BAD") if u in uses), None)
     return {"use": found} if found else {}
 
 
-def _valid(time) -> dict:
+def _named_period(time) -> dict:
     """From when to when a name or an address is used."""
-    ends = {k: _time(time.find(f"v3:{t}", NS)) for k, t in (("start", "low"), ("end", "high"))} if time is not None else {}
-    ends = {k: v for k, v in ends.items() if v}
-    return {"period": ends} if ends and not (len(ends) == 2 and ends["start"][:10] > ends["end"][:10]) else {}
+    return {"period": _period(time)} if _period(time) else {}
 
 
 def _phone(tel) -> dict | None:
     said = (tel.get("value") or "").strip()
     scheme, colon, value = said.partition(":")
-    system = PHONE.get(scheme.lower()) if colon else "phone"        # a bare number: CDA-5 in for-hl7.md
+    system = PHONE.get(scheme.lower()) if colon else "email" if "@" in said else "url" if said.lower().startswith("www.") else "phone"     # L-3
     if system == "phone" and "PG" in (tel.get("use") or "").split():
         system = "pager"
     value = said if system == "url" or not colon else value
@@ -254,7 +260,7 @@ def _address(addr) -> dict | None:
     for tag in ("city", "state", "postalCode", "country"):
         if _text(addr.find(f"v3:{tag}", NS)):
             found[tag] = _text(addr.find(f"v3:{tag}", NS))
-    return _use(addr, ADDRESS_USE) | found | _valid(addr.find("v3:useablePeriod", NS)) if found else None
+    return _use(addr, ADDRESS_USE) | found | _named_period(addr.find("v3:useablePeriod", NS)) if found else None
 
 
 def _human(name) -> dict | None:
@@ -267,7 +273,7 @@ def _human(name) -> dict | None:
     if "P" in (name.get("use") or "").split() and use == {"use": "nickname"} and not any(
             "CL" in (x.get("qualifier") or "").split() for x in name):
         use = {"use": "anonymous"}          # HL7: a pseudonym is a nickname only if a part of it is what the person is called (CL)
-    return use | human | _valid(name.find("v3:validTime", NS)) if human else None
+    return use | human | _named_period(name.find("v3:validTime", NS)) if human else None
 
 
 def _build_patient(role, *, demographics: bool = True) -> dict:
@@ -279,7 +285,7 @@ def _build_patient(role, *, demographics: bool = True) -> dict:
     if role is None:
         return res
     for key, tag, read in (("telecom", "telecom", _phone), ("address", "addr", _address)):
-        found = [x for x in map(read, role.findall(f"v3:{tag}", NS)) if x]
+        found = [x for x in map(read, [e for e in role.findall(f"v3:{tag}", NS) if not is_confidential(e)]) if x]
         if found:
             res[key] = found
     if not demographics:
@@ -344,21 +350,53 @@ def _build_care_plan(narrative: str, patient_url: str) -> dict | None:
             "subject": {"reference": patient_url}, "description": plan[:1000]}
 
 
-def _time(el) -> str | None:
+def _stamp(value: str) -> str | None:
+    """A time with a zone as ISO-8601, or None: FHIR takes no time of day without a zone."""
+    iso = to_iso(value) or ""
+    m = re.search(r"T(\d\d):(\d\d):(\d\d)(?:Z|[+-](\d\d):(\d\d))$", iso)
+    if not m or not _real(iso[:10]):
+        return None
+    hour, minute, second, zone, zone_minute = (int(x or 0) for x in m.groups())
+    return iso if hour < 24 and minute < 60 and second < 60 and zone * 60 + zone_minute <= 14 * 60 and zone_minute < 60 else None
+
+
+def _date(el) -> str | None:
+    """A date as precise as it was sent: 2025, 2025-12 or 2025-12-01."""
+    digits = re.match(r"\d{4}(\d\d(\d\d)?)?", (el.get("value") or "") if el is not None else "")
+    d = digits.group() if digits else ""
+    when = "-".join(x for x in (d[:4], d[4:6], d[6:8]) if x)
+    return when if _real(when) else None
+
+
+def _real(when: str) -> bool:
+    """A date that exists, as precise as it was sent."""
+    m = re.match(r"(\d{4})(?:-(\d\d))?(?:-(\d\d))?(?:T|$)", when or "")
+    try:
+        return bool(m and date(int(m[1]), int(m[2] or 1), int(m[3] or 1)))
+    except ValueError:
+        return False
+
+
+def _moment(el) -> str | None:
     """A CDA time as precise as it was sent. FHIR wants a zone beside an hour: without one, only the day is carried."""
     said = (el.get("value") or "").strip() if el is not None else ""
-    m = re.match(r"(\d{4})(\d\d)?(\d\d)?", said)
-    if not m:
-        return None
-    try:
-        whole = datetime(int(m[1]), int(m[2] or 1), int(m[3] or 1))
-        iso = to_iso(said) or ""
-        if m[3] and re.search(r"T.*(Z|[+-]\d\d:\d\d)$", iso):
-            datetime.fromisoformat(iso.replace("Z", "+00:00"))
-            return iso
-    except ValueError:
-        return None
-    return whole.strftime("%Y-%m-%d")[:4 + 3 * bool(m[2]) + 3 * bool(m[3])] if whole.year >= 1000 else None
+    if re.match(r"\d{4}-\d\d(-\d\d)?", said):            # not C-CDA's form, and clear all the same
+        said = re.match(r"[\d-]{7,10}", said)[0].replace("-", "")
+    return _stamp(said) or _date({"value": said}) if said else None
+
+
+def _period(time) -> dict:
+    """low and high of a time. FHIR refuses an end before its start: then neither is carried."""
+    ends = {k: _moment(time.find(f"v3:{t}", NS)) for k, t in (("start", "low"), ("end", "high"))} if time is not None else {}
+    ends = {k: v for k, v in ends.items() if v}
+    if len(ends) < 2:
+        return ends
+    start, end = ends["start"], ends["end"]
+    if "T" in start and "T" in end:
+        whole = lambda x: datetime.fromisoformat(x.replace("Z", "+00:00"))
+        return ends if whole(start) <= whole(end) else {}
+    same = min(len(start), len(end), 10)            # as far as both go
+    return ends if start[:same] <= end[:same] else {}
 
 
 def _when(el, name: str) -> dict:
@@ -366,77 +404,115 @@ def _when(el, name: str) -> dict:
     time = el.find("v3:effectiveTime", NS)
     if time is None:
         return {}
-    if _time(time):
-        return {f"{name}DateTime": _time(time)}
-    period = {k: v for k, v in (("start", _time(time.find("v3:low", NS))), ("end", _time(time.find("v3:high", NS)))) if v}
-    if len(period) == 2 and period["start"][:10] > period["end"][:10]:
-        return {}                       # FHIR refuses an end before its start. The document has both
+    if _moment(time):
+        return {f"{name}DateTime": _moment(time)}
+    period = _period(time)
     if name == "effective" and len(period) == 2 and period["start"] == period["end"]:
         return {"effectiveDateTime": period["start"]}
     return {f"{name}Period": period} if period else {}
 
 
-def _happened(el) -> tuple[dict, str] | None:
+def _happened(el, words, loss: list[str]) -> tuple[dict, str] | None:
     """The code and the status of a procedure or a result. None for one that is planned, or that the sender withdrew: the document has it."""
-    code = _coding(el.find("v3:code", NS))
+    from .request_to_fhir import _concept
+    code = _concept(el.find("v3:code", NS), words)
     state = el.find("v3:statusCode", NS)
     state = state.get("code") or "" if state is not None else ""
-    return (code, state) if code and state != "nullified" and el.get("moodCode", "EVN") == "EVN" else None
+    if not code:
+        loss.append("The note has a procedure or a result without a code or a name. Read it in the note.")
+        return None
+    if state == "nullified":
+        loss.append(f"{code['text']}: the sender marked this record as a mistake (nullified). Not carried.")
+        return None
+    if el.get("moodCode", "EVN") != "EVN":
+        loss.append(f"{code['text']}: planned, not done. It is not carried as done: read the note.")
+        return None
+    return code, state
 
 
-def _build_procedure(proc, patient_url: str) -> dict | None:
+def _coded(el, words) -> dict | None:
+    from .request_to_fhir import _concept
+    found = _concept(el, words)
+    return {k: v for k, v in found.items() if k != "_names"} if found else None
+
+
+def _build_procedure(proc, patient_url: str, words=None, loss: list[str] | None = None) -> dict | None:
     """HL7, C-CDA on FHIR, page CF-procedures."""
-    found = _happened(proc)
+    from .request_to_fhir import _mark
+    found = _happened(proc, words, [] if loss is None else loss)
     if not found:
         return None
     code, state = found
     res = {"resourceType": "Procedure", "_fullUrl": _urn(),
            "status": "not-done" if (proc.get("negationInd") or "").strip() in ("true", "1") else PROCEDURE_STATUS.get(state, "unknown"),
            "code": code, "subject": {"reference": patient_url}}
-    sites = [x for x in map(_coding, proc.findall("v3:targetSiteCode", NS)) if x]
-    return res | ({"identifier": identifiers(proc)} if identifiers(proc) else {}) | ({"bodySite": sites} if sites else {}) | (
-        _when(proc, "performed") or {"_performedDateTime": UNKNOWN_TIME})
+    sites = [x for x in (_coded(s, words) for s in proc.findall("v3:targetSiteCode", NS)) if x]
+    return _mark(res | ({"identifier": identifiers(proc)} if identifiers(proc) else {}) | ({"bodySite": sites} if sites else {}) | (
+        _when(proc, "performed") or {"_performedDateTime": UNKNOWN_TIME}), code)
 
 
-def _build_result_observation(obs, patient_url: str) -> dict | None:
+def _build_result_observation(obs, patient_url: str, words=None, loss: list[str] | None = None) -> dict | None:
     """HL7, C-CDA on FHIR, page CF-results."""
-    found = _happened(obs)
-    if not found or (obs.get("negationInd") or "").strip() in ("true", "1"):
+    from .request_to_fhir import _mark
+    loss = [] if loss is None else loss
+    found = _happened(obs, words, loss)
+    if not found:
         return None
     code, state = found
+    if (obs.get("negationInd") or "").strip() in ("true", "1"):
+        loss.append(f"{code['text']}: the sender denies this result. Not carried: read the note.")
+        return None
     res = {"resourceType": "Observation", "_fullUrl": _urn(),
            "status": RESULT_STATUS.get(state, "unknown"), "code": code, "subject": {"reference": patient_url}}
-    res |= ({"identifier": identifiers(obs)} if identifiers(obs) else {}) | _when(obs, "effective") | _value(obs.find("v3:value", NS))
-    meaning = [x for x in map(_coding, obs.findall("v3:interpretationCode", NS)) if x]
+    told = obs.find("v3:value", NS)
+    value = _value(told, words)
+    if told is not None and not value:
+        loss.append(f"{code['text']}: the value of this result could not be read. Read it in the note.")
+    res |= ({"identifier": identifiers(obs)} if identifiers(obs) else {}) | _when(obs, "effective") | value
+    meaning = [x for x in (_coded(i, words) for i in obs.findall("v3:interpretationCode", NS)) if x]
     for key, tag in (("method", "methodCode"), ("bodySite", "targetSiteCode")):
-        said = _coding(obs.find(f"v3:{tag}", NS))
+        said = _coded(obs.find(f"v3:{tag}", NS), words)
         res |= {key: said} if said else {}
-    return res | ({"interpretation": meaning} if meaning else {})
+    return _mark(res | ({"interpretation": meaning} if meaning else {}), code)
 
 
-def _value(el) -> dict:
-    if el is None or el.get("nullFlavor"):
+def _value(el, words=None) -> dict:
+    """The value of a result, by its type. What the bridge can not read as that type stays the sender's words."""
+    if el is None:
         return {}
     kind = (el.get(f"{XSI}type") or "").rsplit(":", 1)[-1]
-    if kind == "IVL_PQ":
-        ends = {k: _quantity(el.find(f"v3:{k}", NS)) for k in ("low", "high")}
-        return {"valueRange": {k: v for k, v in ends.items() if v}} if any(ends.values()) else {}
-    if el.get("code"):
-        said = _coding(el) or ({"text": el.get("displayName")} if el.get("displayName") else {"text": el.get("code")})
-        return {"valueCodeableConcept": said}
-    if kind == "INT" and re.fullmatch(r"[+-]?\d{1,9}", el.get("value") or ""):
-        return {"valueInteger": int(el.get("value"))}
-    if _quantity(el):
-        return {"valueQuantity": _quantity(el)}
-    words = (el.get("value") or "").strip() or _text(el) or (el.get("displayName") or "")
-    return {"valueString": words} if words and kind != "ED" else {}
+    if not el.get("nullFlavor"):
+        low, high = (el.find(f"v3:{t}", NS) for t in ("low", "high"))
+        least, most = _quantity(low), _quantity(high)
+        if least and most and least["value"]:
+            return {"valueRange": {"low": least, "high": most}}
+        if least or most:                           # HL7: with one end, or from 0 up, it is a quantity with "less than" or "more than"
+            end, sign, mark = (high, "<", most) if most else (low, ">", least)
+            return {"valueQuantity": mark | {"comparator": sign + ("" if end.get("inclusive") == "false" else "=")}}
+        above, below = (_quantity(el.find(f"v3:{t}", NS)) for t in ("numerator", "denominator"))
+        if above and below:
+            return {"valueRatio": {"numerator": above, "denominator": below}}
+        if kind == "TS" and _moment(el):
+            return {"valueDateTime": _moment(el)}
+        if kind == "INT" and re.fullmatch(r"[+-]?\d{1,9}", el.get("value") or ""):
+            return {"valueInteger": int(el.get("value"))}
+        if kind != "TS" and _quantity(el):
+            return {"valueQuantity": _quantity(el)}
+    if el.get("code") or el.find("v3:translation[@code]", NS) is not None and kind not in ("PQ", "INT", "REAL"):
+        return {"valueCodeableConcept": _coded(el, words)}
+    if kind == "ED" and el.get("representation") == "B64":
+        return {}                                   # a file: the document has it
+    said = (words.of(el) if words is not None else "") or re.sub(r"\s+", " ", _text(el)) or " ".join(
+        x for x in (el.get("value"), el.get("unit")) if x) or el.get("displayName") or ""
+    return {"valueString": said} if said else {}
 
 
 def _quantity(el) -> dict | None:
-    """A number with its unit. What is no number stays the sender's words."""
-    if el is None or not re.fullmatch(r"[+-]?(\d+(\.\d+)?|\.\d+)", (el.get("value") or "").strip()):
+    """A number with its unit, which C-CDA takes from UCUM. What is no number stays the sender's words."""
+    if el is None or el.get("nullFlavor") or not re.fullmatch(r"[+-]?(\d+(\.\d+)?|\.\d+)", (el.get("value") or "").strip()):
         return None
-    return {"value": _num(el.get("value").strip())} | ({"unit": el.get("unit")} if el.get("unit") and el.get("unit") != "1" else {})
+    unit = el.get("unit") or ""
+    return {"value": _num(el.get("value").strip())} | ({"unit": unit, "system": "http://unitsofmeasure.org", "code": unit} if unit and unit != "1" else {})
 
 
 def _build_document_reference(cda_xml: str | bytes, patient_url: str, referral_id: str,

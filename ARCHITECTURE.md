@@ -157,7 +157,7 @@ sequenceDiagram
 - **The message decides, not the label.** The event is read from `MSH-9`, `ORC-1` and `ORC-5`. A label on the envelope that says something else is noted in the record.
 - **Four forms of a note are read:** coded C-CDA, C-CDA with text, C-CDA around a file, and a plain letter or PDF. A PDF is attached, and its text is not read.
 - Rules for content are in [content.md](spec/mapping/content.md), and field by field in [v2-to-fhir.md](spec/mapping/v2-to-fhir.md) for the order and [ccda-to-fhir.md](spec/mapping/ccda-to-fhir.md) for the document.
-- The code tables are HL7's own files, in `python/ode_adapter/hl7/`. `hl7_maps.py` reads them. What we add stands there, with a number, and [for-hl7.md](spec/mapping/for-hl7.md) has the draft of an issue for HL7 under the same number.
+- The code tables are HL7's own files, in `python/ode_adapter/hl7/`. `hl7_maps.py` reads them. Nothing is added to them but how to read a sender who breaks C-CDA. What we request from the guides' authors is in [for-the-authors.md](spec/mapping/for-the-authors.md).
 
 ### The dental system answers
 
@@ -444,7 +444,7 @@ The bridge works on three systems that share no transaction: its record, the FHI
 |---|---|
 | Use another FHIR server, format or way of sending | A new plugin (below) |
 | Read one more field of a referral | `request_to_fhir.py`, and the table in `spec/mapping/`. A test fails if a row of `v2-to-fhir.md` has no test |
-| Map a code | Nothing, if HL7's table has it: `table("CF-…")` in `hl7_maps.py`. Else an entry in `BEYOND`, and a draft in `for-hl7.md` with the same number |
+| Map a code | Nothing, if HL7's table has it: `table("CF-…")` in `hl7_maps.py`. If it has not, look first whether C-CDA or HL7 v2 allows the code at all |
 | Change what the doctor reads | `answer_text.py`, `fhir_to_ccda.py` |
 | Keep the records in another database | A subclass of `CorrelationStore` (`stores.py`): replace the methods marked "storage", and pass it to `Adapter(store=...)` |
 

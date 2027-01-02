@@ -6,8 +6,9 @@
 The files are as HL7 published them (CC0), and hl7/SHA256SUMS shows it. Nobody edits them: a newer
 version of a guide is a new folder.
 
-What a guide lacks, or has wrong, stands in BEYOND and nowhere else. Each entry has a number, and
-spec/mapping/for-hl7.md has the same number with the reason and a draft of the issue for HL7.
+Some senders write what C-CDA does not allow. HL7's tables do not have to cover that, and the bridge
+should not fail on it: LENIENT says how it reads such codes, and nothing else may be added to a table.
+The numbers are those of "When a sender breaks C-CDA" in spec/mapping/ccda-to-fhir.md.
 """
 from __future__ import annotations
 
@@ -17,12 +18,10 @@ from pathlib import Path
 
 FOLDER = Path(__file__).parent / "hl7"
 
-# number -> (HL7's table, what we add to it or read differently)
-BEYOND = {
-    "CDA-1": ("CF-MedicationStatus", {"held": "on-hold", "cancelled": "cancelled", "new": "active", "normal": "active"}),
-    "CDA-2": ("CF-ProcedureStatus", {"held": "on-hold", "suspended": "on-hold"}),
-    "CDA-3": ("CF-TelecomType", {"https": "url", "sms": "sms"}),
-    "V2-1": ("table-hl70202-to-contact-point-system", {"CP": "phone"}),
+# number -> (HL7's table, how the bridge reads codes that are not in it)
+LENIENT = {
+    "L-1": ("CF-MedicationStatus", {"held": "on-hold", "cancelled": "cancelled", "new": "active", "normal": "active"}),
+    "L-2": ("CF-TelecomType", {"https": "url", "sms": "sms"}),          # sms: HL7 says so in a comment
 }
 
 
@@ -51,8 +50,8 @@ def names(name: str, into: str = "") -> dict[str, tuple[str, str]]:
 
 
 def table(name: str, into: str = "") -> dict[str, str]:
-    """The same, code to code, with what BEYOND adds."""
+    """The same, code to code, with LENIENT."""
     codes = {code: target for code, (target, _) in names(name, into).items()}
-    for about, more in BEYOND.values():
-        codes |= more if about == name and "contact-point-use" not in into else {}
+    for about, more in LENIENT.values():
+        codes |= more if about == name else {}
     return codes

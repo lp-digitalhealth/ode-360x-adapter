@@ -25,7 +25,7 @@ from datetime import date
 from . import config, cow
 from .attachments import InboundAttachmentHandler
 from .ccda_to_fhir import (NS, SSN_OID, UNKNOWN_TIME, _build_patient, _build_provenance, _entry, _q, _text, _urn,
-                           extract_observation_media, identifiers, oid_system, parse_cda)
+                           _date, _real, _stamp, extract_observation_media, identifiers, is_confidential, oid_system, parse_cda)
 from .hl7v2 import NPI_OID, Day, Party, Provider, V2Message, _component, first_of, is_npi, to_iso, read_date, unescape
 from .hl7_maps import names, table
 from .xdm import XdmDocument
@@ -217,6 +217,11 @@ class _Request:
         words = lambda row, n: _part(row, n, 2) or _part(row, n, 1)
         said = [f"Diagnosis: {words(r, 3) or _part(r, 4, 1)}" for r in rows("DG1")]
         said += [f"Allergy: {', '.join(sum(_allergies_in(r), []))}" + (f" ({_as_read(r[5])})" if len(r) > 5 and _as_read(r[5]) else "") for r in rows("AL1")]
+        if not self.order_alone:            # without a document, it is among the allergies
+            for r in rows("IAM"):
+                over = _part(r, 6, 1).strip().upper() == "D" or any(OVER.fullmatch(_part(r, 17, n).strip()) for n in (1, 2, 5))
+                more = "; ".join(x for x in (_as_read(r[5]) if len(r) > 5 else "", "the order marks it as deleted or not active" if over else "") if x)
+                said.append(f"Allergy: {', '.join(sum(_allergies_in(r), []))}" + (f" ({more})" if more else ""))
         if v2.note:
             said.insert(0, v2.note)
         if said:
@@ -361,6 +366,8 @@ class _Request:
     def _patient(self) -> dict:
         role = self.root.find(".//v3:recordTarget/v3:patientRole", NS) if self.root is not None else None
         patient = _build_patient(role)
+        if role is not None and any(is_confidential(x) for t in ("addr", "telecom") for x in role.findall(f"v3:{t}", NS)):
+            self.loss.append("The note has an address or a phone of the patient that is marked as confidential. It is not carried. It stands in the original document: take care who sees that.")
         if self.v2 and "PID" in self.v2.segments:
             order = _patient_from_pid(self.v2)
             self._language(order, patient)
@@ -373,7 +380,7 @@ class _Request:
             patient.setdefault("identifier", []).extend(
                 i for i in order.pop("identifier", []) if i["system"] not in known)
             for key, what in (("address", "address"), ("telecom", "phone or email")):
-                new = [x for x in order.get(key, []) if patient.get(key) and not _is_among(x, patient[key])]
+                new = [x for x in order.get(key, []) if patient.get(key) and not _is_among(x, [y for y in patient[key] if y.get("use") != "old"])]
                 if new:
                     self.loss.append(f"The order gives another {what} than the note: {'; '.join(' '.join(_words_in(x)) for x in new)}. The note's is carried.")
             for key, value in order.items():
@@ -757,7 +764,7 @@ class _Request:
         if said is not None and not stated:
             self.loss.append(f"{name}: the sender's status \"{_said(value) or 'not given'}\" is not one that the bridge knows. Check with the sender.")
         if over:
-            return "resolved" if not stated or stated in STILL_THERE else stated
+            return "resolved" if not stated else "inactive" if stated in STILL_THERE else stated       # as HL7's page on problems suggests
         concern = self._concern(obs)
         state = concern.find("v3:statusCode", NS) if concern is not None else None
         state = state.get("code") if state is not None else None
@@ -1885,7 +1892,7 @@ def _contact(el) -> dict:
 
 
 def _not_at_home(contact: dict) -> dict:
-    """FHIR refuses an organization with a "home" address or phone (org-2, org-3). HL7's own example has one: CDA-4 in for-hl7.md."""
+    """FHIR refuses an organization with a "home" address or phone (org-2, org-3), which some senders write: L-4."""
     return {k: [{a: b for a, b in x.items() if (a, b) != ("use", "home")} for x in v] for k, v in contact.items()}
 
 
@@ -1926,7 +1933,7 @@ def _is_among(new: dict, known: list[dict]) -> bool:
     def plain(x: dict) -> set[str]:
         said = re.sub(r"\busa\b", "us", " ".join(_words_in(x)).casefold())        # HL7 v2 writes USA, a C-CDA US
         digits = re.sub(r"\D", "", said)
-        return {digits[-10:]} if x.get("system") == "phone" and len(digits) >= 10 else set(re.findall(r"\w+", said))
+        return {digits[-10:]} if x.get("system") in ("phone", "fax", "pager", "sms") and len(digits) >= 10 else set(re.findall(r"\w+", said))
     return any(plain(new) <= plain(x) or plain(x) <= plain(new) for x in known)
 
 
@@ -1985,10 +1992,10 @@ def _patient_from_pid(v2: V2Message) -> dict:
     if address:
         use = V2_ADDRESS_USE.get(v2.get("PID", 11, 7))
         out["address"] = [({"use": use} if use else {}) | address]
-    number = "-".join(x for x in (v2.get("PID", 13, 6), v2.get("PID", 13, 7)) if x) or v2.get("PID", 13, 1)
-    if number:
-        kind = v2.get("PID", 13, 3)
-        use = V2_KIND_IS_USE.get(kind) or V2_PHONE_USE.get(v2.get("PID", 13, 2))
+    kind, said_use = v2.get("PID", 13, 3), v2.get("PID", 13, 2)
+    number = "-".join(x for x in (v2.get("PID", 13, 6), v2.get("PID", 13, 7)) if x) or v2.get("PID", 13, 1) or v2.get("PID", 13, 12)
+    if number and V2_PHONE.get(kind) != "email":
+        use = V2_KIND_IS_USE.get(kind) or (V2_PHONE_USE.get(said_use) if said_use else "home")      # HL7: PID-13 is the phone at home
         out["telecom"] = [{"system": V2_PHONE.get(kind, "phone"), "value": number} | ({"use": use} if use else {})]
     if v2.get("PID", 13, 4):
         out.setdefault("telecom", []).append({"system": "email", "value": v2.get("PID", 13, 4)})
@@ -2122,35 +2129,8 @@ def _decode(data: bytes) -> str:
         return data.decode("cp1252", errors="replace")
 
 
-def _stamp(value: str) -> str | None:
-    """A time with a zone as ISO-8601, or None: FHIR takes no time of day without a zone."""
-    iso = to_iso(value) or ""
-    m = re.search(r"T(\d\d):(\d\d):(\d\d)(?:Z|[+-](\d\d):(\d\d))$", iso)
-    if not m or not _real(iso[:10]):
-        return None
-    hour, minute, second, zone, zone_minute = (int(x or 0) for x in m.groups())
-    return iso if hour < 24 and minute < 60 and second < 60 and zone * 60 + zone_minute <= 14 * 60 and zone_minute < 60 else None
-
-
 def _time(el) -> str | None:
     return _stamp(el.get("value") or "") if el is not None else None
-
-
-def _date(el) -> str | None:
-    """A date as precise as it was sent: 2025, 2025-12 or 2025-12-01."""
-    digits = re.match(r"\d{4}(\d\d(\d\d)?)?", (el.get("value") or "") if el is not None else "")
-    d = digits.group() if digits else ""
-    when = "-".join(x for x in (d[:4], d[4:6], d[6:8]) if x)
-    return when if _real(when) else None
-
-
-def _real(when: str) -> bool:
-    """A date that exists, as precise as it was sent."""
-    m = re.match(r"(\d{4})(?:-(\d\d))?(?:-(\d\d))?(?:T|$)", when or "")
-    try:
-        return bool(m and date(int(m[1]), int(m[2] or 1), int(m[3] or 1)))
-    except ValueError:
-        return False
 
 
 def _ref(url: str) -> dict:

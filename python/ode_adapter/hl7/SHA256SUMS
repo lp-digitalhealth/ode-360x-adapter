@@ -21,6 +21,7 @@ e5caf865c7be650cc2363be6c4919272c4ae3e4d4d5688fb8d19343a2ad69de5  ccda-2.0.0/Con
 7453681917fc4299d1ecb1bcee6f569c049baff702af2cd932758523f74cd577  ccda-2.0.0/ConceptMap-CF-TelecomType.json
 62b4a0bb26816af0491c08c4b4d50678bc27e0356c0d64247aa9e4f03972e95a  ccda-2.0.0/ConceptMap-CF-TelecomUse.json
 8dc30549d67df2c000c0e1282743a5fc53b09c90ed6115389112a2b7d4e6ac9b  ccda-2.0.0/ConceptMap-FC-AdministrativeGender.json
+b8fd364933a08202b16130fa69cc48bfafbd8a755e67fb511aae2db47c47247d  ccda-2.0.0/ConceptMap-FC-DataAbsentReasonNullFlavor.json
 52f7b5d6b8c216a33c67ae3483e18d119b545d500db8a49e61b03f9776196639  v2mappings-1.0.0/ConceptMap-segment-al1-to-allergyintolerance.json
 b78f5a995336d8c65e7b43ea4ddf9f1896e6bb844d2fd425b10b49498eb335f0  v2mappings-1.0.0/ConceptMap-segment-dg1-to-condition.json
 aa16a76b832702e2e3db9836c87eeb16a2f77102000f521d3ea7e421c2cfcbbd  v2mappings-1.0.0/ConceptMap-segment-iam-to-allergyintolerance.json

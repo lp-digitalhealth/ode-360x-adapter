@@ -1,0 +1,85 @@
+# For the authors of HL7's guides
+
+OHIA brings several HL7 guides together for one referral between a medical and a dental practice:
+
+| Guide | What the bridge uses |
+|---|---|
+| [C-CDA on FHIR](https://hl7.org/fhir/us/ccda/en/) | 2.0.0, its published code tables and pages |
+| [HL7 v2 to FHIR](https://hl7.org/fhir/uv/v2mappings/) | 1.0.0, its published code tables and segment maps |
+| [US Core](https://hl7.org/fhir/us/core/) | 6.1.0 |
+| [Clinical Order Workflows](https://hl7.org/fhir/uv/cow/) | 1.0.0-ballot, the only version published |
+| ARex, planned as an HL7 FAST project | 0.3.0, for images and files |
+
+The bridge follows what is published. **If a guide and the bridge differ, we take it that the bridge is wrong**, until somebody who knows the guide says otherwise.
+Where the guides together still leave a real need, it is a **request** here. Field by field: [ccda-to-fhir.md](ccda-to-fhir.md) and [v2-to-fhir.md](v2-to-fhir.md).
+
+Nothing here has been sent to HL7. We have not seen the newest working versions: look there first, a request may be done already.
+US Core, Clinical Order Workflows and ARex have not been compared field by field yet, as the first two guides have. More requests may come from that.
+
+## Requests
+
+### R-1. For HL7 v2 to FHIR: payer, group and policy number
+- **Need:** who pays, and under which number. US Core's Coverage has places for all of it.
+- **The guide:** no row in its map of `IN1` has a target for `IN1-3`, `IN1-8`, `IN1-9` or `IN1-36`. `IN1-49` goes to an extension for `subscriberId`.
+- **The bridge:** `IN1-3` → `Coverage.payor` (Organization.identifier), which FHIR's own notes on Coverage name for it. `IN1-8` and `IN1-9` → `Coverage.class` of type group.
+  `IN1-36`, or `IN1-49` → `Coverage.subscriberId` and an identifier of type `MB`.
+- **Request:** targets for these four fields.
+
+### R-2. For HL7 v2 to FHIR: the codes of `IAM-17`
+- **Need:** an allergy that is no longer true must not look like a present one.
+- **The guide:** `IAM-17` → `clinicalStatus`. Its package has no map for table 0438.
+- **The bridge:** what the table calls inactive, resolved or erroneous is not shown as a present allergy. Unconfirmed, pending, suspect or in doubt goes to `verificationStatus`.
+- **Request:** a map for table 0438, to `clinicalStatus` and to `verificationStatus`.
+
+### R-3. For HL7 v2 to FHIR and US Core: race and ethnicity
+- **Need:** `PID-10` and `PID-22` in a US referral.
+- **The guide:** no target. It is international, so this is no mistake.
+- **The bridge:** US Core's extensions, as C-CDA on FHIR does for the same facts.
+- **Request:** a US supplement, or a note that points to US Core.
+
+### R-4. For C-CDA on FHIR and Clinical Order Workflows: the referral itself
+- **Need:** a C-CDA Referral Note becomes an order and its task.
+- **The guides:** C-CDA on FHIR has pages for problems, medicines, allergies and more, but none for Reason for Referral, Patient Referral Act, Plan of Treatment, Payers, or Assessment and Plan.
+  It does not claim to cover them.
+- **The bridge:** ServiceRequest, Task and Coverage, as the end of [ccda-to-fhir.md](ccda-to-fhir.md) says.
+- **Request:** a page for the Referral Note, agreed between both guides.
+
+### R-5. For C-CDA on FHIR: an address that is confidential
+- **Need:** a patient may hide an address, for example from a violent partner. The mark must travel with it.
+- **The guide:** C-CDA can say `use="CONF"`. The table for the use of an address has no target for it, and we found no other advice.
+- **The bridge:** does not carry such an address, and says so in a loss note.
+- **Request:** advice: where the mark goes, or that the address must be left out.
+
+### R-6. For Clinical Order Workflows: what happens to a referral
+- **Need:** 360X tells that the patient did not come, and that a referral was declined, with a reason.
+- **The guide:** its example codes for `Task.businessStatus` have a visit that is scheduled or complete, but no missed visit. It has no codes for the reason of a decline or a missed visit.
+- **The bridge:** codes of its own for the missed visit and for both reasons ([360x-cow-crosswalk.md](360x-cow-crosswalk.md)).
+- **Request:** codes for a missed visit, and for the reasons of a decline and of a missed visit.
+
+## Question
+
+### Q-1. `IN1-17` and `Coverage.relationship`
+- **The guide:** `IN1-17` (insured's relationship to patient) → `Coverage.relationship`, by table 0063.
+- **What puzzles us:** FHIR defines `Coverage.relationship` as "the relationship of beneficiary (patient) to the subscriber". For a mother's insurance, `IN1-17` says
+  `MTH`, and FHIR would want `child`.
+- **The bridge:** turns it round for `Coverage.relationship`, and puts the guide's code on `RelatedPerson.relationship`. "Child" stays text, because senders write it both ways.
+- **We ask:** Is the code meant to be copied as it is?
+
+## Where we knowingly do something else
+
+| What | The guide | The bridge | Why |
+|---|---|---|---|
+| `TQ1-7`, `TQ1-8` | `occurrenceTiming` | `occurrencePeriod.end`; the first date as a note | A referral asks for one visit before a day |
+| Priority (`TQ1-9`, `OBR-5`, `priorityCode`) | `priority` | a note, as written | 360X: such words mean different things to different practices. The date counts |
+| `PID-13` without a kind of device | the system is unknown | `phone` | The field is called phone number |
+| `OBR-4`, `OBR-31` | `code`, `reasonCode` | 360X always sends the document's code in `OBR-4`, and says in `OBR-31` what is asked | The field guide of 360X |
+| `DG1`, `AL1` beside a document | Condition, AllergyIntolerance | a note | The field guide of 360X forbids them. The document holds both |
+| Social security number | `identifier` | not carried | A dentist does not need it |
+| An address marked confidential | the table has no use for it | not carried, and a loss note | Without the mark, it must not travel |
+| Who lists a medicine | `requester` | `recorder`, if the medicine is on a list (`EVN`) | Who lists it did not always prescribe it |
+| `negationInd` on a medicine | `doNotPerform` = true | not carried, and a loss note | The dentist's page does not show `doNotPerform` yet. Without it, the medicine would look like one to take. To be changed |
+| `Task.businessStatus` | Clinical Order Workflows has `visit-scheduled` and `preliminary-outcome`, as examples | `appointment-booked` and `interim-results`, codes of our own | Older than this comparison. To be looked at: use theirs |
+
+## Not built yet
+
+The rows "Not yet" in [ccda-to-fhir.md](ccda-to-fhir.md) and [v2-to-fhir.md](v2-to-fhir.md). Issue [93](https://github.com/lp-digitalhealth/ode-360x-adapter/issues/93).

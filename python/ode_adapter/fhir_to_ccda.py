@@ -23,7 +23,7 @@ from datetime import datetime, timezone
 from . import answer_text, arex_common, config
 from .hl7_maps import table
 
-SEX = table("FC-AdministrativeGender")
+SEX, NULL = table("FC-AdministrativeGender"), table("FC-DataAbsentReasonNullFlavor")
 
 CDA_HEADER_TEMPLATE = """<?xml version="1.0" encoding="UTF-8"?>
 <ClinicalDocument xmlns="urn:hl7-org:v3" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
@@ -63,10 +63,10 @@ def _esc(s: str) -> str:
 
 
 def _sex(patient: dict) -> str:
-    """HL7's table has no "unknown": the C-CDA says so with a nullFlavor (CDA-6 in for-hl7.md)."""
+    """Unknown, or not given, is a nullFlavor: HL7's table FC-DataAbsentReasonNullFlavor."""
     code = SEX.get((patient.get("gender") or "").lower())
     return (f'<administrativeGenderCode code="{code}" codeSystem="2.16.840.1.113883.5.1"/>' if code else
-            '<administrativeGenderCode nullFlavor="UNK"/>')
+            f'<administrativeGenderCode nullFlavor="{NULL["unknown"]}"/>')
 
 
 def _patient_fragment(patient: dict | None) -> str:

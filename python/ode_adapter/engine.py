@@ -311,7 +311,7 @@ class Adapter:
             if not cda:
                 raise ValueError(f"{tx} missing C-CDA Consultation Note")
             bundle = ccda_to_fhir.transform_consultation_note(
-                cda, referral_id=referral_id, interim=(event == "interim"))
+                cda, referral_id=referral_id, interim=(event == "interim"), loss_notes=loss_notes)
             _stamp_provenance(bundle)
             produced = _produced(bundle)
             _say_whose(produced, referral_id, ep.authority)
