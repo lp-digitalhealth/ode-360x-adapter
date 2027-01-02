@@ -24,9 +24,10 @@ from datetime import date
 
 from . import config, cow
 from .attachments import InboundAttachmentHandler
-from .ccda_to_fhir import (NS, SSN_OID, _build_patient, _build_provenance, _entry, _q, _text, _urn,
-                           extract_observation_media, oid_system, parse_cda)
+from .ccda_to_fhir import (NS, SSN_OID, UNKNOWN_TIME, _build_patient, _build_provenance, _entry, _q, _text, _urn,
+                           extract_observation_media, identifiers, oid_system, parse_cda)
 from .hl7v2 import NPI_OID, Day, Party, Provider, V2Message, _component, first_of, is_npi, to_iso, read_date, unescape
+from .hl7_maps import names, table
 from .xdm import XdmDocument
 
 US_CORE = "http://hl7.org/fhir/us/core/StructureDefinition/us-core-"
@@ -44,11 +45,8 @@ RELATIONSHIP = {"SEL": "self", "SPO": "spouse", "CHD": "child", "PAR": "parent"}
 # IN1-17 says who the insured person is to the patient. Coverage.relationship says who the patient is to the
 # insured person. "Child" is in neither table: senders write it both ways.
 PATIENT_IS = {"SEL": "self", "SPO": "spouse", "PAR": "child", "MTH": "child", "FTH": "child"}
-INSURED_IS = {"SPO": ("SPS", "spouse"), "PAR": ("PRN", "parent"), "MTH": ("MTH", "mother"), "FTH": ("FTH", "father")}
-# HL7, C-CDA on FHIR, ConceptMap CF-NoKnownAllergies: a negated allergy with no substance.
-NO_KNOWN_ALLERGY = {"414285001": ("429625007", "No known food allergy"),
-                    "416098002": ("409137002", "No known drug allergy"),
-                    "419199007": ("716186003", "No known allergy")}
+INSURED_IS = {k: v for k, v in names("table-hl70063-to-v3-rolecode", "v3-RoleCode").items() if k in ("SPO", "PAR", "MTH", "FTH")}
+NO_KNOWN_ALLERGY = names("CF-NoKnownAllergies")         # a negated allergy with no substance
 NOTHING = re.compile(r"(no|none|not|nil|nkda|nka|denies|negative|unknown|n/a)\b", re.I)
 # Words about allergies in general, with no substance named. Only these may get a "no known allergy" code.
 NO_ALLERGIES = re.compile(r"(nkda|nka|none|none known|(no|denies|denies any|no known|not known to have)( known)?( drug| food| medication| medicine)?"
@@ -60,17 +58,17 @@ NOT_AN_ALLERGY = re.compile(r"unk|unknown|not known|n/?a|denies|denied|not asked
 # Words that say a line is not a present fact. Such a line is never turned into a resource by itself.
 NOT_NOW = re.compile(r"\b(stopped|discontinued|d/c|no longer|resolved|inactive|former|ended|denies|denied|ruled out|"
                      r"negative for|history of|family|never)\b", re.I)
-# HL7, C-CDA on FHIR 2.0.0: ConceptMaps CF-ProblemStatus, CF-AllergyStatus, CF-Severity and CF-Criticality.
-PROBLEM_STATUS = {"413322009": "resolved", "73425007": "inactive", "277022003": "remission",
-                  "246455001": "recurrence", "263855007": "relapse", "55561003": "active"}
-ALLERGY_STATUS = {"413322009": "resolved", "73425007": "inactive", "55561003": "active"}
-SEVERITY = {"255604002": "mild", "6736007": "moderate", "24484000": "severe"}
-CRITICALITY = {"CRITH": "high", "CRITL": "low", "CRITU": "unable-to-assess"}
-# CF-AllergyIntoleranceType and CF-AllergyIntoleranceCategory.
-ALLERGY_KIND = {"235719002": {"type": "intolerance", "category": ["food"]}, "414285001": {"type": "allergy", "category": ["food"]},
-                "416098002": {"type": "allergy", "category": ["medication"]}, "419199007": {"type": "allergy"},
-                "418471000": {"category": ["food"]}, "419511003": {"category": ["medication"]},
-                "59037007": {"type": "intolerance", "category": ["medication"]}}
+# The code tables are HL7's own: see hl7_maps.py.
+PROBLEM_STATUS, ALLERGY_STATUS = table("CF-ProblemStatus"), table("CF-AllergyStatus")
+CONCERN_STATUS = table("CF-ConditionClinicalStatus")
+SEVERITY, CRITICALITY = table("CF-Severity"), table("CF-Criticality")
+ALLERGY_TYPE, ALLERGY_CATEGORY = table("CF-AllergyIntoleranceType"), table("CF-AllergyIntoleranceCategory")
+MEDICATION_STATUS, MEDICATION_INTENT = table("CF-MedicationStatus"), table("CF-MedActivityMood")
+V2_SEX = table("table-hl70001-to-administrative-gender")
+V2_PHONE = table("table-hl70202-to-contact-point-system", "contact-point-system")
+V2_PHONE_USE = table("table-hl70201-to-contact-point-use")
+V2_KIND_IS_USE = table("table-hl70202-to-contact-point-system", "contact-point-use")     # a cell phone
+V2_ADDRESS_USE, V2_NAME_USE = table("table-hl70190-to-address-use"), table("table-hl70200-to-name-use")
 STILL_THERE = ("active", "recurrence", "relapse")
 # Status, health status, age at onset, priority, severity, criticality: about a problem or an allergy, not one.
 ABOUT_AN_ENTRY = {"33999-4", "11323-3", "445518008", "225773000", "SEV", "82606-5"}
@@ -763,7 +761,7 @@ class _Request:
         concern = self._concern(obs)
         state = concern.find("v3:statusCode", NS) if concern is not None else None
         state = state.get("code") if state is not None else None
-        if said is None and state in ("completed", "aborted", "suspended"):
+        if said is None and CONCERN_STATUS.get(state) == "inactive":
             self.loss.append(f"{name}: shown as inactive, because the sender's record of it is marked \"{state}\". Check with the sender.")
             return "inactive"
         return stated or "active"
@@ -775,9 +773,7 @@ class _Request:
 
     def _recorded(self, res: dict, entry, words: "_Narrative", name: str, read: set | None = None) -> None:
         """The entry's own number, its comments, who recorded it (the last author) and when (the first time)."""
-        ids = [{"system": oid_system(i.get("root")), "value": i.get("extension")} if i.get("extension") else
-               {"system": "urn:ietf:rfc:3986", "value": oid_system(i.get("root"))}
-               for i in entry.findall("v3:id", NS) if i.get("root") and not i.get("nullFlavor")]
+        ids = identifiers(entry)
         if ids:
             res["identifier"] = ids
         concern = self._concern(entry)
@@ -911,6 +907,8 @@ class _Request:
                 high = None
             dates = {k: v for k, v in (("onsetDateTime", _date(obs.find("v3:effectiveTime/v3:low", NS))),
                                        ("abatementDateTime", high), ("bodySite", sites)) if v}
+            if over and not high:
+                dates["_abatementDateTime"] = UNKNOWN_TIME      # it is over, and the sender does not know since when
             verified = "refuted" if _negated(obs) else "confirmed"
         res = {"resourceType": "Condition", "_fullUrl": _urn(),
                "meta": {"profile": [US_CORE + "condition-problems-health-concerns"]},
@@ -957,11 +955,9 @@ class _Request:
         state = sa.find("v3:statusCode", NS) if sa is not None else None
         res = {"resourceType": "MedicationRequest", "_fullUrl": _urn(),
                "meta": {"profile": [US_CORE + "medicationrequest"]},
-               "status": {"completed": "completed", "aborted": "stopped", "suspended": "on-hold", "held": "on-hold", "cancelled": "cancelled",
-                          "active": "active", "new": "active", "normal": "active", "": "active"}.get(
-                   state.get("code") or "" if state is not None else "", "unknown"),
-               # What the patient takes, as listed by the sender. Not an order placed here.
-               "intent": "plan", "reportedBoolean": True,
+               "status": MEDICATION_STATUS.get(state.get("code"), "unknown") if state is not None and state.get("code") else "active",
+               # What the patient takes, as listed by the sender. "order" is the sender's own prescription, not one placed here.
+               "intent": MEDICATION_INTENT.get(sa.get("moodCode"), "plan") if sa is not None else "plan", "reportedBoolean": True,
                "medicationCodeableConcept": code, "subject": _ref(self.patient)} | ({"note": [{"text": t} for t in extra]} if extra else {})
         if res["status"] == "unknown":
             self.loss.append(f"{code['text']}: the sender's record is marked \"{state.get('code')}\". Check with the sender whether the patient takes it.")
@@ -1114,7 +1110,9 @@ class _Request:
                             "text": text or none[1]}
             else:
                 code = substance or _concept(kind, words, obs)
-                more = dict(ALLERGY_KIND.get(kind.get("code", "") if kind is not None else "", {}))
+                sort = kind.get("code", "") if kind is not None else ""
+                more = ({"type": ALLERGY_TYPE[sort]} if sort in ALLERGY_TYPE else {}) | (
+                    {"category": [ALLERGY_CATEGORY[sort]]} if sort in ALLERGY_CATEGORY else {})
                 reactions = self._reactions(obs, words, more, read)
         if not code:
             return None
@@ -1877,13 +1875,18 @@ def _read_person(el, person: str, organization: str) -> dict:
                        and not i.get("nullFlavor")), "")
         npi = next((i.get("extension") for i in org.findall("v3:id", NS) if i.get("root") == NPI_OID and i.get("extension")
                     and not i.get("nullFlavor")), "")
-        out["org"] = {"name": _text(org.find("v3:name", NS)), "oid": number, "npi": npi, "contact": _contact(org)}
+        out["org"] = {"name": _text(org.find("v3:name", NS)), "oid": number, "npi": npi, "contact": _not_at_home(_contact(org))}
     return out
 
 
 def _contact(el) -> dict:
     found = _build_patient(el, demographics=False)
     return {k: found[k] for k in ("telecom", "address") if k in found}
+
+
+def _not_at_home(contact: dict) -> dict:
+    """FHIR refuses an organization with a "home" address or phone (org-2, org-3). HL7's own example has one: CDA-4 in for-hl7.md."""
+    return {k: [{a: b for a, b in x.items() if (a, b) != ("use", "home")} for x in v] for k, v in contact.items()}
 
 
 def _part(row: list[str], field: int, component: int) -> str:
@@ -1930,7 +1933,7 @@ def _is_among(new: dict, known: list[dict]) -> bool:
 def _words_in(x) -> list[str]:
     """The words of an address, a phone or a language, for a person."""
     if isinstance(x, dict):
-        return [w for k, v in x.items() if k not in ("system", "use") for w in _words_in(v)]
+        return [w for k, v in x.items() if k not in ("system", "use", "period") for w in _words_in(v)]
     return [w for y in x for w in _words_in(y)] if isinstance(x, list) else [str(x)]
 
 
@@ -1967,11 +1970,12 @@ def _patient_from_pid(v2: V2Message) -> dict:
             out["identifier"].append({"system": oid_system(oid), "value": value})
     name = _name_from_v2(["", v2.get("PID", 5)], 1)
     if name and "family" in name:
-        out["name"] = [{k: v for k, v in name.items() if k != "text"}]
+        use = V2_NAME_USE.get(v2.get("PID", 5, 7))
+        out["name"] = [({"use": use} if use else {}) | {k: v for k, v in name.items() if k != "text"}]
     birth = read_date(v2.get("PID", 7, 1), partial=True, birth=True)
     if birth:
         out["birthDate"] = birth.iso
-    sex = {"M": "male", "F": "female", "O": "other", "U": "unknown"}.get(v2.get("PID", 8, 1))
+    sex = V2_SEX.get(v2.get("PID", 8, 1))
     if sex:
         out["gender"] = sex
     address = {k: v2.get("PID", 11, n) for k, n in (("city", 3), ("state", 4), ("postalCode", 5), ("country", 6))
@@ -1979,11 +1983,13 @@ def _patient_from_pid(v2: V2Message) -> dict:
     if v2.get("PID", 11, 1):
         address["line"] = [x for x in (v2.get("PID", 11, 1), v2.get("PID", 11, 2)) if x]
     if address:
-        out["address"] = [address]
+        use = V2_ADDRESS_USE.get(v2.get("PID", 11, 7))
+        out["address"] = [({"use": use} if use else {}) | address]
     number = "-".join(x for x in (v2.get("PID", 13, 6), v2.get("PID", 13, 7)) if x) or v2.get("PID", 13, 1)
     if number:
-        use = {"PRN": "home", "WPN": "work", "PRS": "mobile"}.get(v2.get("PID", 13, 2))
-        out["telecom"] = [{"system": "phone", "value": number} | ({"use": use} if use else {})]
+        kind = v2.get("PID", 13, 3)
+        use = V2_KIND_IS_USE.get(kind) or V2_PHONE_USE.get(v2.get("PID", 13, 2))
+        out["telecom"] = [{"system": V2_PHONE.get(kind, "phone"), "value": number} | ({"use": use} if use else {})]
     if v2.get("PID", 13, 4):
         out.setdefault("telecom", []).append({"system": "email", "value": v2.get("PID", 13, 4)})
     return out

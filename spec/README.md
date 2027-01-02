@@ -17,6 +17,9 @@ not by reading another language's source.
 | `mapping/transactions.md` | 360X transaction ⟷ FHIR `Task` state + v2 bindings |
 | `mapping/360x-cow-crosswalk.md` | the 360X ⟷ COW/FHIR crosswalk (`transactions.md` calls it normative) |
 | `mapping/content.md` | C-CDA ⟷ FHIR section/entry mapping |
+| `mapping/ccda-to-fhir.md` | the document, field by field, beside HL7's *C-CDA on FHIR* |
+| `mapping/v2-to-fhir.md` | the order, field by field, beside HL7's *v2-to-FHIR* |
+| `mapping/for-hl7.md` | where we go beyond those two guides: drafts of issues for HL7 |
 | `mapping/loss-profile.md` | dental data that degrades on the 360X bridge |
 | `mapping/attachments.md` | supporting images/documents via ARex: the 3 cases, pulling, the content server |
 | `use-cases/*` | runnable end-to-end scenarios (UC01, UC03, …) |
