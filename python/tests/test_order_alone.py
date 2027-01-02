@@ -66,26 +66,50 @@ def test_what_the_order_says_of_allergies_and_diagnoses_is_carried_in_words():
     more = order().rstrip(b"\r\n") + b"\rDG1|1||N18.5^Chronic kidney disease, stage 5^I10\rAL1|1|DA|^Penicillin|MO|Hives\r"
     (sr,) = of(adapter().handle_inbound(more), "ServiceRequest")
     words = " ".join(n["text"] for n in sr["note"])
+    done = adapter().handle_inbound(more)
+    (allergy,) = of(done, "AllergyIntolerance")
+    assert allergy["code"] == {"text": "Penicillin (Hives)"} and allergy["clinicalStatus"]
+    assert "read the notes" in done["loss_notes"][0] and "has none" not in done["loss_notes"][0]
     assert "Chronic kidney disease, stage 5" in words and "Allergy: Penicillin (Hives)" in words
 
 
 @pytest.mark.parametrize("change", [
     lambda m: b"\xef\xbb\xbf" + m, lambda m: b"\x0b" + m + b"\x1c\r", lambda m: m.replace(b"\r\n", b"\r").replace(b"\r", b"\n"),
-    lambda m: b"\r\n" + m + b"\r\n\r\n"], ids=["byte order mark", "MLLP frame", "line feeds", "blank lines"])
+    lambda m: b"\r\n" + m + b"\r\n\r\n", lambda m: m.decode().encode("utf-16")],
+    ids=["byte order mark", "MLLP frame", "line feeds", "blank lines", "UTF-16"])
 def test_the_ways_a_message_is_saved(change):
     done = adapter().handle_inbound(change(order()))
     assert done["referral_id"] == REFERRAL and of(done, "ServiceRequest")[0]["occurrencePeriod"]["end"] == "2027-02-16"
 
 
-def test_a_name_in_latin_1():
-    (patient,) = of(adapter().handle_inbound(order().replace(b"Brooks^Angela", "Núñez^Angela".encode("latin-1"))), "Patient")
-    assert patient["name"][0]["family"] == "Núñez"
+@pytest.mark.parametrize("name, written, says, guessed", [
+    ("Núñez", "latin-1", b"", True), ("Núñez", "latin-1", b"8859/1", False), ("O’Brien", "cp1252", b"", True),
+    ("Wałęsa", "iso8859-2", b"8859/2", False), ("Núñez", "utf-8", b"", False)])
+def test_names_in_other_encodings(name, written, says, guessed):
+    message = order().replace(b"Brooks^Angela", f"{name}^Angela".encode(written))
+    first = message.split(b"\r")[0].split(b"|")
+    first[17:] = [says, b"", b"", b"360X"]
+    done = adapter().handle_inbound(b"\r".join([b"|".join(first), *message.split(b"\r")[1:]]))
+    assert of(done, "Patient")[0]["name"][0]["family"] == name
+    assert any("MSH-18" in x for x in done["loss_notes"]) == guessed
+
+
+def test_what_stands_only_in_a_segment_that_360x_does_not_use_is_quoted():
+    more = order().rstrip(b"\r\n") + b"\rOBX|1|TX|^Medications||Warfarin 5 mg daily\rOBX|2|ED|^Letter||^^PDF^Base64^" + b"QUJD" * 300 + b"\r"
+    done = adapter().handle_inbound(more)
+    words = " ".join(n["text"] for n in of(done, "ServiceRequest")[0]["note"])
+    assert "Warfarin 5 mg daily" in words and "QUJD" not in words
+    assert any("holds a file (OBX)" in x for x in done["loss_notes"])
 
 
 def test_a_package_or_an_envelope_whose_document_is_missing_is_still_refused():
     for lost in (without_the_document(), envelope(FOLDER) | {"documents": []}):
-        with pytest.raises(ValueError, match="came with no document"):
-            adapter().handle_inbound(lost)
+        for before in ((), (order(),)):                  # also when the same order came alone before
+            a = adapter()
+            for message in before:
+                a.handle_inbound(message)
+            with pytest.raises(ValueError, match="came with no document"):
+                a.handle_inbound(lost)
 
 
 @pytest.mark.parametrize("two", [lambda m: m + m, lambda m: b"FHS|^~\\&|\rBHS|^~\\&|\r" + m], ids=["two messages", "a batch"])

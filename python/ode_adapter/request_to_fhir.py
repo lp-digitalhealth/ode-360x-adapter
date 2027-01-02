@@ -100,7 +100,7 @@ def transform_request(documents: list[XdmDocument], *, referral_id: str,
     alone = main is not None
     notes, main = [i for i, t in enumerate(trees) if t is not None], main if alone else main_note(trees)
     request = _Request(referral_id, v2, trees[main] if trees else None, documents[main] if documents else None,
-                       [(trees[i], documents[i]) for i in notes if i != main], alone)
+                       [(trees[i], documents[i]) for i in notes if i != main], alone, order_alone)
     request.loss[:0] = told
     for i, doc in enumerate(documents):
         request.attach(doc, trees[i], main=i == main)
@@ -108,6 +108,11 @@ def transform_request(documents: list[XdmDocument], *, referral_id: str,
     if loss_notes is not None:
         loss_notes.extend(request.loss)
     return bundle
+
+
+def says_more(v2: V2Message) -> bool:
+    """Whether the order has more than 360X puts there: a diagnosis, an allergy, or a segment of another kind."""
+    return bool({"DG1", "AL1"} & set(v2.segments) or set(v2.segments) - READ_SEGMENTS)
 
 
 def main_note(trees: list) -> int:
@@ -130,7 +135,7 @@ def who_asks_whom(root) -> tuple:
 
 class _Request:
     def __init__(self, referral_id: str, v2: V2Message | None, root, document: XdmDocument | None,
-                 others: list[tuple] = (), alone: bool = False):
+                 others: list[tuple] = (), alone: bool = False, order_alone: bool = False):
         self.referral_id, self.v2, self.root, self.alone = referral_id, v2, root, alone
         self.entries: list[dict] = []
         self.loss: list[str] = []           # for people: what is not in a structured field
@@ -182,6 +187,8 @@ class _Request:
                 self.support.append(_ref(self.add(listed)))
         if v2:
             self._rest_of_the_order(v2)
+        if order_alone:
+            self._only_in_the_order(v2)
 
     def _rest_of_the_order(self, v2: V2Message) -> None:
         """What the order says outside the segments 360X uses. Kept as text: it can be clinical."""
@@ -224,6 +231,24 @@ class _Request:
         unread = sorted(set(v2.segments) - READ_SEGMENTS)
         if unread:
             self.loss.append(f"Parts of the order that the bridge does not read: {', '.join(unread)}.")
+
+    def _only_in_the_order(self, v2: V2Message) -> None:
+        """No document came, so the order can be the only place where something stands. An allergy has to be seen as one: in words, without a
+        code. The segments that 360X does not use are quoted."""
+        for row in v2.segments.get("AL1", []):
+            what, reaction = _part(row, 3, 2) or _part(row, 3, 1), _as_read(row[5]) if len(row) > 5 else ""
+            if what:
+                self._allergy(None, None, what + (f" ({reaction})" if reaction else ""))
+        said = []
+        for name in sorted(set(v2.segments) - READ_SEGMENTS):
+            for row in v2.segments[name]:
+                files = [x for x in row[1:] if re.search(r"[A-Za-z0-9+/=]{200}", x)]
+                if files:
+                    self.loss.append(f"The order holds a file ({name}) that the bridge did not read and does not pass on. Ask the practice for it.")
+                words = "; ".join(x for x in (_all_of(x) for x in row[1:] if x not in files) if x)
+                said += [f"{name}: {words}"] if words else []
+        if said:
+            self._note("Other parts of the order, as sent", "\n".join(said))
 
     def _flag(self) -> None:
         """TQ1-9 of the order. 360X: such words mean different things to different practices, so the sender turns them

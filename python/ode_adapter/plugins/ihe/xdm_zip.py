@@ -90,8 +90,9 @@ class XdmZipCodec(IheCodec):
             raise ValueError(f"a 360X package has one HL7 v2 message; this one has a file for it ({posixpath.basename((lost or ['?'])[0])}) that is empty, "
                              f"or that METADATA.XML does not call {V2_MIME}")
         package = meta.find(".//rim:RegistryPackage", RIM)
+        message, guessed = hl7v2.decode(messages[0]) if messages else ("", False)
         return InboundEnvelope(
-            direct_message_id="", transaction="", hl7v2=_v2_text(messages[0]) if messages else "", documents=documents, documents_alone=not messages,
+            direct_message_id="", transaction="", hl7v2=message, documents=documents, documents_alone=not messages, encoding_guessed=guessed,
             submission_set_id=_external(package, "XDSSubmissionSet.uniqueId"),
             sender_direct_address=_address(_slot(package, "authorTelecommunication", deep=True)),
             recipient_direct_address=_address(_slot(package, "intendedRecipient")))
@@ -227,13 +228,6 @@ def _address(xtn: str) -> str:
     """The email address in `...||^^Internet^someone@example.org`."""
     found = re.search(r"\^Internet\^([^\^|]+)", xtn)
     return found[1] if found else ""
-
-
-def _v2_text(data: bytes) -> str:
-    try:
-        return data.decode("utf-8-sig")
-    except UnicodeDecodeError:
-        return data.decode("latin-1")
 
 
 _uuid = lambda: f"urn:uuid:{uuid.uuid4()}"

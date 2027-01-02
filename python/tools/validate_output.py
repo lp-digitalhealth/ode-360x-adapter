@@ -162,10 +162,10 @@ def convert_document_alone(folder: Path, out: Path) -> Path:
 
 
 def convert_order_alone(folder: Path, out: Path) -> Path:
-    """The same order, sent without its note."""
+    """The same order, sent without its note. It names an allergy and a diagnosis itself."""
     adapter = Adapter(fhir=FileBackend(output_dir=str(out)), codec=registry.create("codec", "json-envelope"),
                       outbound=registry.create("transport", "capture"))
-    done = adapter.handle_inbound((folder / "message.hl7").read_bytes())
+    done = adapter.handle_inbound((folder / "message.hl7").read_bytes().rstrip() + b"\rDG1|1||N18.5^Chronic kidney disease, stage 5^I10\rAL1|1|DA|^Penicillin|MO|Hives\r")
     return (out / done["file"]).replace(out / f"{folder.name}-order-alone.json")
 
 

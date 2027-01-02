@@ -7,6 +7,8 @@
   health problems was sent, and that this does not mean there are none.
 - A package whose document is missing is still refused: a document that got lost is not a message alone.
 - The full package can follow with the same number, and replaces the message alone. The other way round is refused, because the document would be lost.
+- An allergy that only such an order names becomes an `AllergyIntolerance` in words, so that it is seen as one.
+- **Changed for every v2 message:** one that is not UTF-8 is read as `MSH-18` says. Without `MSH-18` it is read as Windows writes it, and a note says so.
 
 ### The practice collects the dentist's answer (#85)
 - **New:** the transport `mailbox`, for tests. The bridge keeps each message for the practice, and hands it out with the token at

@@ -173,10 +173,12 @@ class Adapter:
         if alone and known and known.initiated_by == "dental":
             raise ValueError(f"referral {referral_id} was placed by this practice. A document alone can not answer it: send it with its HL7 v2 message")
         bare = known and known.documents_sha256 == document_request.fingerprint_of([])       # only an order came before
-        same = known and (known.received_sha256 == received and not (bare and env.documents) or alone and known.documents_sha256 == documents)
+        same = known and (known.received_sha256 == received and (not bare or env.message_alone) or alone and known.documents_sha256 == documents)
         if alone and known and not known.came_alone and not same:
             raise ValueError(f"referral {referral_id} came with an HL7 v2 order before. A document alone can not correct it, because the date to be seen by "
                              "and the insurance would be lost: send it with its order")
+        if env.message_alone and known and known.initiated_by == "dental":
+            raise ValueError(f"referral {referral_id} was placed by this practice. A new order can not take its number")
         if env.message_alone and known and not bare and not same:
             raise ValueError(f"referral {referral_id} came with a document before. An HL7 v2 message alone can not correct it, because the document "
                              "would be lost: send it with its document")
@@ -200,7 +202,10 @@ class Adapter:
         if alone:
             told = v2.told + told + (["It takes the place of a document received before with the same number."] if known else [])
         elif env.message_alone:
-            told = [order_alone.TOLD] + told + (["It takes the place of an order received before with the same number."] if known else [])
+            told = [order_alone.told(request_to_fhir.says_more(v2))] + told + (["It takes the place of an order received before with the same number."] if known else [])
+        if env.encoding_guessed:
+            told.append("The message is not UTF-8, and does not say in MSH-18 how its letters are written. The bridge read it as Windows does: check names "
+                        "with accents or special letters.")
         if alone or env.message_alone:
             if known:                                    # a file has no addresses: the ones on record stay
                 env.sender_direct_address = env.sender_direct_address or known.sender_direct_address

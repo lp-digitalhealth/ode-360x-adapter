@@ -47,6 +47,7 @@ class InboundEnvelope:
     documents: list[XdmDocument] = field(default_factory=list)
     documents_alone: bool = False          # sent without a v2 message, on purpose: a message that got lost is not that
     message_alone: bool = False            # a v2 message sent as a file of its own: a package whose document got lost is not that
+    encoding_guessed: bool = False         # the v2 message is not UTF-8 and does not say what it is
 
     @classmethod
     def from_dict(cls, d: dict) -> "InboundEnvelope":

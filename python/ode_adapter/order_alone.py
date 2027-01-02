@@ -5,22 +5,30 @@ medications, allergies or problems, and the dentist has to know that nobody sent
 """
 from __future__ import annotations
 
+from . import hl7v2
 from .xdm import InboundEnvelope
 
-TOLD = ("This referral came as an HL7 v2 order alone, without a document. No list of medications, allergies or health problems was sent. "
-        "That does not mean that the patient has none: ask the practice.")
+
+def _plain(raw: bytes) -> bytes:
+    """Without what some programs put around a message: a byte order mark, UTF-16, blank lines, the frame of a network connection (MLLP)."""
+    if raw[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        raw = raw.decode("utf-16", "replace").encode("utf-8")
+    return raw.removeprefix(b"\xef\xbb\xbf").lstrip(b"\x0b\r\n\t ").rstrip(b"\x1c\r\n\t ")
 
 
 def is_message(raw) -> bool:
-    """A file that starts as HL7 v2 does, also in the frame of a network connection (MLLP). A batch is one too: `hl7v2.parse` refuses it."""
-    return isinstance(raw, bytes) and raw.removeprefix(b"\xef\xbb\xbf").lstrip(b"\x0b\r\n\t ")[:4] in (b"MSH|", b"FHS|", b"BHS|")
+    """A file that starts as HL7 v2 does. A batch is one too: `hl7v2.parse` refuses it."""
+    return isinstance(raw, bytes) and _plain(raw[:200])[:4] in (b"MSH|", b"FHS|", b"BHS|")
 
 
 def envelope(raw: bytes) -> InboundEnvelope:
-    raw = raw.removeprefix(b"\xef\xbb\xbf").lstrip(b"\x0b\r\n\t ").rstrip(b"\x1c\r\n\t ") + b"\r"
-    try:
-        text = raw.decode("utf-8")
-    except UnicodeDecodeError:
-        text = raw.decode("latin-1")
+    text, guessed = hl7v2.decode(_plain(raw) + b"\r")
     return InboundEnvelope(direct_message_id="", submission_set_id="", sender_direct_address="", recipient_direct_address="",
-                           transaction="", hl7v2=text, documents=[], message_alone=True)
+                           transaction="", hl7v2=text, documents=[], message_alone=True, encoding_guessed=guessed)
+
+
+def told(says_more: bool) -> str:
+    """`says_more`: the order itself has something about the patient's health."""
+    return "This referral came as an HL7 v2 order alone, without a document. No list of medications, allergies or health problems was sent" + (
+        ", only what the order itself says: read the notes. There may be more: ask the practice." if says_more else
+        ". That does not mean that the patient has none: ask the practice.")
