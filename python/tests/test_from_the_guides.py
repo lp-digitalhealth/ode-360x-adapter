@@ -362,7 +362,7 @@ def test_an_allergy_in_an_iam_beside_a_document_is_told():
     notes = " ".join(n["text"] for n in one(b, "ServiceRequest")["note"])
     assert "Allergy: Penicillin (Hives; severity: SV)" in notes and "Latex (the order marks it as deleted or not active)" in notes
     assert "Codeine (the order says: Unconfirmed)" in notes and "Allergy: sent without a name" in notes
-    assert "IAM-11: 2001" in loss and "does not read: IAM" not in loss
+    assert "IAM-11: 2001" in loss and not re.search(r"does not read: [^.]*IAM[.,]", loss)
 
 
 def test_a_problem_called_active_with_an_end_date_is_not_called_resolved():
