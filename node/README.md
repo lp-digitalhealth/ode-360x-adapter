@@ -94,7 +94,7 @@ Open <http://localhost:4000>. The Inbox reads the files the bridge wrote (in
 |---|---|---|---|
 | PCC-55 request | `OMG^O19` | **Initiate** → bridge emits PCC-55 | **Initiate** → bridge writes FHIR Task |
 | PCC-55 accept | `OSU^O51` (OK/IP) | simulate reply → Task accepted | simulate dental accept → emit OSU |
-| PCC-55 decline (PCC-56 after an accept) | `OSU^O51` (UA/CA) | simulate reply → Task rejected, Request revoked | simulate dental decline → emit OSU |
+| PCC-55 decline (PCC-56 after an accept) | `OSU^O51` (UA/CA) | simulate reply → Task rejected (failed after an accept), Request stays active | simulate dental decline → emit OSU |
 | PCC-59 interim | `OSU^O51` (SC/A) + doc | simulate reply → interim `Task.output` | simulate dental interim → emit note |
 | PCC-57 outcome | `OSU^O51` (SC/CM) + doc | simulate reply → Task+Request completed | simulate dental outcome → emit note (**loss profile**) |
 | PCC-58 request to cancel | `OSU^O51` (CA/CA) | ask → bridge emits OSU | ask → bridge writes a cancellation Task |

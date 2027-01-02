@@ -432,12 +432,12 @@ def test_reply_accept_sets_task_accepted():
     assert not r["resources"]                 # 360X does not name who accepted: none made up
 
 
-def test_reply_decline_revokes_request_and_keeps_the_reason():
+def test_reply_decline_leaves_the_order_open_and_keeps_the_reason():
     a = _initiated()
     r = a.handle_inbound(_reply_env(a, "decline", reason="No capacity this quarter."))
     assert r["transaction"] == "PCC-55"
     assert r["task_status"] == "rejected" and r["business_status"] == "declined"
-    assert r["request_status"] == "revoked"
+    assert r["request_status"] == "active"
     assert r["task"]["statusReason"]["text"] == "No capacity this quarter."
 
 

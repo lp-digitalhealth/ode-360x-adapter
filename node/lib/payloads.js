@@ -742,7 +742,7 @@ const REPLY_CATALOG = [
 
 const DENTAL_REPLY_DESC = {
   "accept": "The physician accepts (OSU^O51, ORC OK/IP), with a note. Bridge writes Task.status=accepted.",
-  "decline": "The physician declines (OSU^O51, ORC UA/CA) with a reason (ORC-16) and a comment. Bridge sets Task.status=rejected and revokes the ServiceRequest.",
+  "decline": "The physician declines (OSU^O51, ORC UA/CA) with a reason (ORC-16) and a comment. Bridge sets Task.status=rejected (failed after an accept). The ServiceRequest stays active.",
   "pcc59-interim": "The physician sends an interim note and finding (OSU^O51, ORC SC/A, with a C-CDA). Bridge parses the C-CDA to resources in Task.output; businessStatus=interim-results.",
   "pcc57-outcome": "The physician sends the final outcome (OSU^O51, ORC SC/CM, with a C-CDA). Bridge parses the C-CDA, adds the result as an Observation and completes the loop.",
   "pcc60-appointment": "The physician books an appointment (SIU^S12): time, provider, type, location. Bridge writes an Appointment (booked).",

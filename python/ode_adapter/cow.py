@@ -197,7 +197,8 @@ def build_appointment(referral_id: str, *, status: str,
 def build_communication(referral_id: str, patient_ref: str | None,
                         task_ref: str | None, *, reason: str,
                         reason_code: str | None = None,
-                        reschedule: str | None = None) -> dict:
+                        reschedule: str | None = None,
+                        order_ref: str | None = None) -> dict:
     """COW reply resource for PCC-61 No-Show Notification.
 
     `reason_code` (optional) is a coded no-show reason; `reschedule` is a free-text
@@ -215,6 +216,8 @@ def build_communication(referral_id: str, patient_ref: str | None,
         comm["subject"] = {"reference": patient_ref}
     if task_ref:
         comm["partOf"] = [{"reference": task_ref}]
+    if order_ref:
+        comm["basedOn"] = [{"reference": order_ref}]
     return comm
 
 

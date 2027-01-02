@@ -299,7 +299,7 @@ class Adapter:
         cda = env.primary_cda() if event in state_machine.WITH_DOCUMENT else None
         told = _same_patient_as_the_request(ep, v2, env.documents, read_first=bool(cda))    # before anything is written
         tx = state_machine.transaction(event, accepted=ep.accepted)
-        decision = state_machine.REPLIES[event]
+        decision = state_machine.reply(event, accepted=ep.accepted)
         note = v2.note
         task_ref = f"Task/{ep.task_id}" if ep.task_id else None
         produced: list[dict] = []
@@ -330,7 +330,7 @@ class Adapter:
             written, stored = bundle, self._fhir("submit_referral_bundle", bundle)
         elif event == "no-show":
             produced = [cow.build_communication(
-                referral_id, None, task_ref,
+                referral_id, None, task_ref, order_ref=f"ServiceRequest/{ep.service_request_id}" if ep.service_request_id else None,
                 reason="Patient did not attend the scheduled appointment (no-show).",
                 reschedule=note)]
             _tell_the_reader(produced, told)

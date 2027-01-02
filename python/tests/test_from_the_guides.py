@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from kidney import MESSAGES, adapter, envelope, need_messages, raw
-from ode_adapter import ccda_to_fhir, fhir_to_ccda, hl7_maps, request_to_fhir
+from ode_adapter import ccda_to_fhir, fhir_to_ccda, hl7_maps, request_to_fhir, state_machine
 from ode_adapter.hl7_maps import LENIENT, FOLDER, names, published, table
 from test_request_to_fhir import every, one
 from test_v2_mapping import order
@@ -51,7 +51,25 @@ def test_each_number_leads_somewhere():
     lenient, asked = set(re.findall(r"^\| (L-\d)", guide, re.M)), set(re.findall(r"^### ([RQ]-\d)", authors, re.M))
     assert set(LENIENT) <= lenient == set(re.findall(r"Same, and (L-\d)", guide)) | set(re.findall(r", (L-\d) \|", guide))
     used = set(re.findall(r"\((Q-\d|R-\d)\)", read("v2-to-fhir.md"))) | set(re.findall(r"Request: (R-\d)", guide))
-    assert asked - used == {"R-6"} and used <= asked            # R-6 is about the workflow: 360x-cow-crosswalk.md
+    workflow = read("360x-cow-crosswalk.md")
+    used |= set(re.findall(r"Question: (Q-\d)", workflow))
+    assert asked == used
+
+
+def test_the_workflow_table_is_what_the_bridge_does():
+    """Table 1 of the crosswalk against the code: a decline once said something else than the guide."""
+    rows = re.findall(r"^\| \*\*PCC.*", read("360x-cow-crosswalk.md"), re.M)
+    def row(words: str) -> tuple[str, ...]:
+        found, = [r for r in rows if words in r.split("|")[1]]
+        cells = [c.strip() for c in found.split("|")]
+        return tuple(re.match(r"`([^`]+)`", c)[1] for c in cells[4:7])
+    for words, event, accepted in (
+            ("55** accept", "accept", False), ("55** decline", "decline", False), ("decline after an accept", "decline", True),
+            ("PCC-59", "interim", True), ("PCC-57", "outcome", True), ("cancellation confirmed", "cancel-confirmed", True),
+            ("booked or moved", "appointment-booked", True), ("booked or moved", "appointment-moved", True),
+            ("appointment cancelled", "appointment-cancelled", True), ("PCC-61", "no-show", True)):
+        does = state_machine.reply(event, accepted=accepted)
+        assert row(words) == (does.request_status, does.task_status, does.business_status), words
 
 
 def test_the_authors_see_every_place_where_we_do_something_else():

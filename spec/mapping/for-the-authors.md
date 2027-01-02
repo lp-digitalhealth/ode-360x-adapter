@@ -11,10 +11,11 @@ OHIA brings several HL7 guides together for one referral between a medical and a
 | ARex, planned as an HL7 FAST project | 0.3.0, for images and files |
 
 The bridge follows what is published. **If a guide and the bridge differ, we take it that the bridge is wrong**, until somebody who knows the guide says otherwise.
-Where the guides together still leave a real need, it is a **request** here. Field by field: [ccda-to-fhir.md](ccda-to-fhir.md) and [v2-to-fhir.md](v2-to-fhir.md).
+Where the guides together still leave a real need, it is a **request** here. Field by field: [ccda-to-fhir.md](ccda-to-fhir.md), [v2-to-fhir.md](v2-to-fhir.md)
+and, for Clinical Order Workflows, the last part of [360x-cow-crosswalk.md](360x-cow-crosswalk.md).
 
 Nothing here has been sent to HL7. We have not seen the newest working versions: look there first, a request may be done already.
-US Core, Clinical Order Workflows and ARex have not been compared field by field yet, as the first two guides have. More requests may come from that.
+US Core and ARex have not been compared field by field yet. More requests may come from that.
 
 ## Requests
 
@@ -38,12 +39,12 @@ US Core, Clinical Order Workflows and ARex have not been compared field by field
 - **The bridge:** US Core's extensions, as C-CDA on FHIR does for the same facts.
 - **Request:** a US supplement, or a note that points to US Core.
 
-### R-4. For C-CDA on FHIR and Clinical Order Workflows: the referral itself
+### R-4. For C-CDA on FHIR: the referral itself
 - **Need:** a C-CDA Referral Note becomes an order and its task.
 - **The guides:** C-CDA on FHIR has pages for problems, medicines, allergies and more, but none for Reason for Referral, Patient Referral Act, Plan of Treatment, Payers, or Assessment and Plan.
-  It does not claim to cover them.
+  It does not claim to cover them. Clinical Order Workflows leaves the content of an order to other guides.
 - **The bridge:** ServiceRequest, Task and Coverage, as the end of [ccda-to-fhir.md](ccda-to-fhir.md) says.
-- **Request:** a page for the Referral Note, agreed between both guides.
+- **Request:** a page for the Referral Note, with an order and a task as Clinical Order Workflows has them.
 
 ### R-5. For C-CDA on FHIR and HL7 v2 to FHIR: an address that is confidential
 - **Need:** a patient may hide an address, for example from a violent partner. The mark must travel with it.
@@ -55,13 +56,7 @@ US Core, Clinical Order Workflows and ARex have not been compared field by field
   **The bridge does not read v2's own marks yet:** it only says which segments it did not read.
 - **Request:** advice, the same in both guides: where the mark goes, or that the address must be left out.
 
-### R-6. For Clinical Order Workflows: what happens to a referral
-- **Need:** 360X tells that the patient did not come, and that a referral was declined, with a reason.
-- **The guide:** its example codes for `Task.businessStatus` have a visit that is scheduled or complete, but no missed visit. It has no codes for the reason of a decline or a missed visit.
-- **The bridge:** codes of its own for the missed visit and for both reasons ([360x-cow-crosswalk.md](360x-cow-crosswalk.md)).
-- **Request:** codes for a missed visit, and for the reasons of a decline and of a missed visit.
-
-## Question
+## Questions
 
 ### Q-1. `IN1-17` and `Coverage.relationship`
 - **The guide:** `IN1-17` (insured's relationship to patient) → `Coverage.relationship`, by table 0063.
@@ -69,6 +64,23 @@ US Core, Clinical Order Workflows and ARex have not been compared field by field
   `MTH`, and FHIR would want `child`.
 - **The bridge:** turns it round for `Coverage.relationship`, and puts the guide's code on `RelatedPerson.relationship`. "Child" stays text, because senders write it both ways.
 - **We ask:** Is the code meant to be copied as it is?
+
+### Q-2. Clinical Order Workflows: `Task.owner` before the practice has answered
+- **The guide:** a Task for a chosen practice names it as "Performer". FHIR R4 has only `owner`, and the guide asks its readers whether that is enough.
+- **The bridge:** names it on `ServiceRequest.performer`. `Task.owner` is set when the practice accepts, so that it tells who did.
+- **We ask:** Should `owner` be there from the start?
+
+### Q-3. Clinical Order Workflows: a visit that is booked or missed
+- **The guide:** a Task is `in-progress` once the work has begun. It does not say whether booking a visit is work, or what to do when the patient does not come.
+- **What it changes:** before `in-progress`, who placed the order may cancel the Task at once. After that, they have to ask.
+- **The bridge:** sets `in-progress` from the first booking on.
+- **We ask:** Is `in-progress` right, or `accepted` until the visit?
+
+### Q-4. Clinical Order Workflows, and our own workgroup: who defines the detailed codes
+- **Need:** 360X tells that a visit was booked, that the patient did not come, and that a referral was declined, with a reason.
+- **The guide:** its codes for `Task.businessStatus` are "example codes, not intended to be used as is", and other guides may refine them. It has none for a missed visit, nor for reasons.
+- **The bridge:** codes of the ODE guide for the status, and a few of its own for the reasons. **All of them are provisional.** It does not use the example codes.
+- **We ask:** Should one list be shared by all kinds of referrals, or does each guide define its own? Our workgroup decides then.
 
 ## Where we knowingly do something else
 
@@ -89,7 +101,7 @@ US Core, Clinical Order Workflows and ARex have not been compared field by field
 | `IN1-2` | `Coverage.identifier` | `Coverage.class` of type plan | 360X sends the plan's name here |
 | Who lists a medicine | `requester` | `recorder`, if the medicine is on a list (`EVN`) | Who lists it did not always prescribe it |
 | `negationInd` on a medicine | `doNotPerform` = true | not carried, and a loss note | The dentist's page does not show `doNotPerform` yet. Without it, the medicine would look like one to take. To be changed |
-| `Task.businessStatus` | Clinical Order Workflows has `visit-scheduled` and `preliminary-outcome`, as examples | `appointment-booked` and `interim-results`, codes of our own | Older than this comparison. To be looked at: use theirs |
+| `Task.businessStatus` | `visit-scheduled`, `preliminary-outcome` and others, as examples only | `appointment-booked`, `interim-results` and others, of the ODE guide | Provisional on both sides: Q-4 |
 
 ## Not built yet
 

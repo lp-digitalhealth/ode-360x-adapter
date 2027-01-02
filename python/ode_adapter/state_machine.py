@@ -6,7 +6,7 @@ spec/mapping/transactions.md.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 # Event -> 360X transaction. The first answer, accept or decline, is part of PCC-55; a
 # decline is PCC-56 only when it comes after an accept (see `transaction`).
@@ -35,7 +35,8 @@ class ReplyDecision:
 
 REPLIES = {
     "accept":                ReplyDecision("accepted", "accepted", "active"),
-    "decline":               ReplyDecision("rejected", "declined", "revoked"),
+    # Clinical Order Workflows: only who placed the order closes it. It stays open, for another practice.
+    "decline":               ReplyDecision("rejected", "declined", "active"),
     "interim":               ReplyDecision("in-progress", "interim-results", "active"),
     "outcome":               ReplyDecision("completed", "outcome-final", "completed"),
     "cancel-confirmed":      ReplyDecision("cancelled", "cancelled", "revoked"),
@@ -45,6 +46,13 @@ REPLIES = {
     "appointment-cancelled": ReplyDecision("in-progress", "accepted", "active"),
     "no-show":               ReplyDecision("in-progress", "appointment-noshow", "active"),
 }
+
+
+def reply(event: str, *, accepted: bool) -> ReplyDecision:
+    """What an answer does to the FHIR. Clinical Order Workflows: who accepted and then can not do it has a
+    Task that failed. FHIR keeps `rejected` for a no before any work."""
+    decision = REPLIES[event]
+    return replace(decision, task_status="failed") if event == "decline" and accepted else decision
 
 
 def task_event(status: str, *, interim: bool = False, accepted: bool = False,

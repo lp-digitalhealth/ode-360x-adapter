@@ -627,7 +627,7 @@ function renderCrosswalk() {
   const rows = [
     ["PCC-55 request", "OMG^O19 (NW) + doc", "ServiceRequest + Task(requested)", "referral-sent"],
     ["PCC-55 accept", "OSU^O51 (OK/IP)", "Task → accepted", "accepted"],
-    ["PCC-55 decline; PCC-56 after an accept", "OSU^O51 (UA/CA)", "Task → rejected, Request revoked", "declined"],
+    ["PCC-55 decline; PCC-56 after an accept", "OSU^O51 (UA/CA)", "Task → rejected (failed after an accept), Request stays active", "declined"],
     ["PCC-59", "OSU^O51 (SC/A) + doc", "Task in-progress + interim output", "interim-results"],
     ["PCC-57", "OSU^O51 (SC/CM) + doc", "Task completed, Request completed", "outcome-final"],
     ["PCC-58 request", "OSU^O51 (CA/CA)", "Cancellation Task (requested)", "(unchanged)"],
