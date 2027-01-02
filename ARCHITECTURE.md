@@ -110,6 +110,7 @@ flowchart LR
 | | | `json-envelope` | The same content as JSON. Default in the code |
 | `IheOutboundTransport` | Send a message | `capture` | **Sends nothing.** The caller gets the package. Default |
 | | | `http` | Posts it to one address, without a sign-in |
+| | | `mailbox` | Keeps it until the practice collects it. For tests |
 | | | `direct` | A placeholder: it refuses |
 | `ContentFetcher` | Get images from a dental system | `arex` | Needs the extra `arex` |
 | `ContentPublisher` | Offer images to a dental system | `arex-server`, `none` | `none`, unless images go by ARex |
@@ -302,6 +303,7 @@ The key is the number **and** who gave it: two practices can use the same number
 | Audit log | `ODE_ADAPTER_AUDIT_FILE`, one JSON object on each line | Referral numbers and addresses. No names, no clinical content | Never. It can be moved away while the bridge runs |
 | FHIR files, `file` only | `ODE_ADAPTER_OUTPUT_DIR` | **Yes, clinical** | Never |
 | Images offered by ARex, `arex-server` only | `ODE_ADAPTER_AREX_DATA_DIR` | **Yes, clinical** | When withdrawn in code (`retract`). After their last day they are not served, but they stay on the disk |
+| Messages that wait for the practice, `mailbox` only | In the file of the records | **Yes, clinical** | With the record of their referral |
 | Sent messages, `capture` only | Memory | **Yes, clinical** | At a restart |
 | Loss notes | Nowhere: in the answer, and for a referral also in `Task.note` | They quote the message | |
 
@@ -355,6 +357,7 @@ flowchart TB
 | Address | Who may use it | Protected by |
 |---|---|---|
 | `/360x/inbound` | Senders | The shared token. **Without one set, all are refused** |
+| `/360x/outbox/{number}` | Senders, for their answers. Only with `mailbox` | The same |
 | `/ode/*`, `/episodes*` | The dental system | The same token. **Without one set, they are open** |
 | `/attachments/{token}` | Whoever has the link | A signed link (HMAC-SHA256) that ends, by default after 7 days or when the images do |
 | `/arex/*` | Registered dental systems | A key of their own (`private_key_jwt`), then a token of 300 seconds for one set of images |

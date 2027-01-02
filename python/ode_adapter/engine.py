@@ -693,7 +693,11 @@ class Adapter:
 
     def _send_package(self, env: OutboundEnvelope, packaged: Any, authority: str) -> Any:
         v2 = hl7v2.parse(env.hl7v2)
-        self._logged("360x-sent", self.outbound.send, packaged, facts={
+        def send(package):
+            if getattr(self.outbound, "holds_for_pickup", False):
+                return self.store.put_in_mailbox(v2.referral_id, authority, env.transaction, v2.event, package)
+            return self.outbound.send(package)
+        self._logged("360x-sent", send, packaged, facts={
             "referral_id": v2.referral_id, "authority": authority, "transaction": env.transaction,
             "event": v2.event, "message_id": v2.control_id, "sender": env.sender_direct_address,
             "recipient": env.recipient_direct_address, "to": getattr(self.outbound, "name", None),

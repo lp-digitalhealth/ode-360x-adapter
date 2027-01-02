@@ -2,6 +2,10 @@
 
 ## Next version
 
+### The practice collects the dentist's answer (#85)
+- **New:** the transport `mailbox`, for tests. The bridge keeps each message for the practice, and hands it out with the token at
+  `GET /360x/outbox/{number}`. The messages are deleted with the record of their referral.
+
 ### A C-CDA without a v2 message (#82)
 - **New:** the bridge takes a referral that is a C-CDA alone: the file itself, or a package that holds only documents. The number, the patient
   and the practices are read from the document. It makes up no date to be seen by, and tells the dentist that there was no order.
