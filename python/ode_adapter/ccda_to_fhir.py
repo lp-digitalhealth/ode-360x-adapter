@@ -228,39 +228,59 @@ def identifiers(el) -> list[dict]:
 
 def is_confidential(el) -> bool:
     """An address that the patient wants kept private. HL7's table has no place in FHIR for that mark, and without it the address must not travel."""
-    return "CONF" in (el.get("use") or "").split()
+    return "CONF" in re.split(r"[\s,;]+", (el.get("use") or "").upper())
 
 
-def keep_confidential(roots: list, loss: list[str]) -> tuple[bool, bool, set[str]]:
-    """Before anything is read: what one document marks as confidential for the patient is so wherever it stands, with or without the mark.
-    Gives back whether the patient has such an address, such a phone, and the streets."""
-    plain = lambda text: " ".join(re.findall(r"\w+", text.casefold()))
-    digits = lambda x: re.sub(r"\D", "", x)[-10:]
-    marked = [(tag, x) for root in roots for role in root.findall(".//v3:recordTarget/v3:patientRole", NS)
-              for tag in ("addr", "telecom") for x in role.findall(f"v3:{tag}", NS) if is_confidential(x)]
-    streets, phones = set(), set()
-    for tag, x in marked:
-        if tag == "telecom":
-            phones.add((x.get("value") or "").rpartition(":")[2].casefold())
+SHORT = {"n": "north", "s": "south", "e": "east", "w": "west", "ne": "northeast", "nw": "northwest", "se": "southeast", "sw": "southwest"}
+LAST_WORDS = set("rd road st street ave av avenue blvd boulevard dr drive ln lane ct court pl place way ter terrace cir circle pkwy parkway hwy highway".split())
+
+
+def _streets(addr) -> set[str]:
+    """The streets of an address, in one spelling: "5 N. Shelter Rd" and "05 North Shelter Road" are one. Not "Apt 4"."""
+    of = lambda *tags: [_text(x) for x in addr.iter() if x.tag.split("}")[-1] in tags]
+    found = set()
+    for line in (*of("streetAddressLine"), " ".join(of("houseNumber", "houseNumberNumeric", "direction", "streetName", "streetNameBase", "streetNameType")), addr.text or ""):
+        words = [SHORT.get(w, w).lstrip("0") or "0" for w in re.findall(r"\w+", line.replace(".", "").casefold())]
+        if len(words) > 2 and words[-1] in LAST_WORDS:
+            words.pop()
+        if words and words[0] not in ("apt", "unit", "suite", "ste", "fl", "floor", "room", "rm", "bldg"):
+            found.add(" ".join(words))
+    return found
+
+
+def _number(tel) -> str:
+    """A phone by its last ten digits, without an extension. Anything else, such as an email, as it is."""
+    said = re.split(r"[;?]", (tel.get("value") or "").casefold())[0]
+    digits = re.sub(r"\D", "", said)
+    return digits[-10:] if len(digits) >= 7 and "@" not in said else said.rpartition(":")[2].strip()
+
+
+def keep_confidential(roots: list, loss: list[str]) -> set[str]:
+    """Before anything is read: what one document marks as confidential for the patient is so in all of them, with or without the mark.
+    A document without the mark may just not know. So its addresses of the patient count only if the one with the mark has them too, unmarked.
+    Gives back what the patient has marked: "addr", "telecom"."""
+    hers = {root: [x for role in root.findall(".//v3:recordTarget/v3:patientRole", NS) for x in role] for root in roots}
+    everywhere = lambda tag: [x for root in roots for x in root.iter("{urn:hl7-org:v3}" + tag)]
+    kinds = set()
+    for kind, read in (("addr", _streets), ("telecom", lambda x: {_number(x)} - {""})):
+        mine = {root: [x for x in hers[root] if x.tag == "{urn:hl7-org:v3}" + kind] for root in roots}
+        marking = [root for root in roots if any(map(is_confidential, mine[root]))]
+        if not marking:
             continue
-        lines = [plain(_text(y)) for y in x.iter() if y.tag.split("}")[-1] in ("streetAddressLine", "streetName")] or [plain(_text(x))]
-        streets |= {" ".join(y.split()[:2]) for y in lines if re.match(r"\d+\w? \w", y)} or {" ".join(lines)}     # "5 Shelter" of "5 Shelter Rd"
-    streets.discard("")
-    for root in roots:
-        for x in root.iter("{urn:hl7-org:v3}addr"):
-            if any(f" {s} " in f" {plain(_text(x))} " for s in streets) and not is_confidential(x):
+        kinds.add(kind)
+        hidden = {k for root in marking for x in mine[root] if is_confidential(x) for k in read(x)}
+        known = {k for root in marking for x in mine[root] if not is_confidential(x) for k in read(x)} - hidden
+        doubtful = [x for root in roots if root not in marking for x in mine[root] if not read(x) & known]
+        for x in (*doubtful, *(y for y in everywhere(kind) if read(y) & hidden)):
+            if not is_confidential(x):
                 x.set("use", f"{x.get('use') or ''} CONF".strip())
-        for x in root.iter("{urn:hl7-org:v3}telecom"):
-            said = (x.get("value") or "").rpartition(":")[2].casefold()
-            if said and any(said == p or len(digits(p)) >= 7 and digits(said) == digits(p) for p in phones) and not is_confidential(x):
-                x.set("use", f"{x.get('use') or ''} CONF".strip())
-    if marked:
-        loss.append("An address or a phone of the patient is marked as confidential. It is not carried in the patient's data. "
+    if kinds:
+        loss.append("An address or a phone of the patient is marked as confidential. It is not carried in the patient's data, and neither is one that could be the same. "
                     "It still stands in the original document: take care who sees that.")
-    hers = {x for root in roots for role in root.findall(".//v3:recordTarget/v3:patientRole", NS) for x in role}
-    if any(is_confidential(x) and x not in hers for root in roots for tag in ("addr", "telecom") for x in root.iter("{urn:hl7-org:v3}" + tag)):
+    patients = {x for found in hers.values() for x in found}
+    if any(is_confidential(x) and x not in patients for tag in ("addr", "telecom") for x in everywhere(tag)):
         loss.append("An address or a phone of another person or of an organization is marked as confidential, or is the patient's confidential one. It is not carried.")
-    return any(t == "addr" for t, _ in marked), any(t == "telecom" for t, _ in marked), streets
+    return kinds
 
 
 def _use(el, uses: dict[str, str]) -> dict:

@@ -311,8 +311,70 @@ def test_a_confidential_address_does_not_come_back_through_the_order(keep):
                           {"id": "two.xml", "mime_type": "text/xml", "content": note.replace(' use="CONF"', "").replace("<title>", "<title>Second ", 1)}]})
         said = json.dumps([e["resource"] for e in done["bundle"]["entry"] if e["resource"]["resourceType"] != "DocumentReference"]) + " ".join(done["loss_notes"])
         assert not re.search("shelter|5550111|555-0111", said, re.I)
-        assert "marked as confidential" in said and "order can not say which" in said
+        assert "marked as confidential" in said and "Not read in the order" in said and "PID-11" in said
         assert ("address" in one(done["bundle"], "Patient")) == keep
+
+
+NS3 = 'xmlns="urn:hl7-org:v3"'
+
+
+def doc(inside: str, more: str = ""):
+    return ccda_to_fhir.parse_cda(f"<ClinicalDocument {NS3}><recordTarget><patientRole>{inside}<patient/></patientRole></recordTarget>{more}</ClinicalDocument>")
+
+
+def adr(street: str, use: str = "HP") -> str:
+    return f'<addr use="{use}"><streetAddressLine>{street}</streetAddressLine></addr>'
+
+
+@pytest.mark.parametrize("hidden, again", [("P.O. Box 12", "PO Box 12"), ("5 Shelter Rd", "Five Shelter Rd"), ("5 N Shelter Rd", "05 North Shelter Road"),
+                                          ("Shelter House", "SHELTER HOUSE"), ("5 Shelter Rd", "")])
+def test_another_note_can_not_bring_a_confidential_address_back(hidden, again):
+    """In whatever order the notes stand, and however it is written. What the marking note has without a mark stays good."""
+    own = "1 Main St"
+    for turn in (1, -1):
+        marking, other = doc(adr(hidden, "HP conf") + adr(own)), doc(adr(again) + adr("1 Main Street"))
+        assert ccda_to_fhir.keep_confidential([marking, other][::turn], []) == {"addr"}
+        kept = [ccda_to_fhir._build_patient(x.find(".//v3:patientRole", ccda_to_fhir.NS))["address"] for x in (marking, other)]
+        assert [[a["line"] for a in k] for k in kept] == [[["1 Main St"]], [["1 Main Street"]]]
+
+
+def test_a_confidential_phone_is_known_by_its_digits():
+    a, b = doc('<telecom use="CONF" value="tel:+1-999-555-0111"/>'), doc("", '<author><telecom value="tel:(999)555-0111;ext=12"/><telecom value="tel:(999)555-0112"/></author>')
+    loss: list[str] = []
+    assert ccda_to_fhir.keep_confidential([a, b], loss) == {"telecom"} and len(loss) == 2
+    assert [ccda_to_fhir.is_confidential(t) for t in b.iter("{urn:hl7-org:v3}telecom")] == [True, False]
+
+
+def test_a_practice_near_a_confidential_address_keeps_its_own():
+    x = doc(adr("100 N Shelter Rd", "CONF") + adr("5 St Mary", "CONF"), "<author>" + adr("100 N High St", "WP") + adr("5 St John Ave", "WP") + adr("100 North Shelter Road", "WP") + "</author>")
+    ccda_to_fhir.keep_confidential([x], [])
+    assert [ccda_to_fhir.is_confidential(a) for a in x.find("v3:author", ccda_to_fhir.NS)] == [False, False, True]
+
+
+def test_no_field_of_the_order_repeats_a_confidential_address():
+    need_messages()
+    lines = [x for x in raw("01-request-coded").split("\r") if x]
+    find = lambda name: next((x for x in lines if x.startswith(name)), name)
+    def fill(name, fields):
+        row = find(name).split("|")
+        row += [""] * (50 - len(row))
+        for n, text in fields.items():
+            row[n] = text
+        return "|".join(row)
+    secret = {"PID": dict.fromkeys((11, 12, 13, 14, 23, 40), "SECRET 5550111"), "IN1": dict.fromkeys((5, 6, 7, 19, 44), "SECRET 5550111")}
+    order = "\r".join(fill(x[:3], secret[x[:3]]) if x[:3] in secret else x for x in lines + ([] if find("IN1") != "IN1" else ["IN1|1"])) + "\r"
+    note = (MESSAGES / "01-request-coded" / "document.xml").read_text("utf-8").replace("<patient>", HIDDEN + "<patient>", 1)
+    done = adapter().handle_inbound(envelope("01-request-coded") | {"hl7v2": order, "documents": [{"id": "n.xml", "mime_type": "text/xml", "content": note}]})
+    said = json.dumps([e["resource"] for e in done["bundle"]["entry"] if e["resource"]["resourceType"] != "DocumentReference"]) + " ".join(done["loss_notes"])
+    assert "SECRET" not in said and "5550111" not in said and "IN1-19" in said and "PID-40" in said
+
+
+def test_an_address_that_ends_this_year_is_still_good():
+    since = {"city": "Lima", "period": {"start": "2020-06-15"}}
+    assert request_to_fhir._is_among({"city": "Lima", "state": "OH"}, [since])         # the dates are no words of the address
+    over = lambda end: request_to_fhir._is_over({"period": {"end": end}}, "2027-02-02")
+    assert [over(x) for x in ("2026", "2027-01", "2027-02-01", "2027", "2027-02", "2027-02-02")] == [True] * 3 + [False] * 3
+    assert not request_to_fhir._is_over({}, "2027-02-02")
 
 
 def test_a_confidential_address_of_somebody_else_or_in_an_answer_is_told():
@@ -358,10 +420,11 @@ def test_the_orders_phone_is_compared_by_its_digits_and_an_old_address_is_not_th
 
 
 def test_an_allergy_in_an_iam_beside_a_document_is_told():
-    b, loss = told("<patient>", "<patient>", "IAM|1|DA|^Penicillin|SV|Hives\rIAM|2|DA|^Latex||||||||||||||I\rIAM|3|DA|^Codeine||||||||2001||||||U\rIAM|4|DA\r")
+    b, loss = told("<patient>", "<patient>", "IAM|1|DA|^Penicillin|SV|Hives\rIAM|2|DA|^Latex||||||||||||||I\rIAM|3|DA|^Codeine||||||||2001||||||U\rIAM|4|DA||||||||||||Reporter^Rita\r")
     notes = " ".join(n["text"] for n in one(b, "ServiceRequest")["note"])
     assert "Allergy: Penicillin (Hives; severity: SV)" in notes and "Latex (the order marks it as deleted or not active)" in notes
     assert "Codeine (the order says: Unconfirmed)" in notes and "Allergy: sent without a name" in notes
+    assert "IAM-14 (not repeated here)" in loss and "Rita" not in loss + notes
     assert "IAM-11: 2001" in loss and not re.search(r"does not read: [^.]*IAM[.,]", loss)
 
 

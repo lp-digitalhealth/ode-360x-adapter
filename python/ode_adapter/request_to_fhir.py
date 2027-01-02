@@ -85,6 +85,8 @@ BESIDE_THE_FACT = ("identifier", "note", "recorder", "recordedDate", "requester"
 READ_FIELDS = {"PID": {1, 3, 5, 7, 8, 10, 11, 13, 15, 22}, "IN1": {1, 2, 3, 4, 8, 9, 12, 13, 16, 17, 18, 36, 49}, "ORC": {1, 2, 9, 12},
                "TQ1": {1, 6, 7, 8, 9, 10, 11, 14}, "OBR": {1, 2, 4, 16, 31}, "NTE": {1, 3}, "DG1": {1, 2, 3, 4}, "AL1": {1, 3, 5}}
 NUMBERS_OF_A_PERSON = {("PID", n) for n in (2, 4, 18, 19, 20, 21)}     # social security, driver's license: not repeated
+# The fields of an order that can hold an address or a phone of the patient, also under another person's name.
+WHERE_TO_FIND_A_PATIENT = {"PID": {"addr": {11, 12, 23}, "telecom": {13, 14, 40}}, "IN1": {"addr": {5, 19, 44}, "telecom": {6, 7}}}
 ONLY_THE_FIRST = {("ORC", 12): "ordering person", ("PID", 5): "name", ("PID", 11): "address", ("PID", 13): "phone number"}
 NOT_CODED = "Text as the sender wrote it. The sender gave no code, and the bridge added none."
 
@@ -215,19 +217,16 @@ class _Request:
             self._only_in_the_order(v2)
 
     def _confidential(self, roots: list) -> None:
-        """What a note marks as confidential does not come back through the order, which has no such mark."""
-        address, phone, streets = keep_confidential(roots, self.loss)
-        if not self.v2 or not (address or phone):
+        """What a note marks as confidential does not come back through the order. The order can write it in another way:
+        so nothing is compared, and no field that can hold it is read or repeated."""
+        self.private = keep_confidential(roots, self.loss)
+        if not self.v2 or not self.private:
             return
-        segments = {name: [list(row) for row in rows] for name, rows in self.v2.segments.items()}
-        for row in segments.get("PID", []):
-            gone = [n for n in ((11,) if address else ()) + ((13, 14, 40) if phone else ()) if n < len(row) and _all_of(row[n])]
-            for n in gone:
-                row[n] = ""
-            if gone:
-                self.loss.append("The patient's address or phone in the order is not read, because a note marks one as confidential and the order can not say which. Ask the practice.")
-        for row in segments.get("IN1", []):
-            row[1:] = ["" if any(f" {s} " in f" {' '.join(re.findall(r'[^\W_]+', x.casefold()))} " for s in streets) else x for x in row[1:]]
+        hidden = {name: set().union(*(fields[kind] for kind in self.private)) for name, fields in WHERE_TO_FIND_A_PATIENT.items()}
+        segments = {name: [["" if n in hidden.get(name, ()) else x for n, x in enumerate(row)] for row in rows] for name, rows in self.v2.segments.items()}
+        gone = [f"{name}-{n}" for name in hidden for n in sorted(hidden[name]) if any(n < len(row) and _all_of(row[n]) for row in self.v2.segments.get(name, []))]
+        if gone:
+            self.loss.append(f"Not read in the order, because a note marks an address or a phone of the patient as confidential and these fields could repeat it: {', '.join(gone)}. Ask the practice.")
         self.v2 = copy.copy(self.v2)
         self.v2.segments = segments
 
@@ -406,7 +405,7 @@ class _Request:
             patient.setdefault("identifier", []).extend(
                 i for i in order.pop("identifier", []) if i["system"] not in known)
             for key, what in (("address", "address"), ("telecom", "phone or email")):
-                new = [x for x in order.get(key, []) if patient.get(key) and not _is_among(x, [y for y in patient[key] if y.get("use") != "old" and not (y.get("period", {}).get("end") or "9")[:10] < self.day[:10]])]
+                new = [x for x in order.get(key, []) if patient.get(key) and not _is_among(x, [y for y in patient[key] if y.get("use") != "old" and not _is_over(y, self.day)])]
                 if new:
                     self.loss.append(f"The order gives another {what} than the note: {'; '.join(' '.join(_words_in(x)) for x in new)}. The note's is carried.")
             for key, value in order.items():
@@ -1292,7 +1291,9 @@ class _Request:
         patient = self.entries[0]["resource"]
         for key, what in (("address", "address"), ("telecom", "phone or email"), ("communication", "language")):
             new = [x for x in other.get(key, []) if not _is_among(x, patient.get(key, []))]
-            if new:
+            if new and {"address": "addr", "telecom": "telecom"}.get(key) in self.private:
+                self.loss.append(f"The patient has another {what} in {title}. It is not repeated here, because one is marked as confidential.")
+            elif new:
                 said = "; ".join(" ".join(_words_in(x)) for x in new)
                 self.loss.append(f"The patient has another {what} in {title}: {said}. " + (
                     "The one of the referral note is carried." if patient.get(key) else "It is not carried."))
@@ -1952,6 +1953,12 @@ def _social_security(field: str) -> bool:
     """Whether the first repetition of a field (CX, XCN) is one."""
     first = first_of(field)
     return bool(first) and _no_number(first).startswith("a social")
+
+
+def _is_over(x: dict, day: str) -> bool:
+    """Its period ended before this day. One that ends "in 2027" is good for all of 2027."""
+    end = x.get("period", {}).get("end", "")[:10]
+    return bool(end) and end < day[:len(end)]
 
 
 def _is_among(new: dict, known: list[dict]) -> bool:

@@ -45,12 +45,14 @@ US Core, Clinical Order Workflows and ARex have not been compared field by field
 - **The bridge:** ServiceRequest, Task and Coverage, as the end of [ccda-to-fhir.md](ccda-to-fhir.md) says.
 - **Request:** a page for the Referral Note, agreed between both guides.
 
-### R-5. For C-CDA on FHIR: an address that is confidential
+### R-5. For C-CDA on FHIR and HL7 v2 to FHIR: an address that is confidential
 - **Need:** a patient may hide an address, for example from a violent partner. The mark must travel with it.
-- **The guide:** C-CDA can say `use="CONF"`. The table for the use of an address has no target for it, and we found no other advice.
-- **The bridge:** does not carry such an address, and says so in a loss note, without the address. If it is the patient's, the order's address is not read either: the order has no such mark.
-  The original document travels with the referral, and still has it. So has any free text that names it.
-- **Request:** advice: where the mark goes, or that the address must be left out.
+- **The guides:** C-CDA can say `use="CONF"`. The table for the use of an address has no target for it, and we found no other advice. HL7 v2 has codes for protected
+  contact details too (tables 0618 and 0717). We found no row for them in the guide's maps of a patient's address and phone.
+- **The bridge:** if a C-CDA marks an address or a phone of the patient, it is not carried, and a loss note says so, without repeating it. The order, and a note without the mark, could repeat it
+  in another spelling. So the order's addresses or phones are not read either. The original document travels with the referral and still has it, and so has any free text that names it. If another person, such as a relative, has the same address in quite another spelling, the bridge does not notice.
+  **The bridge does not read v2's own marks yet:** it only says which segments it did not read.
+- **Request:** advice, the same in both guides: where the mark goes, or that the address must be left out.
 
 ### R-6. For Clinical Order Workflows: what happens to a referral
 - **Need:** 360X tells that the patient did not come, and that a referral was declined, with a reason.
@@ -81,7 +83,7 @@ US Core, Clinical Order Workflows and ARex have not been compared field by field
 | A patient's `id` that is only a root | `identifier` | not carried | It can be new in each document, and the bridge tells patients apart by their numbers |
 | Who wrote each entry | Provenance | one Provenance for each author of a document | The entry has its `recorder` or `requester` |
 | `ORC-2` | `identifier` of type `PLAC` | `identifier` with OHIA's system for referral numbers, and with the sender's OID, without the type | The ODE guide finds a referral by this system. The type could be added |
-| `MSH-4` | `MessageHeader.sender` | `Task.requester` and Provenance | The bridge writes a transaction, not a message |
+| `MSH-4` | `MessageHeader.sender`, and a Provenance agent | `Task.requester`, and the Provenance agent | The bridge writes a transaction, not a message |
 | `TQ1-10` | nothing for a ServiceRequest (for a medicine: `dosageInstruction`) | a note, as written | It can hold clinical words |
 | `IN1-2` | `Coverage.identifier` | `Coverage.class` of type plan | 360X sends the plan's name here |
 | Who lists a medicine | `requester` | `recorder`, if the medicine is on a list (`EVN`) | Who lists it did not always prescribe it |

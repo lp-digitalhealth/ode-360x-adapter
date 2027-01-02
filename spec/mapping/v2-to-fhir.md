@@ -11,7 +11,7 @@ For the referral order of 360X (`OMG^O19`, `PCC-55`). The guide is HL7's *v2-to-
 | ORC-2 | Referral number (OBR-2 is the same number) | `identifier`, type PLAC | `identifier` with the system `urn:ohia:referral-id` on ServiceRequest and Task, and again with the sender's own OID | **Differs:** the ODE guide finds a referral by this system. The type `PLAC` is not written |
 | ORC-9 | Time of the order | `authoredOn` | the same | Same |
 | ORC-12 | Who orders (OBR-16 if empty) | `requester`, a PractitionerRole | the same, with the practice of MSH-4 | Same |
-| MSH-4 | Sending practice | `MessageHeader.sender` | Organization, as `Task.requester` and in Provenance | **Differs:** the bridge writes a transaction, not a message. There is no MessageHeader |
+| MSH-4 | Sending practice | `MessageHeader.sender`, and a Provenance agent | Organization, as `Task.requester` and in Provenance | **Differs:** the bridge writes a transaction, not a message. There is no MessageHeader |
 | TQ1-7 | First date | `occurrenceTiming.repeat.boundsPeriod.start` | `ServiceRequest.note` and a loss note | **Differs:** 360X gives it no meaning in a referral |
 | TQ1-8 | Day to be seen by | `occurrenceTiming.repeat.boundsPeriod.end` | `occurrencePeriod.end`, and `Task.restriction.period.end` | **Differs:** a Timing is for something that repeats, and a referral is one visit. The date and its meaning are the same |
 | TQ1-9 | Priority flag | `priority` | `ServiceRequest.note` and a loss note. Never `priority` | **Differs:** 360X says that such words mean different things to different practices. The date tells how urgent it is |
@@ -27,7 +27,7 @@ For the referral order of 360X (`OMG^O19`, `PCC-55`). The guide is HL7's *v2-to-
 | PID-7 | Date of birth | `Patient.birthDate` | the same. Must fit the note, or the package is refused | Same |
 | PID-8 | Sex | `Patient.gender` | the same, if the note has none. HL7's table 0001 | Same |
 | PID-10 | Race | nothing | US Core race. A code only from the CDC's list | **Differs:** the guide is international. US Core has a place (R-3) |
-| PID-11 | Address | `Patient.address` | the same, if the note has none, with its `use`. Only the first; others in a loss note | Same |
+| PID-11 | Address | `Patient.address` | the same, if the note has none, and marks none as confidential, with its `use`. Only the first; others in a loss note | Same |
 | PID-13 | Phone, email | `Patient.telecom` | the same, if the note has none, and marks none as confidential. Only the first; others in a loss note. Without a kind (`PID-13.3`) it is a `phone`, where the guide says that the system is unknown | **Differs:** FHIR wants a system, and the field is called phone number |
 | PID-15 | Language | `Patient.communication.language` | the same, if the note has none | Same |
 | PID-19 | Social security number | `Patient.identifier` | not carried. A loss note says that the field was filled, without the number | **Differs:** a dentist does not need it for a referral |
