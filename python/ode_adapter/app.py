@@ -144,6 +144,24 @@ async def inbound_360x(request: Request) -> dict:
         raise HTTPException(status_code=422, detail=str(exc))
 
 
+@app.get("/360x/outbox/{referral_id}")
+def outbox_360x(referral_id: str, request: Request) -> dict:
+    """What waits for the practice that sent this referral: the dentist's answers, as the packages that the bridge made.
+    Only with the `mailbox` transport. They stay until the referral's record is deleted, so they can be read again."""
+    _signed_in(request)
+    if not getattr(adapter.outbound, "holds_for_pickup", False):
+        raise HTTPException(status_code=404, detail="this bridge keeps no answers: ODE_ADAPTER_IHE_TRANSPORT is not `mailbox`")
+    try:
+        ep = adapter.store.get(referral_id)
+    except ValueError as exc:                    # two practices use this number
+        raise HTTPException(status_code=409, detail=str(exc))
+    if ep is None:
+        raise HTTPException(status_code=404, detail="the bridge has no referral with this number")
+    messages = adapter.store.mailbox(ep)
+    adapter.audit.write("360x-collected", referral_id=ep.referral_id, authority=ep.authority, messages=len(messages))
+    return {"referral_id": ep.referral_id, "messages": messages}
+
+
 def _signed_in(request: Request) -> None:
     scheme, _, token = request.headers.get("authorization", "").partition(" ")
     expected = settings.inbound_token

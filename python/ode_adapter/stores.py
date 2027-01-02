@@ -1,6 +1,6 @@
 """Referral records + directory — core stateful services.
 
-The bridge passes clinical data on and does not keep it. For each referral it keeps only what
+The bridge passes clinical data on and does not keep it, except in the `mailbox`, if that is how it sends. For each referral it keeps only what
 it needs to match the next message and to write one: see `Episode`.
 
 `CorrelationStore` holds the records in memory; `SqliteStore` holds them in a file, so they
@@ -9,6 +9,7 @@ methods marked "storage", then pass the store to `Adapter(store=...)`.
 """
 from __future__ import annotations
 
+import base64
 import copy
 import json
 import os
@@ -100,6 +101,7 @@ class CorrelationStore:
             raise ValueError("the days to keep a closed referral can not be less than 0")
         self.keep_days = keep_days
         self._episodes: dict[tuple[str, str], Episode] = {}
+        self._mailbox: list[tuple[str, str, dict]] = []
 
     def save(self, ep: Episode) -> Episode:
         """A record without a request (an answer to a referral that the bridge does not know) can
@@ -142,7 +144,24 @@ class CorrelationStore:
         """Delete what was closed longer ago than `keep_days`. Runs whenever the store is used."""
         self._delete_closed_before(_now(-min(self.keep_days, 36500)))
 
+    def put_in_mailbox(self, referral_id: str, authority: str, transaction: str, event: str | None, package) -> None:
+        """Keep a message until the practice collects it. It has clinical content, and is deleted with the referral's record."""
+        content = ({"content_type": "application/zip", "encoding": "base64", "content": base64.b64encode(package).decode("ascii")}
+                   if isinstance(package, bytes) else {"content_type": "application/json", "content": package})
+        self._put_message(referral_id, authority, {"at": _now(), "transaction": transaction, "event": event, "package": content})
+
+    def mailbox(self, ep: Episode) -> list[dict]:
+        """The messages for the practice about this referral, the oldest first."""
+        self.delete_old()
+        return self._messages(ep.referral_id, ep.authority)
+
     # ------------------------------ storage ------------------------------ #
+    def _put_message(self, referral_id: str, authority: str, message: dict) -> None:
+        self._mailbox.append((referral_id, authority, copy.deepcopy(message)))
+
+    def _messages(self, referral_id: str, authority: str) -> list[dict]:
+        return copy.deepcopy([m for r, a, m in self._mailbox if (r, a) == (referral_id, authority)])
+
     def _put(self, ep: Episode) -> None:
         """Add the record, or replace the one with the same referral id and authority."""
         self._episodes[(ep.referral_id, ep.authority)] = copy.deepcopy(ep)
@@ -158,6 +177,7 @@ class CorrelationStore:
         for key, e in list(self._episodes.items()):
             if e.closed and e.closed < when:
                 self._episodes.pop(key, None)
+                self._mailbox = [m for m in self._mailbox if m[:2] != key]
 
     def close(self) -> None:
         pass
@@ -189,6 +209,7 @@ class SqliteStore(CorrelationStore):
             self._db.execute("BEGIN EXCLUSIVE")
             self._db.execute("CREATE TABLE IF NOT EXISTS referral (referral_id TEXT, authority TEXT, "
                              "closed TEXT, record TEXT NOT NULL, PRIMARY KEY (referral_id, authority))")
+            self._db.execute("CREATE TABLE IF NOT EXISTS mailbox (referral_id TEXT, authority TEXT, message TEXT NOT NULL)")
             self._db.execute("COMMIT")
         except sqlite3.OperationalError as exc:
             self._db.close()
@@ -216,7 +237,19 @@ class SqliteStore(CorrelationStore):
 
     def _delete_closed_before(self, when: str) -> None:
         with self._lock:
-            self._db.execute("DELETE FROM referral WHERE closed < ?", (when,))
+            old = self._db.execute("SELECT referral_id, authority FROM referral WHERE closed < ?", (when,)).fetchall()
+            self._db.executemany("DELETE FROM mailbox WHERE referral_id = ? AND authority = ?", old)      # first: it has the clinical content
+            self._db.executemany("DELETE FROM referral WHERE referral_id = ? AND authority = ?", old)
+
+    def _put_message(self, referral_id: str, authority: str, message: dict) -> None:
+        with self._lock:
+            self._db.execute("INSERT INTO mailbox VALUES (?, ?, ?)", (referral_id, authority, json.dumps(message)))
+
+    def _messages(self, referral_id: str, authority: str) -> list[dict]:
+        with self._lock:
+            rows = self._db.execute("SELECT message FROM mailbox WHERE referral_id = ? AND authority = ? ORDER BY rowid",
+                                    (referral_id, authority)).fetchall()
+        return [json.loads(row[0]) for row in rows]
 
     def close(self) -> None:
         with self._lock:
