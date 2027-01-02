@@ -50,7 +50,8 @@ US Core, Clinical Order Workflows and ARex have not been compared field by field
 - **The guides:** C-CDA can say `use="CONF"`. The table for the use of an address has no target for it, and we found no other advice. HL7 v2 has codes for protected
   contact details too (tables 0618 and 0717). We found no row for them in the guide's maps of a patient's address and phone.
 - **The bridge:** if a C-CDA marks an address or a phone of the patient, it is not carried, and a loss note says so, without repeating it. The order, and a note without the mark, could repeat it
-  in another spelling. So the order's addresses or phones are not read either. The original document travels with the referral and still has it, and so has any free text that names it. If another person, such as a relative, has the same address in quite another spelling, the bridge does not notice.
+  in another spelling. So the order's addresses or phones are not read either. The original document travels with the referral and still has it, and so has any free text that names it. If the marked note itself has the
+  address a second time without the mark, for the patient or for somebody else, the bridge knows it in most spellings, but not in all ("Five" for "5").
   **The bridge does not read v2's own marks yet:** it only says which segments it did not read.
 - **Request:** advice, the same in both guides: where the mark goes, or that the address must be left out.
 

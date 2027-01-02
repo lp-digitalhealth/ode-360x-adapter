@@ -339,16 +339,16 @@ def test_another_note_can_not_bring_a_confidential_address_back(hidden, again):
 
 
 def test_a_confidential_phone_is_known_by_its_digits():
-    a, b = doc('<telecom use="CONF" value="tel:+1-999-555-0111"/>'), doc("", '<author><telecom value="tel:(999)555-0111;ext=12"/><telecom value="tel:(999)555-0112"/></author>')
+    a, b = doc('<telecom use="CONF" value="tel:+1-999-555-0111"/>'), doc("", '<author><telecom value="tel:(999)555-0111;ext=12"/><telecom value="tel:(999)555-0112"/><telecom value="tel:999-555-0111 x3"/></author>')
     loss: list[str] = []
     assert ccda_to_fhir.keep_confidential([a, b], loss) == {"telecom"} and len(loss) == 2
-    assert [ccda_to_fhir.is_confidential(t) for t in b.iter("{urn:hl7-org:v3}telecom")] == [True, False]
+    assert [ccda_to_fhir.is_confidential(t) for t in b.iter("{urn:hl7-org:v3}telecom")] == [True, False, True]
 
 
 def test_a_practice_near_a_confidential_address_keeps_its_own():
-    x = doc(adr("100 N Shelter Rd", "CONF") + adr("5 St Mary", "CONF"), "<author>" + adr("100 N High St", "WP") + adr("5 St John Ave", "WP") + adr("100 North Shelter Road", "WP") + "</author>")
+    x = doc(adr("100 N Shelter Rd", "CONF") + adr("5 St Mary", "CONF"), "<author>" + adr("100 N High St", "WP") + adr("5 St John Ave", "WP") + adr("100 North Shelter Road", "WP") + adr("100 N Shelter Rd, Apt 4", "WP") + "</author>")
     ccda_to_fhir.keep_confidential([x], [])
-    assert [ccda_to_fhir.is_confidential(a) for a in x.find("v3:author", ccda_to_fhir.NS)] == [False, False, True]
+    assert [ccda_to_fhir.is_confidential(a) for a in x.find("v3:author", ccda_to_fhir.NS)] == [False, False, True, True]
 
 
 def test_no_field_of_the_order_repeats_a_confidential_address():

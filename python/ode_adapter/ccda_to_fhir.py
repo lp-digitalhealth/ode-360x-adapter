@@ -234,6 +234,8 @@ def is_confidential(el) -> bool:
 SHORT = {"n": "north", "s": "south", "e": "east", "w": "west", "ne": "northeast", "nw": "northwest", "se": "southeast", "sw": "southwest"}
 LAST_WORDS = set("rd road st street ave av avenue blvd boulevard dr drive ln lane ct court pl place way ter terrace cir circle pkwy parkway hwy highway".split())
 
+INSIDE = {"apt", "apartment", "unit", "suite", "ste", "fl", "floor", "room", "rm", "bldg"}
+
 
 def _streets(addr) -> set[str]:
     """The streets of an address, in one spelling: "5 N. Shelter Rd" and "05 North Shelter Road" are one. Not "Apt 4"."""
@@ -241,16 +243,18 @@ def _streets(addr) -> set[str]:
     found = set()
     for line in (*of("streetAddressLine"), " ".join(of("houseNumber", "houseNumberNumeric", "direction", "streetName", "streetNameBase", "streetNameType")), addr.text or ""):
         words = [SHORT.get(w, w).lstrip("0") or "0" for w in re.findall(r"\w+", line.replace(".", "").casefold())]
+        inside = next((n for n, w in enumerate(words) if n > 1 and w in INSIDE), len(words))       # "5 Shelter Rd Apt 4"
+        words = words[:inside]
         if len(words) > 2 and words[-1] in LAST_WORDS:
             words.pop()
-        if words and words[0] not in ("apt", "unit", "suite", "ste", "fl", "floor", "room", "rm", "bldg"):
+        if words and words[0] not in INSIDE:
             found.add(" ".join(words))
     return found
 
 
 def _number(tel) -> str:
     """A phone by its last ten digits, without an extension. Anything else, such as an email, as it is."""
-    said = re.split(r"[;?]", (tel.get("value") or "").casefold())[0]
+    said = re.split(r"[;?]|(?<=\d)\s*(?:ext\.?|x)\s*(?=\d+$)", (tel.get("value") or "").casefold())[0]
     digits = re.sub(r"\D", "", said)
     return digits[-10:] if len(digits) >= 7 and "@" not in said else said.rpartition(":")[2].strip()
 
