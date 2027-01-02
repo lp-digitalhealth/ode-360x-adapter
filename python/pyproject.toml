@@ -28,6 +28,9 @@ version = { attr = "ode_adapter.__version__" }
 [tool.setuptools.packages.find]
 include = ["ode_adapter*"]
 
+[tool.setuptools.package-data]
+ode_adapter = ["hl7/SHA256SUMS", "hl7/*/*.json"]       # HL7's code tables, see hl7_maps.py
+
 # Third-party plugins can register here; the registry loads this group lazily.
 # [project.entry-points."ode_adapter.plugins"]
 # my-backend = "my_pkg.my_backend"

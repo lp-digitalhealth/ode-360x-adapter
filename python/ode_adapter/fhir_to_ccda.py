@@ -21,6 +21,9 @@ import re
 from datetime import datetime, timezone
 
 from . import answer_text, arex_common, config
+from .hl7_maps import table
+
+SEX, NULL = table("FC-AdministrativeGender"), table("FC-DataAbsentReasonNullFlavor")
 
 CDA_HEADER_TEMPLATE = """<?xml version="1.0" encoding="UTF-8"?>
 <ClinicalDocument xmlns="urn:hl7-org:v3" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
@@ -59,11 +62,18 @@ def _esc(s: str) -> str:
     return html.escape(re.sub(r"[^\t\n\r\x20-\uD7FF\uE000-\uFFFD\U00010000-\U0010FFFF]", " ", s or ""), quote=True)
 
 
+def _sex(patient: dict) -> str:
+    """Unknown, or not given, is a nullFlavor: HL7's table FC-DataAbsentReasonNullFlavor."""
+    code = SEX.get((patient.get("gender") or "").lower())
+    return (f'<administrativeGenderCode code="{code}" codeSystem="2.16.840.1.113883.5.1"/>' if code else
+            f'<administrativeGenderCode nullFlavor="{NULL["unknown"]}"/>')
+
+
 def _patient_fragment(patient: dict | None) -> str:
     if not patient:
         return '<id nullFlavor="UNK"/>'
     ident = (patient.get("identifier") or [{}])[0]
-    sex = {"male": "M", "female": "F", "other": "UN"}.get(patient.get("gender"))
+    sex = _sex(patient)
     born = (patient.get("birthDate") or "").replace("-", "")
     name = (patient.get("name") or [{}])[0]
     given = " ".join(name.get("given", []))
@@ -72,7 +82,7 @@ def _patient_fragment(patient: dict | None) -> str:
         f'extension="{_esc(ident.get("value",""))}"/>'
         f'<patient><name><given>{_esc(given)}</given>'
         f'<family>{_esc(name.get("family",""))}</family></name>'
-        + (f'<administrativeGenderCode code="{sex}" codeSystem="2.16.840.1.113883.5.1"/>' if sex else "")
+        + sex
         + (f'<birthTime value="{_esc(born)}"/>' if born else "") + "</patient>"
     )
 
@@ -377,12 +387,11 @@ def _rich_patient_fragment(p: dict, numbers_oid: str) -> str:
             + "</addr>")
     if p.get("phone"):
         frags.append(f'<telecom value="tel:{_esc(p["phone"])}"/>')
-    gender = {"male": "M", "female": "F"}.get((p.get("gender") or "").lower(), "UN")
     bd = (p.get("birthDate") or "").replace("-", "")
     frags.append(
         f'<patient><name><given>{_esc(p.get("given",""))}</given>'
         f'<family>{_esc(p.get("family",""))}</family></name>'
-        f'<administrativeGenderCode code="{gender}"/>'
+        + _sex(p)
         + (f'<birthTime value="{_esc(bd)}"/>' if bd else "")
         + "</patient>")
     return "".join(frags)

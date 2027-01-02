@@ -97,6 +97,20 @@ TO_THE_DENTIST = {"accept": ["accept"], "decline": ["decline"], "visit": ["accep
                   "result": ["accept", "interim", "outcome"]}
 
 
+# The published answer has no coded procedure or result. The codes are those of the example in HL7's guide, and a usual laboratory test.
+_NAMES = 'xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"'
+_PROCEDURE = ('<entry><procedure classCode="PROC" moodCode="EVN"{}><id root="2.999.1.9" extension="{}"/><code code="80146002" codeSystem="2.16.840.1.113883.6.96" '
+              'displayName="Excision of appendix"/><statusCode code="{}"/>{}</procedure></entry>')
+_RESULT = ('<entry><observation classCode="OBS" moodCode="EVN"><code code="4548-4" codeSystem="2.16.840.1.113883.6.1" displayName="Hemoglobin A1c"/>'
+           '<statusCode code="{}"/><effectiveTime value="20270210"/><value xsi:type="PQ" value="7.1" unit="%"/></observation></entry>')
+_DAY = '<effectiveTime value="20270210"/>'
+CODED = (f'<component><section {_NAMES}><code code="47519-4" codeSystem="2.16.840.1.113883.6.1"/><text>Procedures</text>'
+         + _PROCEDURE.format("", 1, "completed", _DAY) + _PROCEDURE.format(' negationInd="true"', 2, "completed", _DAY)
+         + _PROCEDURE.format("", 3, "cancelled", "") + "</section></component>"
+         f'<component><section {_NAMES}><code code="30954-2" codeSystem="2.16.840.1.113883.6.1"/><text>Results</text>'
+         + _RESULT.format("completed") + _RESULT.format("active") + "</section></component>")
+
+
 def convert_answer_to_the_dentist(messages: Path, events: list[str], out: Path, name: str) -> list[Path]:
     who = re.compile(r"<recordTarget>.*?</recordTarget>", re.S)
     mine = ('<recordTarget><patientRole><id root="2.999.1.1" extension="M-1"/><patient><name><given>Test</given><family>Patient</family></name>'
@@ -109,7 +123,8 @@ def convert_answer_to_the_dentist(messages: Path, events: list[str], out: Path, 
             documents = []
             if event in ("interim", "outcome"):
                 note = (messages / ("06-interim-result" if event == "interim" else "07-outcome") / "document.xml").read_text("utf-8")
-                documents = [{"id": "note.xml", "mime_type": "text/xml", "content": who.sub(mine, note, count=1)}]
+                documents = [{"id": "note.xml", "mime_type": "text/xml", "content": who.sub(mine, note, count=1).replace(
+                    "<structuredBody>", "<structuredBody>" + (CODED if event == "outcome" else ""), 1)}]
             if event.startswith("appointment") or event == "no-show":
                 message = hl7v2.build_appointment(event, about, appointment_id=("A-1", "2.999.2.3"), start="2095-02-01T10:00:00-05:00",
                                                   end="2095-02-01T11:00:00-05:00" if event == "appointment-moved" else None, provider=None, notes=["A note"])

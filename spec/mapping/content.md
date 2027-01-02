@@ -67,7 +67,8 @@ All are read, if they are about the same patient. Otherwise the package is refus
 
 **Where the main facts go**
 
-The order, field by field, beside HL7's guide: [v2-to-fhir.md](v2-to-fhir.md).
+Field by field, beside HL7's guides: the order in [v2-to-fhir.md](v2-to-fhir.md), the document in [ccda-to-fhir.md](ccda-to-fhir.md).
+The code tables are HL7's own files. What we request from the guides' authors, and where we knowingly do something else: [for-the-authors.md](for-the-authors.md).
 
 | From | To |
 |---|---|

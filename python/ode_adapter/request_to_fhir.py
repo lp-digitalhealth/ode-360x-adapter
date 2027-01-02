@@ -16,6 +16,7 @@ result and on the Task. Mapping: spec/mapping/content.md.
 from __future__ import annotations
 
 import base64
+import copy
 import hashlib
 import json
 import re
@@ -24,9 +25,10 @@ from datetime import date
 
 from . import config, cow
 from .attachments import InboundAttachmentHandler
-from .ccda_to_fhir import (NS, SSN_OID, _build_patient, _build_provenance, _entry, _q, _text, _urn,
-                           extract_observation_media, oid_system, parse_cda)
+from .ccda_to_fhir import (NS, SSN_OID, UNKNOWN_TIME, _build_patient, _build_provenance, _entry, _q, _text, _urn,
+                           _date, _real, _stamp, extract_observation_media, identifiers, keep_confidential, oid_system, parse_cda)
 from .hl7v2 import NPI_OID, Day, Party, Provider, V2Message, _component, first_of, is_npi, to_iso, read_date, unescape
+from .hl7_maps import names, table
 from .xdm import XdmDocument
 
 US_CORE = "http://hl7.org/fhir/us/core/StructureDefinition/us-core-"
@@ -44,11 +46,8 @@ RELATIONSHIP = {"SEL": "self", "SPO": "spouse", "CHD": "child", "PAR": "parent"}
 # IN1-17 says who the insured person is to the patient. Coverage.relationship says who the patient is to the
 # insured person. "Child" is in neither table: senders write it both ways.
 PATIENT_IS = {"SEL": "self", "SPO": "spouse", "PAR": "child", "MTH": "child", "FTH": "child"}
-INSURED_IS = {"SPO": ("SPS", "spouse"), "PAR": ("PRN", "parent"), "MTH": ("MTH", "mother"), "FTH": ("FTH", "father")}
-# HL7, C-CDA on FHIR, ConceptMap CF-NoKnownAllergies: a negated allergy with no substance.
-NO_KNOWN_ALLERGY = {"414285001": ("429625007", "No known food allergy"),
-                    "416098002": ("409137002", "No known drug allergy"),
-                    "419199007": ("716186003", "No known allergy")}
+INSURED_IS = {k: v for k, v in names("table-hl70063-to-v3-rolecode", "v3-RoleCode").items() if k in ("SPO", "PAR", "MTH", "FTH")}
+NO_KNOWN_ALLERGY = names("CF-NoKnownAllergies")         # a negated allergy with no substance
 NOTHING = re.compile(r"(no|none|not|nil|nkda|nka|denies|negative|unknown|n/a)\b", re.I)
 # Words about allergies in general, with no substance named. Only these may get a "no known allergy" code.
 NO_ALLERGIES = re.compile(r"(nkda|nka|none|none known|(no|denies|denies any|no known|not known to have)( known)?( drug| food| medication| medicine)?"
@@ -60,17 +59,17 @@ NOT_AN_ALLERGY = re.compile(r"unk|unknown|not known|n/?a|denies|denied|not asked
 # Words that say a line is not a present fact. Such a line is never turned into a resource by itself.
 NOT_NOW = re.compile(r"\b(stopped|discontinued|d/c|no longer|resolved|inactive|former|ended|denies|denied|ruled out|"
                      r"negative for|history of|family|never)\b", re.I)
-# HL7, C-CDA on FHIR 2.0.0: ConceptMaps CF-ProblemStatus, CF-AllergyStatus, CF-Severity and CF-Criticality.
-PROBLEM_STATUS = {"413322009": "resolved", "73425007": "inactive", "277022003": "remission",
-                  "246455001": "recurrence", "263855007": "relapse", "55561003": "active"}
-ALLERGY_STATUS = {"413322009": "resolved", "73425007": "inactive", "55561003": "active"}
-SEVERITY = {"255604002": "mild", "6736007": "moderate", "24484000": "severe"}
-CRITICALITY = {"CRITH": "high", "CRITL": "low", "CRITU": "unable-to-assess"}
-# CF-AllergyIntoleranceType and CF-AllergyIntoleranceCategory.
-ALLERGY_KIND = {"235719002": {"type": "intolerance", "category": ["food"]}, "414285001": {"type": "allergy", "category": ["food"]},
-                "416098002": {"type": "allergy", "category": ["medication"]}, "419199007": {"type": "allergy"},
-                "418471000": {"category": ["food"]}, "419511003": {"category": ["medication"]},
-                "59037007": {"type": "intolerance", "category": ["medication"]}}
+# The code tables are HL7's own: see hl7_maps.py.
+PROBLEM_STATUS, ALLERGY_STATUS = table("CF-ProblemStatus"), table("CF-AllergyStatus")
+CONCERN_STATUS = table("CF-ConditionClinicalStatus")
+SEVERITY, CRITICALITY = table("CF-Severity"), table("CF-Criticality")
+ALLERGY_TYPE, ALLERGY_CATEGORY = table("CF-AllergyIntoleranceType"), table("CF-AllergyIntoleranceCategory")
+MEDICATION_STATUS, MEDICATION_INTENT = table("CF-MedicationStatus"), table("CF-MedActivityMood")
+V2_SEX = table("table-hl70001-to-administrative-gender")
+V2_PHONE = table("table-hl70202-to-contact-point-system", "contact-point-system")
+V2_PHONE_USE = table("table-hl70201-to-contact-point-use")
+V2_KIND_IS_USE = table("table-hl70202-to-contact-point-system", "contact-point-use")     # a cell phone
+V2_ADDRESS_USE, V2_NAME_USE = table("table-hl70190-to-address-use"), table("table-hl70200-to-name-use")
 STILL_THERE = ("active", "recurrence", "relapse")
 # Status, health status, age at onset, priority, severity, criticality: about a problem or an allergy, not one.
 ABOUT_AN_ENTRY = {"33999-4", "11323-3", "445518008", "225773000", "SEV", "82606-5"}
@@ -86,6 +85,8 @@ BESIDE_THE_FACT = ("identifier", "note", "recorder", "recordedDate", "requester"
 READ_FIELDS = {"PID": {1, 3, 5, 7, 8, 10, 11, 13, 15, 22}, "IN1": {1, 2, 3, 4, 8, 9, 12, 13, 16, 17, 18, 36, 49}, "ORC": {1, 2, 9, 12},
                "TQ1": {1, 6, 7, 8, 9, 10, 11, 14}, "OBR": {1, 2, 4, 16, 31}, "NTE": {1, 3}, "DG1": {1, 2, 3, 4}, "AL1": {1, 3, 5}}
 NUMBERS_OF_A_PERSON = {("PID", n) for n in (2, 4, 18, 19, 20, 21)}     # social security, driver's license: not repeated
+# The fields of an order that can hold an address or a phone of the patient, also under another person's name.
+WHERE_TO_FIND_A_PATIENT = {"PID": {"addr": {11, 12, 23}, "telecom": {13, 14, 40}}, "IN1": {"addr": {5, 19, 44}, "telecom": {6, 7}}}
 ONLY_THE_FIRST = {("ORC", 12): "ordering person", ("PID", 5): "name", ("PID", 11): "address", ("PID", 13): "phone number"}
 NOT_CODED = "Text as the sender wrote it. The sender gave no code, and the bridge added none."
 
@@ -171,6 +172,8 @@ class _Request:
         self.planned: list[dict] = []       # procedures in the plan section
         self.documents: list[str] = []
         self.noted = False                  # the note says something about how soon
+        self._confidential([t for t in (root, *(o[0] for o in others)) if t is not None])
+        v2 = self.v2
         self._flag()
         self.ordered = self._ordered()
         self.written = (_time(root.find("v3:effectiveTime", NS)) if root is not None else None
@@ -213,12 +216,36 @@ class _Request:
         if order_alone:
             self._only_in_the_order(v2)
 
+    def _confidential(self, roots: list) -> None:
+        """What a note marks as confidential does not come back through the order. The order can write it in another way:
+        so nothing is compared, and no field that can hold it is read or repeated."""
+        self.private = keep_confidential(roots, self.loss)
+        if not self.v2 or not self.private:
+            return
+        hidden = {name: set().union(*(fields[kind] for kind in self.private)) for name, fields in WHERE_TO_FIND_A_PATIENT.items()}
+        segments = {name: [["" if n in hidden.get(name, ()) else x for n, x in enumerate(row)] for row in rows] for name, rows in self.v2.segments.items()}
+        gone = [f"{name}-{n}" for name in hidden for n in sorted(hidden[name]) if any(n < len(row) and _all_of(row[n]) for row in self.v2.segments.get(name, []))]
+        if gone:
+            self.loss.append(f"Not read in the order, because a note marks an address or a phone of the patient as confidential and these fields could repeat it: {', '.join(gone)}. Ask the practice.")
+        self.v2 = copy.copy(self.v2)
+        self.v2.segments = segments
+
     def _rest_of_the_order(self, v2: V2Message) -> None:
         """What the order says outside the segments 360X uses. Kept as text: it can be clinical."""
         rows = lambda name: v2.segments.get(name, [])
         words = lambda row, n: _part(row, n, 2) or _part(row, n, 1)
         said = [f"Diagnosis: {words(r, 3) or _part(r, 4, 1)}" for r in rows("DG1")]
         said += [f"Allergy: {', '.join(sum(_allergies_in(r), []))}" + (f" ({_as_read(r[5])})" if len(r) > 5 and _as_read(r[5]) else "") for r in rows("AL1")]
+        if not self.order_alone:            # without a document, it is among the allergies
+            for r in rows("IAM"):
+                status = [_part(r, 17, n).strip() for n in (1, 2, 5)]
+                over = _part(r, 6, 1).strip().upper() == "D" or any(OVER.fullmatch(x) for x in status)
+                doubt = next((DOUBTFUL[x.upper()] for x in status if x.upper() in DOUBTFUL), "")
+                hard = _as_read(r[4]) if len(r) > 4 else ""
+                more = "; ".join(x for x in (_as_read(r[5]) if len(r) > 5 else "", hard and f"severity: {hard}",
+                                             "the order marks it as deleted or not active" if over else "", doubt and f"the order says: {doubt}") if x)
+                names, unread = _allergies_in(r)
+                said.append(f"Allergy: {', '.join(names + [x for x in unread if x != 'no name']) or 'sent without a name'}" + (f" ({more})" if more else ""))
         if v2.note:
             said.insert(0, v2.note)
         if said:
@@ -233,6 +260,9 @@ class _Request:
             for row in rows(name)[:1] if name in ("PID", "ORC", "TQ1", "OBR") else rows(name):
                 left += [f"{name}-{n}" + (" (a number, not repeated here)" if (name, n) in NUMBERS_OF_A_PERSON else f": {_all_of(x)}")
                          for n, x in enumerate(row) if n and n not in read and _all_of(x)]
+        if not self.order_alone:
+            left += [f"IAM-{n}" + (f": {_all_of(x)}" if 8 <= n <= 13 else " (not repeated here)") for row in rows("IAM")
+                     for n, x in enumerate(row) if n >= 7 and n != 17 and _all_of(x)]
         if left:
             self.loss.append(f"The order says more that the bridge does not read: {'; '.join(left)}.")
         for number, row in enumerate(rows("IN1"), 1):
@@ -251,7 +281,7 @@ class _Request:
         for name in ("PID", "ORC", "OBR"):
             if len(rows(name)) > 1:
                 self.loss.append(f"The order has more than one {name} segment. Only the first is read.")
-        unread = sorted(set(v2.segments) - READ_SEGMENTS - set(ABOUT_CARE if self.order_alone else ()))
+        unread = sorted(set(v2.segments) - READ_SEGMENTS - set(ABOUT_CARE if self.order_alone else ("IAM",)))
         if unread:
             self.loss.append(f"Parts of the order that the bridge does not read: {', '.join(unread)}.")
 
@@ -375,7 +405,7 @@ class _Request:
             patient.setdefault("identifier", []).extend(
                 i for i in order.pop("identifier", []) if i["system"] not in known)
             for key, what in (("address", "address"), ("telecom", "phone or email")):
-                new = [x for x in order.get(key, []) if patient.get(key) and not _is_among(x, patient[key])]
+                new = [x for x in order.get(key, []) if patient.get(key) and not _is_among(x, [y for y in patient[key] if y.get("use") != "old" and not _is_over(y, self.day)])]
                 if new:
                     self.loss.append(f"The order gives another {what} than the note: {'; '.join(' '.join(_words_in(x)) for x in new)}. The note's is carried.")
             for key, value in order.items():
@@ -759,11 +789,11 @@ class _Request:
         if said is not None and not stated:
             self.loss.append(f"{name}: the sender's status \"{_said(value) or 'not given'}\" is not one that the bridge knows. Check with the sender.")
         if over:
-            return "resolved" if not stated or stated in STILL_THERE else stated
+            return "resolved" if not stated else "inactive" if stated in STILL_THERE else stated       # as HL7's page on problems suggests
         concern = self._concern(obs)
         state = concern.find("v3:statusCode", NS) if concern is not None else None
         state = state.get("code") if state is not None else None
-        if said is None and state in ("completed", "aborted", "suspended"):
+        if said is None and CONCERN_STATUS.get(state) == "inactive":
             self.loss.append(f"{name}: shown as inactive, because the sender's record of it is marked \"{state}\". Check with the sender.")
             return "inactive"
         return stated or "active"
@@ -775,9 +805,7 @@ class _Request:
 
     def _recorded(self, res: dict, entry, words: "_Narrative", name: str, read: set | None = None) -> None:
         """The entry's own number, its comments, who recorded it (the last author) and when (the first time)."""
-        ids = [{"system": oid_system(i.get("root")), "value": i.get("extension")} if i.get("extension") else
-               {"system": "urn:ietf:rfc:3986", "value": oid_system(i.get("root"))}
-               for i in entry.findall("v3:id", NS) if i.get("root") and not i.get("nullFlavor")]
+        ids = identifiers(entry)
         if ids:
             res["identifier"] = ids
         concern = self._concern(entry)
@@ -911,6 +939,8 @@ class _Request:
                 high = None
             dates = {k: v for k, v in (("onsetDateTime", _date(obs.find("v3:effectiveTime/v3:low", NS))),
                                        ("abatementDateTime", high), ("bodySite", sites)) if v}
+            if over and not high:
+                dates["_abatementDateTime"] = UNKNOWN_TIME      # it is over, and the sender does not know since when
             verified = "refuted" if _negated(obs) else "confirmed"
         res = {"resourceType": "Condition", "_fullUrl": _urn(),
                "meta": {"profile": [US_CORE + "condition-problems-health-concerns"]},
@@ -957,11 +987,9 @@ class _Request:
         state = sa.find("v3:statusCode", NS) if sa is not None else None
         res = {"resourceType": "MedicationRequest", "_fullUrl": _urn(),
                "meta": {"profile": [US_CORE + "medicationrequest"]},
-               "status": {"completed": "completed", "aborted": "stopped", "suspended": "on-hold", "held": "on-hold", "cancelled": "cancelled",
-                          "active": "active", "new": "active", "normal": "active", "": "active"}.get(
-                   state.get("code") or "" if state is not None else "", "unknown"),
-               # What the patient takes, as listed by the sender. Not an order placed here.
-               "intent": "plan", "reportedBoolean": True,
+               "status": MEDICATION_STATUS.get(state.get("code"), "unknown") if state is not None and state.get("code") else "active",
+               # What the patient takes, as listed by the sender. "order" is the sender's own prescription, not one placed here.
+               "intent": MEDICATION_INTENT.get(sa.get("moodCode"), "plan") if sa is not None else "plan", "reportedBoolean": True,
                "medicationCodeableConcept": code, "subject": _ref(self.patient)} | ({"note": [{"text": t} for t in extra]} if extra else {})
         if res["status"] == "unknown":
             self.loss.append(f"{code['text']}: the sender's record is marked \"{state.get('code')}\". Check with the sender whether the patient takes it.")
@@ -1114,7 +1142,9 @@ class _Request:
                             "text": text or none[1]}
             else:
                 code = substance or _concept(kind, words, obs)
-                more = dict(ALLERGY_KIND.get(kind.get("code", "") if kind is not None else "", {}))
+                sort = kind.get("code", "") if kind is not None else ""
+                more = ({"type": ALLERGY_TYPE[sort]} if sort in ALLERGY_TYPE else {}) | (
+                    {"category": [ALLERGY_CATEGORY[sort]]} if sort in ALLERGY_CATEGORY else {})
                 reactions = self._reactions(obs, words, more, read)
         if not code:
             return None
@@ -1261,7 +1291,9 @@ class _Request:
         patient = self.entries[0]["resource"]
         for key, what in (("address", "address"), ("telecom", "phone or email"), ("communication", "language")):
             new = [x for x in other.get(key, []) if not _is_among(x, patient.get(key, []))]
-            if new:
+            if new and {"address": "addr", "telecom": "telecom"}.get(key) in self.private:
+                self.loss.append(f"The patient has another {what} in {title}. It is not repeated here, because one is marked as confidential.")
+            elif new:
                 said = "; ".join(" ".join(_words_in(x)) for x in new)
                 self.loss.append(f"The patient has another {what} in {title}: {said}. " + (
                     "The one of the referral note is carried." if patient.get(key) else "It is not carried."))
@@ -1877,13 +1909,18 @@ def _read_person(el, person: str, organization: str) -> dict:
                        and not i.get("nullFlavor")), "")
         npi = next((i.get("extension") for i in org.findall("v3:id", NS) if i.get("root") == NPI_OID and i.get("extension")
                     and not i.get("nullFlavor")), "")
-        out["org"] = {"name": _text(org.find("v3:name", NS)), "oid": number, "npi": npi, "contact": _contact(org)}
+        out["org"] = {"name": _text(org.find("v3:name", NS)), "oid": number, "npi": npi, "contact": _not_at_home(_contact(org))}
     return out
 
 
 def _contact(el) -> dict:
     found = _build_patient(el, demographics=False)
     return {k: found[k] for k in ("telecom", "address") if k in found}
+
+
+def _not_at_home(contact: dict) -> dict:
+    """FHIR refuses an organization with a "home" address or phone (org-2, org-3), which some senders write: L-4."""
+    return {k: [{a: b for a, b in x.items() if (a, b) != ("use", "home")} for x in v] for k, v in contact.items()}
 
 
 def _part(row: list[str], field: int, component: int) -> str:
@@ -1918,19 +1955,25 @@ def _social_security(field: str) -> bool:
     return bool(first) and _no_number(first).startswith("a social")
 
 
+def _is_over(x: dict, day: str) -> bool:
+    """Its period ended before this day. One that ends "in 2027" is good for all of 2027."""
+    end = x.get("period", {}).get("end", "")[:10]
+    return bool(end) and end < day[:len(end)]
+
+
 def _is_among(new: dict, known: list[dict]) -> bool:
     """The same phone, email, address or language, also if one of the two says less, such as no country."""
     def plain(x: dict) -> set[str]:
         said = re.sub(r"\busa\b", "us", " ".join(_words_in(x)).casefold())        # HL7 v2 writes USA, a C-CDA US
         digits = re.sub(r"\D", "", said)
-        return {digits[-10:]} if x.get("system") == "phone" and len(digits) >= 10 else set(re.findall(r"\w+", said))
+        return {digits[-10:]} if x.get("system") in ("phone", "fax", "pager", "sms") and len(digits) >= 10 else set(re.findall(r"\w+", said))
     return any(plain(new) <= plain(x) or plain(x) <= plain(new) for x in known)
 
 
 def _words_in(x) -> list[str]:
     """The words of an address, a phone or a language, for a person."""
     if isinstance(x, dict):
-        return [w for k, v in x.items() if k not in ("system", "use") for w in _words_in(v)]
+        return [w for k, v in x.items() if k not in ("system", "use", "period") for w in _words_in(v)]
     return [w for y in x for w in _words_in(y)] if isinstance(x, list) else [str(x)]
 
 
@@ -1967,11 +2010,12 @@ def _patient_from_pid(v2: V2Message) -> dict:
             out["identifier"].append({"system": oid_system(oid), "value": value})
     name = _name_from_v2(["", v2.get("PID", 5)], 1)
     if name and "family" in name:
-        out["name"] = [{k: v for k, v in name.items() if k != "text"}]
+        use = V2_NAME_USE.get(v2.get("PID", 5, 7))
+        out["name"] = [({"use": use} if use else {}) | {k: v for k, v in name.items() if k != "text"}]
     birth = read_date(v2.get("PID", 7, 1), partial=True, birth=True)
     if birth:
         out["birthDate"] = birth.iso
-    sex = {"M": "male", "F": "female", "O": "other", "U": "unknown"}.get(v2.get("PID", 8, 1))
+    sex = V2_SEX.get(v2.get("PID", 8, 1))
     if sex:
         out["gender"] = sex
     address = {k: v2.get("PID", 11, n) for k, n in (("city", 3), ("state", 4), ("postalCode", 5), ("country", 6))
@@ -1979,13 +2023,16 @@ def _patient_from_pid(v2: V2Message) -> dict:
     if v2.get("PID", 11, 1):
         address["line"] = [x for x in (v2.get("PID", 11, 1), v2.get("PID", 11, 2)) if x]
     if address:
-        out["address"] = [address]
-    number = "-".join(x for x in (v2.get("PID", 13, 6), v2.get("PID", 13, 7)) if x) or v2.get("PID", 13, 1)
-    if number:
-        use = {"PRN": "home", "WPN": "work", "PRS": "mobile"}.get(v2.get("PID", 13, 2))
-        out["telecom"] = [{"system": "phone", "value": number} | ({"use": use} if use else {})]
-    if v2.get("PID", 13, 4):
-        out.setdefault("telecom", []).append({"system": "email", "value": v2.get("PID", 13, 4)})
+        use = V2_ADDRESS_USE.get(v2.get("PID", 11, 7))
+        out["address"] = [({"use": use} if use else {}) | address]
+    kind, said_use = v2.get("PID", 13, 3), v2.get("PID", 13, 2)
+    number = "-".join(x for x in (v2.get("PID", 13, 6), v2.get("PID", 13, 7)) if x) or v2.get("PID", 13, 1) or v2.get("PID", 13, 12)
+    if number and "@" not in number and V2_PHONE.get(kind) != "email":
+        use = V2_KIND_IS_USE.get(kind) or (V2_PHONE_USE.get(said_use) if said_use else "home")      # HL7: PID-13 is the phone at home
+        out["telecom"] = [{"system": V2_PHONE.get(kind, "phone"), "value": number} | ({"use": use} if use else {})]
+    email = v2.get("PID", 13, 4) or (number if "@" in number else "")
+    if email:
+        out.setdefault("telecom", []).append({"system": "email", "value": email})
     return out
 
 
@@ -2116,35 +2163,8 @@ def _decode(data: bytes) -> str:
         return data.decode("cp1252", errors="replace")
 
 
-def _stamp(value: str) -> str | None:
-    """A time with a zone as ISO-8601, or None: FHIR takes no time of day without a zone."""
-    iso = to_iso(value) or ""
-    m = re.search(r"T(\d\d):(\d\d):(\d\d)(?:Z|[+-](\d\d):(\d\d))$", iso)
-    if not m or not _real(iso[:10]):
-        return None
-    hour, minute, second, zone, zone_minute = (int(x or 0) for x in m.groups())
-    return iso if hour < 24 and minute < 60 and second < 60 and zone * 60 + zone_minute <= 14 * 60 and zone_minute < 60 else None
-
-
 def _time(el) -> str | None:
     return _stamp(el.get("value") or "") if el is not None else None
-
-
-def _date(el) -> str | None:
-    """A date as precise as it was sent: 2025, 2025-12 or 2025-12-01."""
-    digits = re.match(r"\d{4}(\d\d(\d\d)?)?", (el.get("value") or "") if el is not None else "")
-    d = digits.group() if digits else ""
-    when = "-".join(x for x in (d[:4], d[4:6], d[6:8]) if x)
-    return when if _real(when) else None
-
-
-def _real(when: str) -> bool:
-    """A date that exists, as precise as it was sent."""
-    m = re.match(r"(\d{4})(?:-(\d\d))?(?:-(\d\d))?(?:T|$)", when or "")
-    try:
-        return bool(m and date(int(m[1]), int(m[2] or 1), int(m[3] or 1)))
-    except ValueError:
-        return False
 
 
 def _ref(url: str) -> dict:
