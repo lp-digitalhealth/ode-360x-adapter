@@ -489,7 +489,7 @@ Some practices send only the order. Send the message itself as the body of the `
 | What | What happens |
 |---|---|
 | The patient, who asks, the reason, the date to be seen by, the insurance | The same as with a document |
-| Medications, allergies, health problems | **Not there.** `loss_notes` tells the dentist that no list was sent, and that this does not mean there are none. If the order has `DG1`, `NTE` or segments about care, such as `OBX` or `RXO`, their words are in `ServiceRequest.note`. Other segments are only named, because they can hold private numbers. An allergy (`AL1`) also becomes an `AllergyIntolerance`, in words. A file inside the order is not passed on, and `loss_notes` says so |
+| Medications, allergies, health problems | **Not there.** `loss_notes` tells the dentist that no list was sent, and that this does not mean there are none. If the order has `DG1`, `NTE` or segments about care, such as `OBX` or `RXO`, their words are in `ServiceRequest.note`. Other segments are only named, because they can hold private numbers. An allergy (`AL1`, `IAM`) also becomes an `AllergyIntolerance`, in words. A file inside the order is not passed on, and `loss_notes` says so |
 | A package with a v2 message and no document | Refused: the document may have got lost |
 | The full package later, with the same number | Takes the place of the message alone, until the dentist accepts |
 | A message alone, after the same referral came with a document | Refused if it differs in anything: the document would be lost |

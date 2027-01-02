@@ -53,6 +53,7 @@ NOTHING = re.compile(r"(no|none|not|nil|nkda|nka|denies|negative|unknown|n/a)\b"
 # Words about allergies in general, with no substance named. Only these may get a "no known allergy" code.
 NO_ALLERGIES = re.compile(r"(nkda|nka|none|none known|(no|denies|denies any|no known|not known to have)( known)?( drug| food| medication| medicine)?"
                           r" allerg(y|ies))[\s.]*", re.I)
+NOT_AN_ALLERGY = re.compile(r"unknown|not known|n/?a|denies|denied|not asked|unable to obtain|see (note|chart)s?", re.I)
 # Words that say a line is not a present fact. Such a line is never turned into a resource by itself.
 NOT_NOW = re.compile(r"\b(stopped|discontinued|d/c|no longer|resolved|inactive|former|ended|denies|denied|ruled out|"
                      r"negative for|history of|family|never)\b", re.I)
@@ -73,7 +74,7 @@ ABOUT_AN_ENTRY = {"33999-4", "11323-3", "445518008", "225773000", "SEV", "82606-
 TIMING_EVENTS = {"HS", "WAKE", "C", "CM", "CD", "CV", "AC", "ACM", "ACD", "ACV", "PC", "PCM", "PCD", "PCV"}   # the ones FHIR has
 UNITS_OF_TIME = ("s", "min", "h", "d", "wk", "mo", "a")
 READ_SEGMENTS = {"MSH", "PID", "IN1", "ORC", "TQ1", "OBR", "NTE", "DG1", "AL1"}
-ABOUT_CARE = ("OBX", "PRB", "PR1", "RXO", "RXE", "RXR", "RXC")      # segments that 360X does not use in an order, about the patient's health
+ABOUT_CARE = ("IAM", "OBX", "PRB", "PR1", "RXO", "RXE", "RXR", "RXC", "RXD", "RXG", "RXA")      # segments that 360X does not use in an order, about the patient's health
 CLINICAL = ("Condition", "MedicationRequest", "AllergyIntolerance")
 FACTS = (*CLINICAL, "Coverage", "RelatedPerson")
 # What can differ between two notes that say the same about a problem, a drug or an allergy.
@@ -122,8 +123,8 @@ def _allergies_in(row: list[str]) -> list[str]:
     found = []
     for cwe in row[3].split("~") if len(row) > 3 else ():
         code, name, _, local_code, local, *_ = (_part([cwe], 0, n).strip().replace('""', "") for n in range(1, 7))
-        what = name or local or _part([cwe], 0, 9).strip() or next((c for c in (code, local_code) if re.search("[A-Za-z]{2}", c)), "")
-        found += [what] if what else []
+        what = name or local or _part([cwe], 0, 9).strip() or next((c for c in (code, local_code) if re.fullmatch("[A-Za-z][A-Za-z ]+", c)), "")
+        found += [what] if what and not NOT_AN_ALLERGY.fullmatch(what.strip(" .")) else []
     return found
 
 
@@ -148,7 +149,7 @@ def who_asks_whom(root) -> tuple:
 class _Request:
     def __init__(self, referral_id: str, v2: V2Message | None, root, document: XdmDocument | None,
                  others: list[tuple] = (), alone: bool = False, order_alone: bool = False):
-        self.referral_id, self.v2, self.root, self.alone = referral_id, v2, root, alone
+        self.referral_id, self.v2, self.root, self.alone, self.order_alone = referral_id, v2, root, alone, order_alone
         self.entries: list[dict] = []
         self.loss: list[str] = []           # for people: what is not in a structured field
         self.notes: list[str] = []          # ServiceRequest.note: the sender's own text
@@ -240,18 +241,20 @@ class _Request:
         for name in ("PID", "ORC", "OBR"):
             if len(rows(name)) > 1:
                 self.loss.append(f"The order has more than one {name} segment. Only the first is read.")
-        unread = sorted(set(v2.segments) - READ_SEGMENTS)
+        unread = sorted(set(v2.segments) - READ_SEGMENTS - set(ABOUT_CARE if self.order_alone else ()))
         if unread:
             self.loss.append(f"Parts of the order that the bridge does not read: {', '.join(unread)}.")
 
     def _only_in_the_order(self, v2: V2Message) -> None:
         """No document came, so the order can be the only place where something stands. An allergy has to be seen as one: in words, without a
         code. Segments about care are quoted. Others, such as those of an insured person, can hold private numbers: they are only named."""
-        for row in v2.segments.get("AL1", []):
+        for row in v2.segments.get("AL1", []) + v2.segments.get("IAM", []):       # the two have the same first fields
             names, reaction = _allergies_in(row), _as_read(row[5]) if len(row) > 5 else ""
             for what in names:
-                none = NO_ALLERGIES.fullmatch(what.strip(" ."))
-                self._allergy(None, None, f"No known allergies (the order says: {what})" if none else what + (f" ({reaction})" if reaction else ""))
+                if NO_ALLERGIES.fullmatch(what.strip(" .")) and not what.lower().startswith("no known"):
+                    drugs = "drug " if re.search("nkda|drug|medic", what, re.I) else ""
+                    what, reaction = f"No known {drugs}allergies (the order says: {what})", ""
+                self._allergy(None, None, what + (f" ({reaction})" if reaction else ""))
             if not names and any(_all_of(x) for x in row[2:]):
                 self.loss.append("The order names an allergy in a way that the bridge can not read. Ask the practice which one.")
         said = []
