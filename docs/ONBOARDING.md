@@ -167,7 +167,7 @@ They are in `bridge.env`. Restart the bridge after a change. **With Docker, `doc
 | `ODE_ADAPTER_FHIR_BACKEND` | `generic-r4` | Where the FHIR goes: `file`, or a kind of server |
 | `ODE_ADAPTER_OUTPUT_DIR` | `./ode-out` | The folder for `file` |
 | `ODE_ADAPTER_IHE_CODEC` | `json-envelope` | How messages to the doctor are written: `xdm-zip` is a real 360X package. A ZIP that comes in is always read |
-| `ODE_ADAPTER_IHE_TRANSPORT` | `capture` | How they leave. `capture`: **they are not sent**, only given back in the answer. `http`: posted to `ODE_ADAPTER_IHE_OUTBOUND_URL`, without a token. `mailbox`: kept in the bridge, **with its clinical content**, until the practice [collects it](#let-the-practice-collect-the-answer) |
+| `ODE_ADAPTER_IHE_TRANSPORT` | `capture` | How they leave. `capture`: **they are not sent**, only given back in the answer. `http`: posted to `ODE_ADAPTER_IHE_OUTBOUND_URL`, without a token. `mailbox`: kept in the bridge, **with its clinical content**, until the practice [collects it](#answer-the-doctor) |
 | `ODE_ADAPTER_STORE_KEEP_DAYS` | `90` | Days to keep the record of a referral after it closes |
 | `ODE_ADAPTER_STORE_FILE` | `./ode-data/referrals.sqlite3` | The record of each referral. Empty: in memory only, and lost at a restart |
 | `ODE_ADAPTER_AUDIT_FILE` | `./ode-data/audit.jsonl` | The audit log. Empty: no log |
@@ -236,15 +236,7 @@ curl.exe -sS -X POST http://localhost:8000/ode/task-event -H "Authorization: Bea
 
 The answer holds the package for the doctor in `packaged.content`, as base64. **With `capture`, nobody has sent it yet.** That is for your secure email.
 
-#### Let the practice collect the answer
-
-For tests, when nobody can post to the practice's computer. Set `ODE_ADAPTER_IHE_TRANSPORT=mailbox` and, for real packages, `ODE_ADAPTER_IHE_CODEC=xdm-zip`. The practice then asks the bridge:
-
-```bash
-curl -sS http://localhost:8000/360x/outbox/REF-2027-008 -H "Authorization: Bearer $TOKEN"
-```
-
-Each message has its time, its event and its package. They stay there until the referral's record is deleted. **Who has the token can read every practice's answers,** so this is not for production: there, the answer goes by secure email.
+**Let the practice collect the answer.** For tests, when nobody can post to the practice's computer. Set `ODE_ADAPTER_IHE_TRANSPORT=mailbox`, and `ODE_ADAPTER_IHE_CODEC=xdm-zip` for real packages. The practice then asks the bridge at `GET /360x/outbox/REF-2027-008`, with the same token. Each message has its time, its event and its package, and stays there until the referral's record is deleted. **Who has the token can read every practice's answers,** so this is not for production: there, the answer goes by secure email.
 
 **A result** goes to the same address as the accept. Send the results with the Task:
 
