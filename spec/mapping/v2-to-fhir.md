@@ -15,7 +15,7 @@ For the referral order of 360X (`OMG^O19`, `PCC-55`). The guide is HL7's *v2-to-
 | TQ1-7 | First date | `occurrenceTiming.repeat.boundsPeriod.start` | `ServiceRequest.note` and a loss note | **Differs:** 360X gives it no meaning in a referral |
 | TQ1-8 | Day to be seen by | `occurrenceTiming.repeat.boundsPeriod.end` | `occurrencePeriod.end`, and `Task.restriction.period.end` | **Differs:** a Timing is for something that repeats, and a referral is one visit. The date and its meaning are the same |
 | TQ1-9 | Priority flag | `priority` | `ServiceRequest.note` and a loss note. Never `priority` | **Differs:** 360X says that such words mean different things to different practices. The date tells how urgent it is |
-| TQ1-10 | Condition | no place | `ServiceRequest.note` and a loss note | **Differs:** the guide has no place for it |
+| TQ1-10 | Condition | no place in a ServiceRequest | `ServiceRequest.note` and a loss note | **Differs:** the guide has a place for it only in a MedicationRequest |
 | TQ1-11 | Instruction | `note` | the same, and a loss note | Same |
 | OBR-4 | Service | `code` | not used for `Referral note` (LOINC 57133-1), which 360X always sends. Any other service: `ServiceRequest.note` and a loss note | **Differs:** the code names the document, not what is asked |
 | OBR-31 | Reason | `reasonCode` | `code.text`, and `reasonCode` if the note gives no reason. A code there is in a loss note | **Differs:** in 360X these words say what is asked |
@@ -28,7 +28,7 @@ For the referral order of 360X (`OMG^O19`, `PCC-55`). The guide is HL7's *v2-to-
 | PID-8 | Sex | `Patient.gender` | the same, if the note has none. HL7's table 0001 | Same |
 | PID-10 | Race | nothing | US Core race. A code only from the CDC's list | **Differs:** the guide is international. US Core has a place (R-3) |
 | PID-11 | Address | `Patient.address` | the same, if the note has none, with its `use`. Only the first; others in a loss note | Same |
-| PID-13 | Phone, email | `Patient.telecom` | the same, if the note has none. Only the first; others in a loss note. Without a kind (`PID-13.3`) it is a `phone`, where the guide says that the system is unknown | **Differs:** FHIR wants a system, and the field is called phone number |
+| PID-13 | Phone, email | `Patient.telecom` | the same, if the note has none, and marks none as confidential. Only the first; others in a loss note. Without a kind (`PID-13.3`) it is a `phone`, where the guide says that the system is unknown | **Differs:** FHIR wants a system, and the field is called phone number |
 | PID-15 | Language | `Patient.communication.language` | the same, if the note has none | Same |
 | PID-19 | Social security number | `Patient.identifier` | not carried. A loss note says that the field was filled, without the number | **Differs:** a dentist does not need it for a referral |
 | PID-22 | Ethnicity | nothing | US Core ethnicity, as PID-10 | **Differs:** as PID-10 (R-3) |
@@ -58,5 +58,5 @@ Every other field of these segments for which HL7 gives a place in the resources
 | NTE-5, NTE-6 | **In words:** a loss note |
 | DG1-5, DG1-16, DG1-19, DG1-20, DG1-21, DG1-22 | **In words:** a loss note. **Not yet:** a Condition, when the order came alone |
 | AL1-2, AL1-4, AL1-6 | **In words:** a loss note, and when the order came alone, an AllergyIntolerance in words. **Not yet:** its codes |
-| IAM-2, IAM-3, IAM-4, IAM-5, IAM-7, IAM-11, IAM-12, IAM-13, IAM-14, IAM-15, IAM-17, IAM-27 | **In words:** in the note, and when the order came alone, an AllergyIntolerance in words. IAM-17 is read, by HL7's table 0438: the guide maps the field and has no table for it (R-2). **Not yet:** its codes |
+| IAM-2, IAM-3, IAM-4, IAM-5, IAM-7, IAM-11, IAM-12, IAM-13, IAM-14, IAM-15, IAM-17, IAM-27 | **In words:** what the patient is allergic to, the reaction, the severity and the status are in the note, and when the order came alone, an AllergyIntolerance in words. Dates and remarks: a loss note. Who reported it: only that the field was filled. IAM-17 is read, by HL7's table 0438: the guide maps the field and has no table for it (R-2). **Not yet:** its codes |
 | IN1-5, IN1-10, IN1-11, IN1-15 | **In words:** a loss note |

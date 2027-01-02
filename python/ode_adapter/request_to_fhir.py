@@ -16,6 +16,7 @@ result and on the Task. Mapping: spec/mapping/content.md.
 from __future__ import annotations
 
 import base64
+import copy
 import hashlib
 import json
 import re
@@ -25,7 +26,7 @@ from datetime import date
 from . import config, cow
 from .attachments import InboundAttachmentHandler
 from .ccda_to_fhir import (NS, SSN_OID, UNKNOWN_TIME, _build_patient, _build_provenance, _entry, _q, _text, _urn,
-                           _date, _real, _stamp, extract_observation_media, identifiers, is_confidential, oid_system, parse_cda)
+                           _date, _real, _stamp, extract_observation_media, identifiers, keep_confidential, oid_system, parse_cda)
 from .hl7v2 import NPI_OID, Day, Party, Provider, V2Message, _component, first_of, is_npi, to_iso, read_date, unescape
 from .hl7_maps import names, table
 from .xdm import XdmDocument
@@ -169,6 +170,8 @@ class _Request:
         self.planned: list[dict] = []       # procedures in the plan section
         self.documents: list[str] = []
         self.noted = False                  # the note says something about how soon
+        self._confidential([t for t in (root, *(o[0] for o in others)) if t is not None])
+        v2 = self.v2
         self._flag()
         self.ordered = self._ordered()
         self.written = (_time(root.find("v3:effectiveTime", NS)) if root is not None else None
@@ -211,6 +214,23 @@ class _Request:
         if order_alone:
             self._only_in_the_order(v2)
 
+    def _confidential(self, roots: list) -> None:
+        """What a note marks as confidential does not come back through the order, which has no such mark."""
+        address, phone, streets = keep_confidential(roots, self.loss)
+        if not self.v2 or not (address or phone):
+            return
+        segments = {name: [list(row) for row in rows] for name, rows in self.v2.segments.items()}
+        for row in segments.get("PID", []):
+            gone = [n for n in ((11,) if address else ()) + ((13, 14, 40) if phone else ()) if n < len(row) and _all_of(row[n])]
+            for n in gone:
+                row[n] = ""
+            if gone:
+                self.loss.append("The patient's address or phone in the order is not read, because a note marks one as confidential and the order can not say which. Ask the practice.")
+        for row in segments.get("IN1", []):
+            row[1:] = ["" if any(f" {s} " in f" {' '.join(re.findall(r'[^\W_]+', x.casefold()))} " for s in streets) else x for x in row[1:]]
+        self.v2 = copy.copy(self.v2)
+        self.v2.segments = segments
+
     def _rest_of_the_order(self, v2: V2Message) -> None:
         """What the order says outside the segments 360X uses. Kept as text: it can be clinical."""
         rows = lambda name: v2.segments.get(name, [])
@@ -219,9 +239,14 @@ class _Request:
         said += [f"Allergy: {', '.join(sum(_allergies_in(r), []))}" + (f" ({_as_read(r[5])})" if len(r) > 5 and _as_read(r[5]) else "") for r in rows("AL1")]
         if not self.order_alone:            # without a document, it is among the allergies
             for r in rows("IAM"):
-                over = _part(r, 6, 1).strip().upper() == "D" or any(OVER.fullmatch(_part(r, 17, n).strip()) for n in (1, 2, 5))
-                more = "; ".join(x for x in (_as_read(r[5]) if len(r) > 5 else "", "the order marks it as deleted or not active" if over else "") if x)
-                said.append(f"Allergy: {', '.join(sum(_allergies_in(r), []))}" + (f" ({more})" if more else ""))
+                status = [_part(r, 17, n).strip() for n in (1, 2, 5)]
+                over = _part(r, 6, 1).strip().upper() == "D" or any(OVER.fullmatch(x) for x in status)
+                doubt = next((DOUBTFUL[x.upper()] for x in status if x.upper() in DOUBTFUL), "")
+                hard = _as_read(r[4]) if len(r) > 4 else ""
+                more = "; ".join(x for x in (_as_read(r[5]) if len(r) > 5 else "", hard and f"severity: {hard}",
+                                             "the order marks it as deleted or not active" if over else "", doubt and f"the order says: {doubt}") if x)
+                names, unread = _allergies_in(r)
+                said.append(f"Allergy: {', '.join(names + [x for x in unread if x != 'no name']) or 'sent without a name'}" + (f" ({more})" if more else ""))
         if v2.note:
             said.insert(0, v2.note)
         if said:
@@ -236,6 +261,9 @@ class _Request:
             for row in rows(name)[:1] if name in ("PID", "ORC", "TQ1", "OBR") else rows(name):
                 left += [f"{name}-{n}" + (" (a number, not repeated here)" if (name, n) in NUMBERS_OF_A_PERSON else f": {_all_of(x)}")
                          for n, x in enumerate(row) if n and n not in read and _all_of(x)]
+        if not self.order_alone:
+            left += [f"IAM-{n}" + (f": {_all_of(x)}" if 8 <= n <= 13 else " (not repeated here)") for row in rows("IAM")
+                     for n, x in enumerate(row) if n >= 7 and n != 17 and _all_of(x)]
         if left:
             self.loss.append(f"The order says more that the bridge does not read: {'; '.join(left)}.")
         for number, row in enumerate(rows("IN1"), 1):
@@ -254,7 +282,7 @@ class _Request:
         for name in ("PID", "ORC", "OBR"):
             if len(rows(name)) > 1:
                 self.loss.append(f"The order has more than one {name} segment. Only the first is read.")
-        unread = sorted(set(v2.segments) - READ_SEGMENTS - set(ABOUT_CARE if self.order_alone else ()))
+        unread = sorted(set(v2.segments) - READ_SEGMENTS - set(ABOUT_CARE if self.order_alone else ("IAM",)))
         if unread:
             self.loss.append(f"Parts of the order that the bridge does not read: {', '.join(unread)}.")
 
@@ -366,8 +394,6 @@ class _Request:
     def _patient(self) -> dict:
         role = self.root.find(".//v3:recordTarget/v3:patientRole", NS) if self.root is not None else None
         patient = _build_patient(role)
-        if role is not None and any(is_confidential(x) for t in ("addr", "telecom") for x in role.findall(f"v3:{t}", NS)):
-            self.loss.append("The note has an address or a phone of the patient that is marked as confidential. It is not carried. It stands in the original document: take care who sees that.")
         if self.v2 and "PID" in self.v2.segments:
             order = _patient_from_pid(self.v2)
             self._language(order, patient)
@@ -380,7 +406,7 @@ class _Request:
             patient.setdefault("identifier", []).extend(
                 i for i in order.pop("identifier", []) if i["system"] not in known)
             for key, what in (("address", "address"), ("telecom", "phone or email")):
-                new = [x for x in order.get(key, []) if patient.get(key) and not _is_among(x, [y for y in patient[key] if y.get("use") != "old"])]
+                new = [x for x in order.get(key, []) if patient.get(key) and not _is_among(x, [y for y in patient[key] if y.get("use") != "old" and not (y.get("period", {}).get("end") or "9")[:10] < self.day[:10]])]
                 if new:
                     self.loss.append(f"The order gives another {what} than the note: {'; '.join(' '.join(_words_in(x)) for x in new)}. The note's is carried.")
             for key, value in order.items():
@@ -1994,11 +2020,12 @@ def _patient_from_pid(v2: V2Message) -> dict:
         out["address"] = [({"use": use} if use else {}) | address]
     kind, said_use = v2.get("PID", 13, 3), v2.get("PID", 13, 2)
     number = "-".join(x for x in (v2.get("PID", 13, 6), v2.get("PID", 13, 7)) if x) or v2.get("PID", 13, 1) or v2.get("PID", 13, 12)
-    if number and V2_PHONE.get(kind) != "email":
+    if number and "@" not in number and V2_PHONE.get(kind) != "email":
         use = V2_KIND_IS_USE.get(kind) or (V2_PHONE_USE.get(said_use) if said_use else "home")      # HL7: PID-13 is the phone at home
         out["telecom"] = [{"system": V2_PHONE.get(kind, "phone"), "value": number} | ({"use": use} if use else {})]
-    if v2.get("PID", 13, 4):
-        out.setdefault("telecom", []).append({"system": "email", "value": v2.get("PID", 13, 4)})
+    email = v2.get("PID", 13, 4) or (number if "@" in number else "")
+    if email:
+        out.setdefault("telecom", []).append({"system": "email", "value": email})
     return out
 
 

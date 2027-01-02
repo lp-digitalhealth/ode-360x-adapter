@@ -28,7 +28,8 @@ US Core, Clinical Order Workflows and ARex have not been compared field by field
 ### R-2. For HL7 v2 to FHIR: the codes of `IAM-17`
 - **Need:** an allergy that is no longer true must not look like a present one.
 - **The guide:** `IAM-17` → `clinicalStatus`. Its package has no map for table 0438.
-- **The bridge:** what the table calls inactive, resolved or erroneous is not shown as a present allergy. Unconfirmed, pending, suspect or in doubt goes to `verificationStatus`.
+- **The bridge:** what the table calls inactive, confirmed but inactive, or erroneous is not shown as a present allergy. Unconfirmed, pending, suspect or in doubt is told in words.
+  When the order comes without a document, it also goes to `verificationStatus`.
 - **Request:** a map for table 0438, to `clinicalStatus` and to `verificationStatus`.
 
 ### R-3. For HL7 v2 to FHIR and US Core: race and ethnicity
@@ -47,7 +48,8 @@ US Core, Clinical Order Workflows and ARex have not been compared field by field
 ### R-5. For C-CDA on FHIR: an address that is confidential
 - **Need:** a patient may hide an address, for example from a violent partner. The mark must travel with it.
 - **The guide:** C-CDA can say `use="CONF"`. The table for the use of an address has no target for it, and we found no other advice.
-- **The bridge:** does not carry such an address, and says so in a loss note.
+- **The bridge:** does not carry such an address, and says so in a loss note, without the address. If it is the patient's, the order's address is not read either: the order has no such mark.
+  The original document travels with the referral, and still has it. So has any free text that names it.
 - **Request:** advice: where the mark goes, or that the address must be left out.
 
 ### R-6. For Clinical Order Workflows: what happens to a referral
@@ -70,12 +72,18 @@ US Core, Clinical Order Workflows and ARex have not been compared field by field
 | What | The guide | The bridge | Why |
 |---|---|---|---|
 | `TQ1-7`, `TQ1-8` | `occurrenceTiming` | `occurrencePeriod.end`; the first date as a note | A referral asks for one visit before a day |
-| Priority (`TQ1-9`, `OBR-5`, `priorityCode`) | `priority` | a note, as written | 360X: such words mean different things to different practices. The date counts |
+| Priority (`TQ1-9`, `OBR-5`) | `priority` | `TQ1-9`: a note, as written. `OBR-5`: a loss note | 360X: such words mean different things to different practices. The date counts |
 | `PID-13` without a kind of device | the system is unknown | `phone` | The field is called phone number |
 | `OBR-4`, `OBR-31` | `code`, `reasonCode` | 360X always sends the document's code in `OBR-4`, and says in `OBR-31` what is asked | The field guide of 360X |
-| `DG1`, `AL1` beside a document | Condition, AllergyIntolerance | a note | The field guide of 360X forbids them. The document holds both |
-| Social security number | `identifier` | not carried | A dentist does not need it |
+| `DG1-3`, `AL1-3` beside a document | Condition, AllergyIntolerance | a note | The field guide of 360X forbids them. The document holds both |
+| Social security number (`PID-19`, and in a C-CDA) | `identifier` | not carried | A dentist does not need it |
 | An address marked confidential | the table has no use for it | not carried, and a loss note | Without the mark, it must not travel |
+| A patient's `id` that is only a root | `identifier` | not carried | It can be new in each document, and the bridge tells patients apart by their numbers |
+| Who wrote each entry | Provenance | one Provenance for each author of a document | The entry has its `recorder` or `requester` |
+| `ORC-2` | `identifier` of type `PLAC` | `identifier` with OHIA's system for referral numbers, and with the sender's OID, without the type | The ODE guide finds a referral by this system. The type could be added |
+| `MSH-4` | `MessageHeader.sender` | `Task.requester` and Provenance | The bridge writes a transaction, not a message |
+| `TQ1-10` | nothing for a ServiceRequest (for a medicine: `dosageInstruction`) | a note, as written | It can hold clinical words |
+| `IN1-2` | `Coverage.identifier` | `Coverage.class` of type plan | 360X sends the plan's name here |
 | Who lists a medicine | `requester` | `recorder`, if the medicine is on a list (`EVN`) | Who lists it did not always prescribe it |
 | `negationInd` on a medicine | `doNotPerform` = true | not carried, and a loss note | The dentist's page does not show `doNotPerform` yet. Without it, the medicine would look like one to take. To be changed |
 | `Task.businessStatus` | Clinical Order Workflows has `visit-scheduled` and `preliminary-outcome`, as examples | `appointment-booked` and `interim-results`, codes of our own | Older than this comparison. To be looked at: use theirs |

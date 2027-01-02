@@ -157,6 +157,7 @@ def transform_consultation_note(cda_xml: str | bytes, *, referral_id: str,
     from .request_to_fhir import _Narrative         # the reader of both kinds of note
     loss = loss_notes if loss_notes is not None else []
     root = parse_cda(cda_xml)
+    keep_confidential([root], loss)
 
     patient = patient_of(root)
     patient_url = patient["_fullUrl"]
@@ -228,6 +229,38 @@ def identifiers(el) -> list[dict]:
 def is_confidential(el) -> bool:
     """An address that the patient wants kept private. HL7's table has no place in FHIR for that mark, and without it the address must not travel."""
     return "CONF" in (el.get("use") or "").split()
+
+
+def keep_confidential(roots: list, loss: list[str]) -> tuple[bool, bool, set[str]]:
+    """Before anything is read: what one document marks as confidential for the patient is so wherever it stands, with or without the mark.
+    Gives back whether the patient has such an address, such a phone, and the streets."""
+    plain = lambda text: " ".join(re.findall(r"\w+", text.casefold()))
+    digits = lambda x: re.sub(r"\D", "", x)[-10:]
+    marked = [(tag, x) for root in roots for role in root.findall(".//v3:recordTarget/v3:patientRole", NS)
+              for tag in ("addr", "telecom") for x in role.findall(f"v3:{tag}", NS) if is_confidential(x)]
+    streets, phones = set(), set()
+    for tag, x in marked:
+        if tag == "telecom":
+            phones.add((x.get("value") or "").rpartition(":")[2].casefold())
+            continue
+        lines = [plain(_text(y)) for y in x.iter() if y.tag.split("}")[-1] in ("streetAddressLine", "streetName")] or [plain(_text(x))]
+        streets |= {" ".join(y.split()[:2]) for y in lines if re.match(r"\d+\w? \w", y)} or {" ".join(lines)}     # "5 Shelter" of "5 Shelter Rd"
+    streets.discard("")
+    for root in roots:
+        for x in root.iter("{urn:hl7-org:v3}addr"):
+            if any(f" {s} " in f" {plain(_text(x))} " for s in streets) and not is_confidential(x):
+                x.set("use", f"{x.get('use') or ''} CONF".strip())
+        for x in root.iter("{urn:hl7-org:v3}telecom"):
+            said = (x.get("value") or "").rpartition(":")[2].casefold()
+            if said and any(said == p or len(digits(p)) >= 7 and digits(said) == digits(p) for p in phones) and not is_confidential(x):
+                x.set("use", f"{x.get('use') or ''} CONF".strip())
+    if marked:
+        loss.append("An address or a phone of the patient is marked as confidential. It is not carried in the patient's data. "
+                    "It still stands in the original document: take care who sees that.")
+    hers = {x for root in roots for role in root.findall(".//v3:recordTarget/v3:patientRole", NS) for x in role}
+    if any(is_confidential(x) and x not in hers for root in roots for tag in ("addr", "telecom") for x in root.iter("{urn:hl7-org:v3}" + tag)):
+        loss.append("An address or a phone of another person or of an organization is marked as confidential, or is the patient's confidential one. It is not carried.")
+    return any(t == "addr" for t, _ in marked), any(t == "telecom" for t, _ in marked), streets
 
 
 def _use(el, uses: dict[str, str]) -> dict:
@@ -396,6 +429,8 @@ def _period(time) -> dict:
         whole = lambda x: datetime.fromisoformat(x.replace("Z", "+00:00"))
         return ends if whole(start) <= whole(end) else {}
     same = min(len(start), len(end), 10)            # as far as both go
+    if start[:same] == end[:same] and len(start) != len(end):       # FHIR can not tell which is first: as exact as the shorter one
+        return {k: v[:same] for k, v in ends.items()}
     return ends if start[:same] <= end[:same] else {}
 
 
@@ -433,7 +468,10 @@ def _happened(el, words, loss: list[str]) -> tuple[dict, str] | None:
 def _coded(el, words) -> dict | None:
     from .request_to_fhir import _concept
     found = _concept(el, words)
-    return {k: v for k, v in found.items() if k != "_names"} if found else None
+    if found or el is None:
+        return {k: v for k, v in found.items() if k != "_names"} if found else None
+    code = next((c.get("code") for c in (el, *el.findall("v3:translation", NS)) if c.get("code")), "")
+    return {"text": code} if code else None         # a code of nobody knows which system
 
 
 def _build_procedure(proc, patient_url: str, words=None, loss: list[str] | None = None) -> dict | None:
@@ -447,8 +485,16 @@ def _build_procedure(proc, patient_url: str, words=None, loss: list[str] | None 
            "status": "not-done" if (proc.get("negationInd") or "").strip() in ("true", "1") else PROCEDURE_STATUS.get(state, "unknown"),
            "code": code, "subject": {"reference": patient_url}}
     sites = [x for x in (_coded(s, words) for s in proc.findall("v3:targetSiteCode", NS)) if x]
+    if loss is not None:
+        _wrong_time(proc, code, loss)
     return _mark(res | ({"identifier": identifiers(proc)} if identifiers(proc) else {}) | ({"bodySite": sites} if sites else {}) | (
         _when(proc, "performed") or {"_performedDateTime": UNKNOWN_TIME}), code)
+
+
+def _wrong_time(el, code: dict, loss: list[str]) -> None:
+    time = el.find("v3:effectiveTime", NS)
+    if time is not None and not _when(el, "performed") and any(x.get("value") for x in time.iter()):
+        loss.append(f"{code['text']}: its time could not be read, or ends before it starts. Read it in the note.")
 
 
 def _build_result_observation(obs, patient_url: str, words=None, loss: list[str] | None = None) -> dict | None:
@@ -468,6 +514,9 @@ def _build_result_observation(obs, patient_url: str, words=None, loss: list[str]
     value = _value(told, words)
     if told is not None and not value:
         loss.append(f"{code['text']}: the value of this result could not be read. Read it in the note.")
+    if "valueRange" in value and any(x.get("inclusive") == "false" for x in told):
+        loss.append(f"{code['text']}: an end of this range is itself not part of it. FHIR's range can not say that.")
+    _wrong_time(obs, code, loss)
     res |= ({"identifier": identifiers(obs)} if identifiers(obs) else {}) | _when(obs, "effective") | value
     meaning = [x for x in (_coded(i, words) for i in obs.findall("v3:interpretationCode", NS)) if x]
     for key, tag in (("method", "methodCode"), ("bodySite", "targetSiteCode")):
@@ -483,6 +532,11 @@ def _value(el, words=None) -> dict:
     kind = (el.get(f"{XSI}type") or "").rsplit(":", 1)[-1]
     if not el.get("nullFlavor"):
         low, high = (el.find(f"v3:{t}", NS) for t in ("low", "high"))
+        if kind.startswith("IVL_TS"):
+            return {"valuePeriod": _period(el)} if _period(el) else {}
+        if any(x is not None and x.get("value") and not _quantity(x) for x in (low, high)):
+            return {"valueString": "; ".join(f"{k} {x.get('value')} {x.get('unit') or ''}".strip()
+                                             for k, x in (("low", low), ("high", high)) if x is not None and x.get("value"))}
         least, most = _quantity(low), _quantity(high)
         if least and most and least["value"]:
             return {"valueRange": {"low": least, "high": most}}
@@ -498,7 +552,12 @@ def _value(el, words=None) -> dict:
             return {"valueInteger": int(el.get("value"))}
         if kind != "TS" and _quantity(el):
             return {"valueQuantity": _quantity(el)}
-    if el.get("code") or el.find("v3:translation[@code]", NS) is not None and kind not in ("PQ", "INT", "REAL"):
+    other = el.find("v3:translation[@value]", NS) if kind == "PQ" else None     # HL7: a unit that UCUM does not have
+    if other is not None and re.fullmatch(r"[+-]?\d+(\.\d+)?", other.get("value").strip()):
+        unit = re.sub(r"\s+", " ", _text(other)).strip() or other.get("displayName") or other.get("code") or ""
+        if not re.search(r"\d", unit):
+            return {"valueQuantity": {"value": _num(other.get("value").strip())} | ({"unit": unit} if unit else {})}
+    if kind not in ("PQ", "INT", "REAL") and _coded(el, words) and (el.get("code") or el.find("v3:translation[@code]", NS) is not None):
         return {"valueCodeableConcept": _coded(el, words)}
     if kind == "ED" and el.get("representation") == "B64":
         return {}                                   # a file: the document has it

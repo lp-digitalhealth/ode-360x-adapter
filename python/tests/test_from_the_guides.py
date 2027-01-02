@@ -54,6 +54,12 @@ def test_each_number_leads_somewhere():
     assert asked - used == {"R-6"} and used <= asked            # R-6 is about the workflow: 360x-cow-crosswalk.md
 
 
+def test_the_authors_see_every_place_where_we_do_something_else():
+    page = read("for-the-authors.md")
+    differs = re.findall(r"^\| ([A-Z0-9]{3}-\d+) \|.*\*\*Differs", read("v2-to-fhir.md"), re.M)
+    assert len(differs) > 15 and not [f for f in differs if f"`{f}`" not in page]
+
+
 def test_each_row_of_the_c_cda_table_says_how_it_stands():
     tables = read("ccda-to-fhir.md").split("## Patient", 1)[1]
     tables = tables.split("## When a sender breaks C-CDA")[0] + tables.split("## The other way")[1]
@@ -132,6 +138,7 @@ def test_the_order_says_what_kind_of_phone_and_address():
     assert (who["address"][0]["use"], who["name"][0]["use"], who["gender"]) == ("old", "usual", "other")
     of = lambda phone: one(order({"PID-13": phone})[0], "Patient").get("telecom")
     assert of("555-0142^NET^Internet^a@example.org") == [{"system": "email", "value": "a@example.org"}]
+    assert of("a@example.org^NET^Internet") == [{"system": "email", "value": "a@example.org"}]
     assert of("^^^^^^^^^^^513 555 0142") == of("513 555 0142") == [{"system": "phone", "value": "513 555 0142", "use": "home"}]
     assert one(order({"PID-13": "^WPN^FX^^1^513^5550142"})[0], "Patient")["telecom"] == [{"system": "fax", "value": "513-5550142", "use": "work"}]
 
@@ -177,7 +184,10 @@ def test_when_a_procedure_was_done():
         "start": "2027-02-10", "end": "2027-02-11T15:30:00-05:00"}
     both = lambda a, b: procedure(when=f'<effectiveTime><low value="{a}"/><high value="{b}"/></effectiveTime>')[0].get("performedPeriod")
     assert both("202702101530-0500", "202702101000-0500") is None                       # FHIR refuses an end before its start, also on one day
-    assert both("202702110030+0000", "202702102000-0500") and both("20270210", "202702")     # later by the clock, and the same month
+    assert both("202702110030+0000", "202702102000-0500")     # later by the clock
+    for a, b, same in (("20270210", "202702", "2027-02"), ("202702", "20270210", "2027-02"), ("20200615", "2020", "2020"),
+                       ("202702101530-0500", "20270210", "2027-02-10"), ("20270210", "202702101000-0500", "2027-02-10")):
+        assert both(a, b) == {"start": same, "end": same}        # HL7's validator refuses two ends of which one is more exact
     assert procedure(when='<effectiveTime value="202702101530+2300"/>')[0]["performedDateTime"] == "2027-02-10"     # there is no such zone
     assert procedure(when='<effectiveTime value="2027-02-10"/>')[0]["performedDateTime"] == "2027-02-10"
     assert procedure(when='<effectiveTime value="202702101530"/>')[0]["performedDateTime"] == "2027-02-10"     # no zone: only the day
@@ -219,6 +229,12 @@ def test_a_result_has_the_status_that_the_sender_gave(code, status):
     ('<value xsi:type="ED">No fracture seen.</value>', {"valueString": "No fracture seen."}),
     ('<value xsi:type="CD" nullFlavor="OTH"><originalText>Streptococcus mutans</originalText></value>', {"valueString": "Streptococcus mutans"}),
     ('<value xsi:type="PQ" nullFlavor="OTH"><translation nullFlavor="OTH"><originalText>25 drops</originalText></translation></value>', {"valueString": "25 drops"}),
+    ('<value xsi:type="PQ" nullFlavor="OTH"><translation value="25" nullFlavor="OTH"><originalText>customUnits</originalText></translation></value>',
+     {"valueQuantity": {"value": 25, "unit": "customUnits"}}),
+    ('<value xsi:type="CD" code="X1"/>', {"valueCodeableConcept": {"text": "X1"}}),
+    ('<value xsi:type="CD" nullFlavor="OTH"><translation code="X1"/></value>', {"valueCodeableConcept": {"text": "X1"}}),
+    ('<value xsi:type="IVL_TS"><low value="20270101"/><high value="20270102"/></value>', {"valuePeriod": {"start": "2027-01-01", "end": "2027-01-02"}}),
+    ('<value xsi:type="IVL_PQ"><low value="5" unit="mg"/><high value="&gt;9" unit="mg"/></value>', {"valueString": "low 5 mg; high >9 mg"}),
     ('<value xsi:type="CD" code="55561003" codeSystem="2.16.840.1.113883.6.96"><originalText>Words that say more</originalText></value>',
      {"valueCodeableConcept": {"coding": [{"system": "http://snomed.info/sct", "code": "55561003"}], "text": "Words that say more"}}),
     ('<value xsi:type="PQ" nullFlavor="UNK"/>', {})])
@@ -238,13 +254,15 @@ def test_what_is_not_carried_from_an_answer_is_told():
     code = '<code code="4548-4" codeSystem="2.16.840.1.113883.6.1" displayName="A1c"/>'
     for entry, word in ((f'<observation negationInd="true">{code}</observation>', "denies"), ('<observation><value>7</value></observation>', "without a code"),
                         (f'<observation>{code}<value nullFlavor="UNK"/></observation>', "could not be read"),
+                        (f'<observation>{code}<effectiveTime><low value="202702101530-0500"/><high value="202702101000-0500"/></effectiveTime></observation>', "ends before"),
+                        (f'<observation>{code}<value xsi:type="IVL_PQ" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><low value="1" inclusive="false"/><high value="2"/></value></observation>', "not part of it"),
                         (f'<observation>{code}<statusCode code="nullified"/></observation>', "mistake"), (f'<observation moodCode="INT">{code}</observation>', "planned")):
         note = (MESSAGES / "07-outcome" / "document.xml").read_text("utf-8").replace("<structuredBody>", "<structuredBody><component><section>"
             f'<code code="30954-2"/><entry>{entry}</entry></section></component>', 1)
         told: list[str] = []
         b = ccda_to_fhir.transform_consultation_note(note, referral_id="R", loss_notes=told)
         assert len(told) == 1 and word in told[0], told
-        assert len(every(b, "Observation")) == (word == "could not be read")
+        assert len(every(b, "Observation")) == (word in ("could not be read", "ends before", "not part of it"))
 
 
 def test_a_result_over_no_time_is_at_one_moment():
@@ -269,6 +287,55 @@ def test_a_confidential_address_does_not_travel_without_its_mark():
     assert "Shelter" not in coded + loss and "marked as confidential" in loss
 
 
+HIDDEN = ('<addr use="CONF"><streetAddressLine>5 Shelter Rd</streetAddressLine><city>Hidden</city></addr><telecom use="CONF" value="tel:+1-999-555-0111"/>')
+
+
+def pid(street: str, phone: str) -> str:
+    row = next(x for x in raw("01-request-coded").split("\r") if x.startswith("PID")).split("|")
+    row += [""] * (14 - len(row))
+    row[11], row[13] = street, phone
+    return "|".join(row)
+
+
+@pytest.mark.parametrize("keep", [True, False])
+def test_a_confidential_address_does_not_come_back_through_the_order(keep):
+    """Also if the note has no other address, and if the order writes it in another way."""
+    need_messages()
+    note = (MESSAGES / "01-request-coded" / "document.xml").read_text("utf-8")
+    role = note[note.index("<patientRole>"):note.index("<patient>")]
+    note = note.replace(role, (role if keep else re.sub(r"<addr.*?</addr>|<telecom[^>]*/>", "", role, flags=re.S)) + HIDDEN, 1)
+    old = next(x for x in raw("01-request-coded").split("\r") if x.startswith("PID"))
+    for street, phone in (("5 Shelter Rd^^Hidden^OH", "^PRN^PH^^1^999^5550111"), ("5 SHELTER ROAD^^Hidden^OH", "999-555-0111")):
+        done = adapter().handle_inbound(envelope("01-request-coded") | {"hl7v2": raw("01-request-coded").replace(old, pid(street, phone)),
+            "documents": [{"id": "note.xml", "mime_type": "text/xml", "content": note},
+                          {"id": "two.xml", "mime_type": "text/xml", "content": note.replace(' use="CONF"', "").replace("<title>", "<title>Second ", 1)}]})
+        said = json.dumps([e["resource"] for e in done["bundle"]["entry"] if e["resource"]["resourceType"] != "DocumentReference"]) + " ".join(done["loss_notes"])
+        assert not re.search("shelter|5550111|555-0111", said, re.I)
+        assert "marked as confidential" in said and "order can not say which" in said
+        assert ("address" in one(done["bundle"], "Patient")) == keep
+
+
+def test_a_confidential_address_of_somebody_else_or_in_an_answer_is_told():
+    _, loss = told("<representedOrganization>", '<addr use="CONF"><city>Hidden</city></addr><representedOrganization>')
+    assert "another person or of an organization is marked as confidential" in loss and "Hidden" not in loss
+    need_messages()
+    note = (MESSAGES / "07-outcome" / "document.xml").read_text("utf-8").replace("<patient>", HIDDEN + "<patient>", 1)
+    found: list[str] = []
+    b = ccda_to_fhir.transform_consultation_note(note, referral_id="R", loss_notes=found)
+    assert "marked as confidential" in " ".join(found) and "Shelter" not in json.dumps(every(b, "Patient"))
+
+
+def test_an_address_whose_time_is_over_is_not_the_address():
+    need_messages()
+    f = next(x for x in raw("01-request-coded").split("\r") if x.startswith("PID")).split("|")[11].split("^")
+    note = (MESSAGES / "01-request-coded" / "document.xml").read_text("utf-8")
+    mine = re.search(r"<addr.*?</addr>", note[note.index("<patientRole>"):], re.S)[0]
+    over = (f'<addr use="HP"><streetAddressLine>{f[0]}</streetAddressLine><city>{f[2]}</city><state>{f[3]}</state><postalCode>{f[4]}</postalCode>'
+            '<useablePeriod><low value="2010"/><high value="2020"/></useablePeriod></addr>')
+    _, loss = told(mine, '<addr use="HP"><streetAddressLine>77 New St</streetAddressLine><city>Lima</city></addr>' + over)
+    assert "another address than the note" in loss
+
+
 def test_an_organization_in_a_referral_has_no_home():
     b, _ = told("<representedOrganization>", "<representedOrganization><!-- -->")
     note = (MESSAGES / "01-request-coded" / "document.xml").read_text("utf-8")
@@ -291,9 +358,11 @@ def test_the_orders_phone_is_compared_by_its_digits_and_an_old_address_is_not_th
 
 
 def test_an_allergy_in_an_iam_beside_a_document_is_told():
-    b, _ = told("<patient>", "<patient>", "IAM|1|DA|^Penicillin|SV|Hives\rIAM|2|DA|^Latex||||||||||||||I\r")
+    b, loss = told("<patient>", "<patient>", "IAM|1|DA|^Penicillin|SV|Hives\rIAM|2|DA|^Latex||||||||||||||I\rIAM|3|DA|^Codeine||||||||2001||||||U\rIAM|4|DA\r")
     notes = " ".join(n["text"] for n in one(b, "ServiceRequest")["note"])
-    assert "Allergy: Penicillin (Hives)" in notes and "Latex (the order marks it as deleted or not active)" in notes
+    assert "Allergy: Penicillin (Hives; severity: SV)" in notes and "Latex (the order marks it as deleted or not active)" in notes
+    assert "Codeine (the order says: Unconfirmed)" in notes and "Allergy: sent without a name" in notes
+    assert "IAM-11: 2001" in loss and "does not read: IAM" not in loss
 
 
 def test_a_problem_called_active_with_an_end_date_is_not_called_resolved():
