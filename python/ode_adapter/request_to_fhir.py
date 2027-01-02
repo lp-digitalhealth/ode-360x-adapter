@@ -53,7 +53,10 @@ NOTHING = re.compile(r"(no|none|not|nil|nkda|nka|denies|negative|unknown|n/a)\b"
 # Words about allergies in general, with no substance named. Only these may get a "no known allergy" code.
 NO_ALLERGIES = re.compile(r"(nkda|nka|none|none known|(no|denies|denies any|no known|not known to have)( known)?( drug| food| medication| medicine)?"
                           r" allerg(y|ies))[\s.]*", re.I)
-NOT_AN_ALLERGY = re.compile(r"unknown|not known|n/?a|denies|denied|not asked|unable to obtain|see (note|chart)s?", re.I)
+# IAM-17, HL7 table 0438 (C: confirmed or verified). Whatever is not known to be over is shown as an allergy.
+OVER = re.compile(r"i|e|inactive|resolved|erroneous|confirmed but inactive|entered in error|73425007|413322009", re.I)
+DOUBTFUL = {"U": "Unconfirmed", "P": "Pending", "S": "Suspect", "D": "Doubt raised"}
+NOT_AN_ALLERGY = re.compile(r"unk|unknown|not known|n/?a|denies|denied|not asked|unable to obtain|see (note|chart)s?", re.I)
 # Words that say a line is not a present fact. Such a line is never turned into a resource by itself.
 NOT_NOW = re.compile(r"\b(stopped|discontinued|d/c|no longer|resolved|inactive|former|ended|denies|denied|ruled out|"
                      r"negative for|history of|family|never)\b", re.I)
@@ -121,13 +124,16 @@ def says_more(v2: V2Message) -> bool:
 def _allergies_in(row: list[str]) -> tuple[list[str], list[str]]:
     """(the allergies that an AL1 or IAM names in words, what can not be read as one). Each repetition that holds anything is in one of the two."""
     names, unread = [], []
-    for cwe in row[3].split("~") if len(row) > 3 else ():
+    said = row[3] if len(row) > 3 else ""
+    if row[0] == "IAM" and not _all_of(said) and len(row) > 10:
+        said = row[10]                      # only the group, such as "Penicillins"
+    for cwe in said.split("~"):
         code, name, _, local_code, local = (_part([cwe], 0, n).strip().replace('""', "") for n in range(1, 6))
         words = [name, local, _part([cwe], 0, 9).strip(), *(c for c in (code, local_code) if re.fullmatch(r"\D*[A-Za-z]{3}\D*", c))]
-        what = next((w for w in words if w and not NOT_AN_ALLERGY.fullmatch(w.strip(" ."))), None)
+        what = next((w for w in words if w and re.search(r"\D", w) and not NOT_AN_ALLERGY.fullmatch(w.strip(" ."))), None)
         if what or _all_of(cwe):
             (names if what else unread).append(what or _all_of(cwe))
-    if not names and not unread and any(_all_of(x) for x in row[4:6]):       # a reaction, and not to what
+    if not names and not unread and any(_all_of(x) for x in row[4:14]):      # a reaction or a remark, and not to what
         unread.append("no name")
     return names, unread
 
@@ -256,7 +262,9 @@ class _Request:
         for row in v2.segments.get("AL1", []) + v2.segments.get("IAM", []):       # the two have the same first fields
             names, unread = _allergies_in(row)
             reaction = _as_read(row[5]) if len(row) > 5 else ""
-            if row[0] == "IAM" and (_part(row, 6, 1).upper() == "D" or _part(row, 17, 1).strip().upper() not in ("", "A", "ACTIVE")):
+            status = [_part(row, 17, n).strip() for n in (1, 2, 5)] if row[0] == "IAM" else []
+            doubt = next((DOUBTFUL[x.upper()] for x in status if x.upper() in DOUBTFUL), "")
+            if row[0] == "IAM" and (_part(row, 6, 1).strip().upper() == "D" or any(OVER.fullmatch(x) for x in status)):
                 self.loss.append(f"The order lists an allergy as deleted or not active: \"{', '.join(names + unread)}\". It is in the notes only.")
                 continue
             for what in names:
@@ -264,16 +272,19 @@ class _Request:
                     of = "drug " if re.search("nkda|drug|medic", what, re.I) else "food " if re.search("food", what, re.I) else ""
                     text = f"No known {of}allergies (the order says: {what})"
                 else:
-                    text = what + (f" ({reaction})" if reaction else "")
+                    more = "; ".join(x for x in (reaction, f"the order says: {doubt}" if doubt else "") if x)
+                    text = what + (f" ({more})" if more else "")
                 if text.casefold() not in shown:
                     shown.add(text.casefold())
                     self._allergy(None, None, text)
+                    if doubt:
+                        self.entries[-1]["resource"]["verificationStatus"] = _code(TERMS + "allergyintolerance-verification", "unconfirmed")
             if unread:
                 self.loss.append(f"The order names an allergy in a way that the bridge can not read: \"{', '.join(unread)}\". Ask the practice which one.")
         said = []
         for name in ABOUT_CARE:
             for row in v2.segments.get(name, []):
-                row, file = row[1:] if name != "IAM" else [row[n] for n in (3, 4, 5, 6, 17) if len(row) > n], False      # not who reported it
+                row, file = row[1:] if name != "IAM" else [row[n] for n in (*range(3, 14), 17) if len(row) > n], False      # not who reported it
                 if name == "OBX" and (_part(row, 1, 1) in ("ED", "RP") or len(row) > 4 and re.search(r"\^(Base64|Hex)\^", row[4], re.I)):
                     row[4:5], file = [], True
                 kept = [re.sub(r"[A-Za-z0-9+/]{200,}={0,2}", " (a file) ", x) for x in row]

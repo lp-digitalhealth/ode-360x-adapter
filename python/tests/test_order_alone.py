@@ -83,13 +83,16 @@ def with_rows(*rows: str) -> dict:
     ("AL1|1|FA|^^^^Peanut", ["Peanut"]), ("AL1|1|DA|^Penicillin~^Latex", ["Penicillin", "Latex"]), ("AL1|1|DA|PCN", ["PCN"]), ("IAM|1|DA|^Penicillin|MO|Hives", ["Penicillin (Hives)"]),
     ("AL1|1|DA|SULFA-TMP~^Latex", ["SULFA-TMP", "Latex"]), ("AL1|1|DA|PENICILLIN^Unknown", ["PENICILLIN"]), ("AL1|1|DA|^Unknown^L^123^Penicillin^L", ["Penicillin"]),
     ("AL1|1|FA|^No food allergies", ["No known food allergies (the order says: No food allergies)"]),
-    ("AL1|1|DA|^Latex\rIAM|1|DA|^Latex", ["Latex"]), ("IAM|1|DA|^Latex||||||||||||||A^Active", ["Latex"]),
+    ("AL1|1|DA|^Latex\rIAM|1|DA|^Latex", ["Latex"]), ("IAM|1|DA|^Latex||||||||||||||C^Confirmed or verified", ["Latex"]),
+    ("IAM|1|DA|^Latex||||||||||||||55561003^Active^SCT", ["Latex"]), ("IAM|1|DA|^Latex|||A", ["Latex"]), ("IAM|1|DA|^Latex|||||||||||||| ?", ["Latex"]),
+    ("IAM|1|DA||||||||^Penicillins", ["Penicillins"]), ("IAM|1|DA||MO|Hives|||||^Penicillins", ["Penicillins (Hives)"]), ("AL1|1|DA|UNK", []), ("AL1|1|DA|^12345", []),
     ("AL1|1|DA|^No known allergies to latex", ["No known allergies to latex"]), ("AL1|1", [])])
 def test_how_an_order_names_an_allergy(row, shown):
     assert [a["code"]["text"] for a in of(with_rows(row), "AllergyIntolerance")] == shown
 
 
-@pytest.mark.parametrize("row", ["AL1|1|DA|716186003^^SCT", "AL1|1|DA|RX7980^^L", "AL1|1|DA|^|MO|Hives", "AL1|1|DA|^Unknown", "AL1|1||^N/A"])
+@pytest.mark.parametrize("row", ["AL1|1|DA|716186003^^SCT", "AL1|1|DA|RX7980^^L", "AL1|1|DA|^|MO|Hives", "AL1|1|DA|^Unknown", "AL1|1||^N/A",
+                                 "IAM|1|DA|||||||1^Specific sensitivity"])
 def test_an_allergy_that_can_not_be_read_is_told(row):
     done = with_rows(row)
     assert of(done, "AllergyIntolerance") == [] and any("names an allergy in a way" in x for x in done["loss_notes"])
@@ -101,11 +104,23 @@ def test_no_allergy_in_a_list_is_lost():
     assert any("can not read" in x and "7980" in x for x in done["loss_notes"])
 
 
-@pytest.mark.parametrize("row", ["IAM|1|DA|^Penicillin|MO|Hives|D", "IAM|1|DA|^Penicillin|MO|Hives||||||||||||I^Inactive"])
+@pytest.mark.parametrize("row", ["IAM|1|DA|^Penicillin|MO|Hives|D", "IAM|1|DA|^Penicillin|MO|Hives||||||||||||I^Confirmed but inactive",
+                                 "IAM|1|DA|^Penicillin||||||||||||||E", "IAM|1|DA|^Penicillin||||||||||||||^Resolved"])
 def test_an_allergy_that_is_over_is_not_shown_as_one(row):
     done = with_rows(row)
     assert of(done, "AllergyIntolerance") == []
     assert any("deleted or not active" in x and "Penicillin" in x for x in done["loss_notes"])
+
+
+@pytest.mark.parametrize("code, word", [("U", "Unconfirmed"), ("P", "Pending"), ("S", "Suspect"), ("D", "Doubt raised")])
+def test_an_allergy_in_doubt_is_shown_with_the_doubt(code, word):
+    (allergy,) = of(with_rows(f"IAM|1|DA|^Penicillin|MO|Hives||||||||||||{code}"), "AllergyIntolerance")
+    assert allergy["code"]["text"] == f"Penicillin (Hives; the order says: {word})" and allergy["verificationStatus"]["coding"][0]["code"] == "unconfirmed"
+
+
+def test_remarks_about_an_allergy_are_quoted():
+    done = with_rows("IAM|1|DA|^Penicillin|||||||||Since childhood, needed ICU||Reporter^Rita")
+    assert "needed ICU" in str(of(done, "ServiceRequest")[0]["note"]) and "Rita" not in str(done)
 
 
 def test_who_reported_an_allergy_is_not_passed_on():
