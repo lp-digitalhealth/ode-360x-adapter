@@ -456,7 +456,7 @@ The tests run from the source code: `pip install -e ".[server,fhir,arex,dev]"` a
 |---|---|
 | One `IHE_XDM/<folder>/METADATA.XML`, and no more than 200 files | It names every file. If it gives a size and a hash (SHA-1), they must be right |
 | One HL7 v2 message | Type `x-application/hl7-v2+er7` in `METADATA.XML`. Only a new referral can come without it: [below](#a-c-cda-without-a-v2-message) |
-| In a referral: at least one document | A C-CDA with codes or text, a PDF, or a letter. The [sample folder](https://github.com/lp-digitalhealth/ohia-test-data/tree/main/2026-CMS-Connectathon/360x) has an example of each; the plain letter is there without a package |
+| In a referral: at least one document | A C-CDA with codes or text, a PDF, or a letter. The [sample folder](https://github.com/lp-digitalhealth/ohia-test-data/tree/main/2026-CMS-Connectathon/360x) has an example of each; the plain letter is there without a package. Without a document, send the message [alone](#an-hl7-v2-message-alone), not in a package |
 | The referral's number, and who gave it | `ORC-2`, or `SCH-26` in an appointment. Use the same number in every message about it |
 | The OID of both practices | `MSH-4` and `MSH-6`. Without them, and the OID of who gave the referral number, the referral is accepted, but the dentist's answer can not be packed. The bridge says so in `loss_notes` when the referral comes in |
 | One patient | The same number, name and date of birth in the message and in the documents. In later messages, the same patient number |
@@ -481,6 +481,20 @@ Some practices send only the document. The bridge takes that as a new referral, 
 The dentist's answers go back as real 360X packages, with a v2 message. A practice that can not read them needs a phone call.
 
 A document alone can correct one that came alone before. It can not correct a referral that came with an order, because the date would be lost, nor one that the dentist placed: those are refused.
+
+#### An HL7 v2 message alone
+
+Some practices send only the order. Send the message itself as the body of the `POST` (`Content-Type: application/hl7-v2`), one message in a file, without a package.
+
+| What | What happens |
+|---|---|
+| The patient, who asks, the reason, the date to be seen by, the insurance | The same as with a document |
+| Medications, allergies, health problems | **Not there.** `loss_notes` tells the dentist that no list was sent, and that this does not mean there are none. If the order has `DG1`, `AL1` or `NTE` segments, their words are in `ServiceRequest.note` |
+| A package with a v2 message and no document | Refused: the document may have got lost |
+| The full package later, with the same number | Takes the place of the message alone, until the dentist accepts |
+| A message alone, after the same referral came with a document | Refused if it says something new: the document would be lost |
+
+A message that is not a referral, such as a request to cancel, can come alone too. A result can not: it needs its document.
 
 **Correct a referral** by sending it again with the same number, before the dentist accepts it. With files, the new one replaces the first. With a FHIR server the new one is stored beside the first, and the bridge closes the first. After an accept, call the dental practice.
 
@@ -614,7 +628,7 @@ The usual causes of a **422**:
 | `no HL7 v2 message and no C-CDA` | A PDF or a letter alone does not say whose it is in a way that a system can read. Send it with a v2 message, or inside a C-CDA |
 | `does not say who the patient is` | A C-CDA alone needs the patient's name and number in `recordTarget` |
 | `carries no referral id` | Fill `ORC-2`, or `SCH-26` in an appointment |
-| `came with no document` | A referral needs a note or a letter |
+| `came with no document` | A referral in a package needs a note or a letter. To send only the order, send the message itself, without a package |
 | `are about different patients` | The message, its note and the referral on record do not name the same patient. Nothing was written. **Stop, and find out which one is right** |
 | `Nothing was stored` | The FHIR server refused the referral, and says why. Its owner has to look: the server can have rules of its own |
 | `was replaced by a corrected referral` | You answered the first Task. Read the corrected referral, and answer the Task that is named |

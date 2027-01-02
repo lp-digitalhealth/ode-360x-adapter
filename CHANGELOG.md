@@ -2,6 +2,12 @@
 
 ## Next version
 
+### An HL7 v2 message alone (#88)
+- **New:** the bridge takes the HL7 v2 message itself, without a package or a document. The dentist is told that no list of medications, allergies or
+  health problems was sent, and that this does not mean there are none.
+- A package whose document is missing is still refused: a document that got lost is not a message alone.
+- The full package can follow with the same number, and replaces the message alone. The other way round is refused, because the document would be lost.
+
 ### The practice collects the dentist's answer (#85)
 - **New:** the transport `mailbox`, for tests. The bridge keeps each message for the practice, and hands it out with the token at
   `GET /360x/outbox/{number}`. The messages are deleted with the record of their referral.

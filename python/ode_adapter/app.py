@@ -126,10 +126,12 @@ def plugins() -> dict:
 @app.post("/360x/inbound", openapi_extra={"requestBody": {"required": True, "content": {
     "application/zip": {"schema": {"type": "string", "format": "binary"}},
     "application/xml": {"schema": {"type": "string"}},
+    "application/hl7-v2": {"schema": {"type": "string"}},
     "application/json": {"schema": {"type": "object"}}}}})
 async def inbound_360x(request: Request) -> dict:
     """One 360X message: the XDM package itself (application/zip), or its content as a JSON
-    envelope (application/json). Or a referral that is a C-CDA alone (application/xml)."""
+    envelope (application/json). Or a referral that is a C-CDA alone (application/xml),
+    or an HL7 v2 message alone (application/hl7-v2)."""
     _signed_in(request)           # before the body is read
     body = b""
     async for chunk in request.stream():

@@ -87,17 +87,19 @@ NOT_CODED = "Text as the sender wrote it. The sender gave no code, and the bridg
 
 def transform_request(documents: list[XdmDocument], *, referral_id: str,
                       v2: V2Message | None = None, media_handler=None,
-                      loss_notes: list[str] | None = None, told: list[str] = (), main: int | None = None) -> dict:
+                      loss_notes: list[str] | None = None, told: list[str] = (), main: int | None = None,
+                      order_alone: bool = False) -> dict:
     """The Bundle. What could not be carried is appended to `loss_notes`, and written on the Task.
     `told`: what the caller already has to say there. `main`: which document is the referral note, if the caller knows.
+    `order_alone`: the sender sent the order as a file of its own, so that no document is missing.
 
     `media_handler(media, ctx)` delivers images embedded in the document (default: inline)."""
-    if not documents:
-        raise ValueError("PCC-55 came with no document: a referral needs a note or a letter")
+    if not documents and not order_alone:
+        raise ValueError("PCC-55 came with no document: a referral in a package needs a note or a letter")
     trees = [parse_cda(d.content) if "xml" in d.mime_type else None for d in documents]
     alone = main is not None
     notes, main = [i for i, t in enumerate(trees) if t is not None], main if alone else main_note(trees)
-    request = _Request(referral_id, v2, trees[main], documents[main],
+    request = _Request(referral_id, v2, trees[main] if trees else None, documents[main] if documents else None,
                        [(trees[i], documents[i]) for i in notes if i != main], alone)
     request.loss[:0] = told
     for i, doc in enumerate(documents):
@@ -127,7 +129,7 @@ def who_asks_whom(root) -> tuple:
 
 
 class _Request:
-    def __init__(self, referral_id: str, v2: V2Message | None, root, document: XdmDocument,
+    def __init__(self, referral_id: str, v2: V2Message | None, root, document: XdmDocument | None,
                  others: list[tuple] = (), alone: bool = False):
         self.referral_id, self.v2, self.root, self.alone = referral_id, v2, root, alone
         self.entries: list[dict] = []
@@ -1388,8 +1390,10 @@ class _Request:
             sr["reasonReference"] = self.conditions
         if self.insurance:
             sr["insurance"] = self.insurance
-        sr["supportingInfo"] = [_ref(u) for u in self.documents] + self.support
-        task["input"] = [{"type": {"text": "Referral document"}, "valueReference": _ref(u)} for u in self.documents]
+        if self.documents or self.support:
+            sr["supportingInfo"] = [_ref(u) for u in self.documents] + self.support
+        if self.documents:
+            task["input"] = [{"type": {"text": "Referral document"}, "valueReference": _ref(u)} for u in self.documents]
         if self.notes:
             sr["note"] = [{"text": n} for n in self.notes]
         media = [m for root in self.roots for m in extract_observation_media(root)]

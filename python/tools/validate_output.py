@@ -161,6 +161,14 @@ def convert_document_alone(folder: Path, out: Path) -> Path:
     return (out / done["file"]).replace(out / f"{folder.name}-document-alone.json")
 
 
+def convert_order_alone(folder: Path, out: Path) -> Path:
+    """The same order, sent without its note."""
+    adapter = Adapter(fhir=FileBackend(output_dir=str(out)), codec=registry.create("codec", "json-envelope"),
+                      outbound=registry.create("transport", "capture"))
+    done = adapter.handle_inbound((folder / "message.hl7").read_bytes())
+    return (out / done["file"]).replace(out / f"{folder.name}-order-alone.json")
+
+
 def convert_harder(folder: Path, out: Path, name: str, *more: dict) -> Path:
     adapter = Adapter(fhir=FileBackend(output_dir=str(out)), codec=registry.create("codec", "json-envelope"),
                       outbound=registry.create("transport", "capture"))
@@ -210,6 +218,7 @@ def main() -> int:
     files.append(convert_harder(folders[0], out, "two_notes", {
         "id": "document.xml", "mime_type": "text/xml", "content": (folders[0] / "document.xml").read_text("utf-8")}))
     files += [convert_document_alone(f, out) for f in folders if (f / "document.xml").exists()]
+    files.append(convert_order_alone(folders[0], out))
     files += [place(rich, out, name) for name, rich in {"dentist-demo-page": from_the_page(), **PLACED}.items()]
     published = {f.name for f in messages.iterdir() if f.is_dir() and f not in folders}
     if published != set(ANSWERS):
