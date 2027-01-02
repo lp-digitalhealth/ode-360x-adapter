@@ -127,14 +127,34 @@ def test_the_doctors_answers_reach_the_dentists_own_referral(side):
     assert len([a for a in inbox if a.startswith("Appointment/")]) == 1
 
 
+@pytest.mark.parametrize("before, status", [([], "rejected"), (["accept"], "failed")])
+def test_a_decline_leaves_the_order_open_for_another_practice(side, before, status):
+    """Clinical Order Workflows: only who placed the order closes it."""
+    place(side)
+    ep = side.bridge.store.get(side.number)
+    for event in before:
+        answer(side, event)
+    answer(side, "decline", reason="No capacity this quarter.")
+    task = side.get(f"Task/{ep.task_id}")
+    assert (task["status"], task["statusReason"]["text"]) == (status, "No capacity this quarter.")
+    assert side.get(f"ServiceRequest/{ep.service_request_id}")["status"] == "active"
+    with pytest.raises(ValueError, match="a new referral needs a new number"):
+        place(side)
+
+
 def test_the_inbox_shows_the_referral_and_a_no_show(side):
     place(side)
     answer(side, "accept")
     v2 = hl7v2.build_appointment("no-show", side.bridge.store.get(side.number).context, appointment_id=("A", "2.999.2.3"), start="2095-02-01T09:00:00-05:00")
     side.bridge.handle_inbound({"direct_message_id": "<r@x>", "submission_set_id": "s", "sender_direct_address": "m@x",
                                 "recipient_direct_address": "d@y", "hl7v2": v2, "documents": []})
-    kinds = [r["resourceType"] for r in side.bridge.fhir.find_by_referral(side.number)]
+    found = side.bridge.fhir.find_by_referral(side.number)
+    kinds = [r["resourceType"] for r in found]
     assert {"Task", "ServiceRequest", "Patient", "Condition", "Communication"} <= set(kinds)
+    missed, = [r for r in found if r["resourceType"] == "Communication"]
+    ep = side.bridge.store.get(side.number)
+    assert missed["basedOn"] == [{"reference": f"ServiceRequest/{ep.service_request_id}"}]
+    assert missed["partOf"] == [{"reference": f"Task/{ep.task_id}"}]
     assert kinds.count("Task") == kinds.count("Patient") == 1                         # each once
 
 

@@ -29,7 +29,8 @@ depends on who initiated:
 |---|---|---|---|---|---|---|
 | **PCC-55** Referral Request | `OMG^O19` (NW) + doc | create directional `ServiceRequest` (ODE profile per direction: see §4) + `ODEReferralTask` (`code=fulfill`), `Task.input` = referral package (DocumentReference + supporting clinical resources: `Condition`, `MedicationRequest`, `ODEMedicationList`, `AllergyIntolerance`), `ServiceRequest.supportingInfo` → the `ODEMedicationList` (+ allergy) | `active` | `requested` | `received` | (none) |
 | **PCC-55** accept | `OSU^O51` (OK/IP) | update `Task` (+ `Task.owner` = the practice, `Task.note`) | `active` | `accepted` | `accepted` | (none) |
-| **PCC-55** decline, or **PCC-56** decline after an accept | `OSU^O51` (UA/CA) | update `Task` (+ `Task.statusReason`, `Task.note`) | `revoked` | `rejected` | `declined` | (none) |
+| **PCC-55** decline | `OSU^O51` (UA/CA) | update `Task` (+ `Task.statusReason`, `Task.note`) | `active` | `rejected` | `declined` | (none) |
+| **PCC-56** decline after an accept | `OSU^O51` (UA/CA) | the same | `active` | `failed` | `declined` | (none) |
 | **PCC-59** Interim Consultation Note | `OSU^O51` (SC/A) + doc | update `Task`, attach interim resources | `active` | `in-progress` | `interim-results` | interim resources |
 | **PCC-57** Referral Outcome | `OSU^O51` (SC/CM) + doc | update `Task`, attach outcome resources, close the Request | `completed` | `completed` | `outcome-final` | ClinicalImpression, Procedure, CarePlan, Observation, DocumentReference |
 | **PCC-58** request to cancel | `OSU^O51` (CA/CA) | create an `ODEReferralCancellationTask` (`code=abort`, `focus` = the coordination Task, `statusReason`) | (unchanged) | (unchanged) | (unchanged) | (none) |
@@ -49,7 +50,9 @@ Notes:
   additional 360X-driven states this bridge tracks. (PCC-55 intake stamps `received`.)
 - **Who changes the Request.** Under COW only the party that placed the referral closes its
   `ServiceRequest`. The bridge does it when it stands in for a 360X initiator, who has no FHIR,
-  and on the initiator's own copy when an answer arrives.
+  and on the initiator's own copy when the outcome or a confirmed cancellation arrives.
+- **After a decline the order stays `active`.** The practice that placed it may send it to somebody else, or close it in its own system.
+  A referral to another practice needs a new number. The bridge then writes a new order, and does not close the one that was declined.
 
 ### 1a. Reply content payloads (not just a status flip)
 
@@ -93,7 +96,7 @@ summarized in [transactions.md](transactions.md).
 - `Task` as the Coordination Task (`code=fulfill`, `intent=order`, `focus`→Request,
   `for`→Patient).
 - `Task.status` values: `requested`, `accepted`, `in-progress`, `completed`,
-  `rejected`, `cancelled`.
+  `rejected`, `failed`, `cancelled`.
 - `Task.businessStatus` from the ODE referral sub-status value set above (granular
   360X-driven progress).
 - `Task.input` (the referral package) and `Task.output` (results/outcome resources).
@@ -113,7 +116,7 @@ summarized in [transactions.md](transactions.md).
 - `Task.note` — acknowledgment / decline comment / free-text reply notes.
 - `Task.restriction.period.end` — the expected timeframe an accept commits to.
 - `Request.status` (`ServiceRequest`) lifecycle: `active` → `completed` / `revoked`,
-  kept consistent with `Task.status` (authorization vs execution separation).
+  separate from `Task.status`: the order says that the work is allowed, the Task how it goes.
 
 ## 4. ODE directional referral profiles (what native ODE servers expect)
 
@@ -155,6 +158,42 @@ breaking this crosswalk:
 - **FHIR Subscriptions / `watch_tasks`** — the bridge is message-driven; polling/notify
   is a deployment concern, not part of the crosswalk.
 - **`Task.partOf` sub-tasks** — no sub-task decomposition in 360X.
+
+- **Notifications, authorization hints, and the guide's message header.** 360X has its own messages.
+- **Proposals:** another service instead of the one that was asked for, or a request from the recipient to cancel the order.
+
+## 6. Compared with the guide, point by point
+
+Compared in January 2027 with [Clinical Order Workflows 1.0.0-ballot](https://hl7.org/fhir/uv/cow/2025May/), the only version published. It is a draft for a ballot, and its pages
+on this are informative. What differs is taken as our mistake, until an author of the guide says otherwise.
+
+**Same:** as the guide. **Corrected:** the bridge differed until this comparison. **Question:** in [for-the-authors.md](for-the-authors.md). **Ours:** we know it, and say why.
+
+| Point | The guide | The bridge | |
+|---|---|---|---|
+| `Task.identifier`, `code`, `focus` | each is required; `focus` is the order | the referral's number, `fulfill`, the ServiceRequest | Same |
+| `Task.intent` | `order` | `order` | Same |
+| Request placed | order `active`, Task `requested` | the same | Same |
+| The chosen practice, before it answers | the Task names a performer; in R4 that is `owner` | on `ServiceRequest.performer`. `Task.owner` only after an accept | Question: Q-2 |
+| Accepted | order `active`, Task `accepted` | the same | Same |
+| Declined before any work | order `active`, Task `rejected` | the same. Until now the order was `revoked` | Corrected |
+| Accepted, and then not able to do it | order `active`, Task `failed` | the same. Until now `revoked` and `rejected` | Corrected |
+| Interim result | order `active`, Task `in-progress`, output | the same | Same |
+| Outcome | both `completed`, output | the same | Same |
+| A visit is booked, moved or cancelled, or the patient did not come | no state for it | Task `in-progress`, the Appointment or Communication in `output` | Question: Q-3 |
+| Detailed status (`businessStatus`) | example codes, "not intended to be used as is" | codes of the ODE guide, provisional | Question: Q-4 |
+| Reasons (`statusReason`, `Communication.reasonCode`) | no codes | the sender's words. Codes of our own only for a few known reasons, provisional | Question: Q-4 |
+| Request to cancel, sent by who placed the order | a Task `requested`, `abort`, `focus` on the coordination Task | the same | Same |
+| Order during a request to cancel | one sentence changes it at once, others leave it to the practices | unchanged until the recipient confirms, as 360X says | Ours: nothing is cancelled before the answer |
+| Cancelling before the work has begun | the Task may be set to `cancelled` at once | 360X always asks first | Ours: 360X has no other message |
+| Answer to a request to cancel | that Task becomes `accepted` or `rejected` | the same | Same |
+| Cancellation confirmed | order `revoked`, Task `cancelled` | the same | Same |
+| The dental side asks to cancel | a cancellation Task | the dental system sets its coordination Task to `cancelled`, and the bridge asks the doctor | Not yet: take a cancellation Task too |
+| A Communication about the referral | `partOf` the Task, `basedOn` the order, a sender and a recipient | `partOf` and `basedOn`. Until now without `basedOn` | Corrected. Not yet: sender and recipient |
+| Who changes the order | only the system that made it | the practice's own copy, or the copy that the bridge made for a 360X sender | Same |
+| A corrected referral | the new order `replaces` the first, which is `revoked` | the same | Same |
+| The recipient waits for information | `businessStatus` says so | nothing | Ours: 360X has no message for it |
+| What the order has to contain | left to other guides | the ODE guide and US Core | Same |
 
 > Rule: if a future dental use case needs one of these, add it to this crosswalk first,
 > then to the code — never the other way around.

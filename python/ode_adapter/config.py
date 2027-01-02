@@ -93,7 +93,8 @@ EXT_ABSENT = "http://hl7.org/fhir/StructureDefinition/data-absent-reason"
 # ODE referral sub-status axis — the granular, 360X-driven progress axis layered on
 # top of Task.status. This is the CodeSystem the ODE contract (openapi.yaml) uses for
 # Task.businessStatus. `received`/`scheduled` are the contract's example codes; the
-# rest are the additional 360X-driven states this bridge tracks.
+# rest are the additional 360X-driven states this bridge tracks. All are provisional: see Q-4 in
+# spec/mapping/for-the-authors.md.
 COW_BUSINESS_STATUS_SYSTEM = "http://hl7.org/fhir/us/ode/CodeSystem/ode-referral-sub-status"
 COW_BUSINESS_STATUS = {        # the displays are those of the guide: HL7's validator refuses others
     "received":           "Received",

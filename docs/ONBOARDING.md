@@ -264,7 +264,7 @@ The answer holds the package for the doctor in `packaged.content`, as base64. **
 | `status: in-progress` with `interim: true` | An interim result |
 | `status: in-progress` without `interim: true` | An accept, if there was none yet. Otherwise nothing. **The results are not sent** |
 | `status: completed` | The outcome. Without `result_resources` it says only "Referral completed." |
-| `status: rejected` | A decline. Put the reason in `statusReason.text` |
+| `status: rejected`, or `failed` if you accepted before | A decline. Put the reason in `statusReason.text` |
 
 **After you send a result, check that `event` in the answer is `interim` or `outcome`.** If the answer says `no_outbound_for_status`, the doctor was told nothing, although the number is `200`.
 
