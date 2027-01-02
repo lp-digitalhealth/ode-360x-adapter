@@ -85,7 +85,7 @@ def test_nothing_is_given_without_the_token_or_by_guess(ask, tmp_path):
     assert '"360x-collected"' in (tmp_path / "audit.jsonl").read_text()
     other = envelope("01-request-coded")
     other["hl7v2"] = other["hl7v2"].replace("2.999.360.8.1", "2.999.360.9.9")
-    a.handle_inbound({**other, "documents": []})
+    a.handle_inbound(other)
     assert len(a.store.with_number(REFERRAL)) == 2
     refused = ask(a)
     assert refused.status_code == 409 and "messages" not in refused.json()
