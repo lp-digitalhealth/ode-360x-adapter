@@ -53,6 +53,10 @@ NOTHING = re.compile(r"(no|none|not|nil|nkda|nka|denies|negative|unknown|n/a)\b"
 # Words about allergies in general, with no substance named. Only these may get a "no known allergy" code.
 NO_ALLERGIES = re.compile(r"(nkda|nka|none|none known|(no|denies|denies any|no known|not known to have)( known)?( drug| food| medication| medicine)?"
                           r" allerg(y|ies))[\s.]*", re.I)
+# IAM-17, HL7 table 0438 (C: confirmed or verified). Whatever is not known to be over is shown as an allergy.
+OVER = re.compile(r"i|e|inactive|resolved|erroneous|confirmed but inactive|entered in error|73425007|413322009", re.I)
+DOUBTFUL = {"U": "Unconfirmed", "P": "Pending", "S": "Suspect", "D": "Doubt raised"}
+NOT_AN_ALLERGY = re.compile(r"unk|unknown|not known|n/?a|denies|denied|not asked|unable to obtain|see (note|chart)s?", re.I)
 # Words that say a line is not a present fact. Such a line is never turned into a resource by itself.
 NOT_NOW = re.compile(r"\b(stopped|discontinued|d/c|no longer|resolved|inactive|former|ended|denies|denied|ruled out|"
                      r"negative for|history of|family|never)\b", re.I)
@@ -73,6 +77,7 @@ ABOUT_AN_ENTRY = {"33999-4", "11323-3", "445518008", "225773000", "SEV", "82606-
 TIMING_EVENTS = {"HS", "WAKE", "C", "CM", "CD", "CV", "AC", "ACM", "ACD", "ACV", "PC", "PCM", "PCD", "PCV"}   # the ones FHIR has
 UNITS_OF_TIME = ("s", "min", "h", "d", "wk", "mo", "a")
 READ_SEGMENTS = {"MSH", "PID", "IN1", "ORC", "TQ1", "OBR", "NTE", "DG1", "AL1"}
+ABOUT_CARE = ("IAM", "OBX", "PRB", "PR1", "RXO", "RXE", "RXR", "RXC", "RXD", "RXG", "RXA")      # segments that 360X does not use in an order, about the patient's health
 CLINICAL = ("Condition", "MedicationRequest", "AllergyIntolerance")
 FACTS = (*CLINICAL, "Coverage", "RelatedPerson")
 # What can differ between two notes that say the same about a problem, a drug or an allergy.
@@ -87,18 +92,20 @@ NOT_CODED = "Text as the sender wrote it. The sender gave no code, and the bridg
 
 def transform_request(documents: list[XdmDocument], *, referral_id: str,
                       v2: V2Message | None = None, media_handler=None,
-                      loss_notes: list[str] | None = None, told: list[str] = (), main: int | None = None) -> dict:
+                      loss_notes: list[str] | None = None, told: list[str] = (), main: int | None = None,
+                      order_alone: bool = False) -> dict:
     """The Bundle. What could not be carried is appended to `loss_notes`, and written on the Task.
     `told`: what the caller already has to say there. `main`: which document is the referral note, if the caller knows.
+    `order_alone`: the sender sent the order as a file of its own, so that no document is missing.
 
     `media_handler(media, ctx)` delivers images embedded in the document (default: inline)."""
-    if not documents:
-        raise ValueError("PCC-55 came with no document: a referral needs a note or a letter")
+    if not documents and not order_alone:
+        raise ValueError("PCC-55 came with no document: a referral in a package needs a note or a letter")
     trees = [parse_cda(d.content) if "xml" in d.mime_type else None for d in documents]
     alone = main is not None
     notes, main = [i for i, t in enumerate(trees) if t is not None], main if alone else main_note(trees)
-    request = _Request(referral_id, v2, trees[main], documents[main],
-                       [(trees[i], documents[i]) for i in notes if i != main], alone)
+    request = _Request(referral_id, v2, trees[main] if trees else None, documents[main] if documents else None,
+                       [(trees[i], documents[i]) for i in notes if i != main], alone, order_alone)
     request.loss[:0] = told
     for i, doc in enumerate(documents):
         request.attach(doc, trees[i], main=i == main)
@@ -106,6 +113,29 @@ def transform_request(documents: list[XdmDocument], *, referral_id: str,
     if loss_notes is not None:
         loss_notes.extend(request.loss)
     return bundle
+
+
+def says_more(v2: V2Message) -> bool:
+    """Whether the order itself says something about the patient's health beside the reason."""
+    return bool(any(any(_allergies_in(r)) for r in v2.segments.get("AL1", [])) or any(_all_of(x) for r in v2.segments.get("DG1", []) for x in r[3:5])
+                or any(name in v2.segments for name in ABOUT_CARE))
+
+
+def _allergies_in(row: list[str]) -> tuple[list[str], list[str]]:
+    """(the allergies that an AL1 or IAM names in words, what can not be read as one). Each repetition that holds anything is in one of the two."""
+    names, unread = [], []
+    said = row[3] if len(row) > 3 else ""
+    if row[0] == "IAM" and not _all_of(said) and len(row) > 10:
+        said = row[10]                      # only the group, such as "Penicillins"
+    for cwe in said.split("~"):
+        code, name, _, local_code, local = (_part([cwe], 0, n).strip().replace('""', "") for n in range(1, 6))
+        words = [name, local, _part([cwe], 0, 9).strip(), *(c for c in (code, local_code) if re.fullmatch(r"\D*[A-Za-z]{3}\D*", c))]
+        what = next((w for w in words if w and re.search(r"\D", w) and not NOT_AN_ALLERGY.fullmatch(w.strip(" ."))), None)
+        if what or _all_of(cwe):
+            (names if what else unread).append(what or _all_of(cwe))
+    if not names and not unread and any(_all_of(x) for x in row[4:14]):      # a reaction or a remark, and not to what
+        unread.append("no name")
+    return names, unread
 
 
 def main_note(trees: list) -> int:
@@ -127,9 +157,9 @@ def who_asks_whom(root) -> tuple:
 
 
 class _Request:
-    def __init__(self, referral_id: str, v2: V2Message | None, root, document: XdmDocument,
-                 others: list[tuple] = (), alone: bool = False):
-        self.referral_id, self.v2, self.root, self.alone = referral_id, v2, root, alone
+    def __init__(self, referral_id: str, v2: V2Message | None, root, document: XdmDocument | None,
+                 others: list[tuple] = (), alone: bool = False, order_alone: bool = False):
+        self.referral_id, self.v2, self.root, self.alone, self.order_alone = referral_id, v2, root, alone, order_alone
         self.entries: list[dict] = []
         self.loss: list[str] = []           # for people: what is not in a structured field
         self.notes: list[str] = []          # ServiceRequest.note: the sender's own text
@@ -180,13 +210,15 @@ class _Request:
                 self.support.append(_ref(self.add(listed)))
         if v2:
             self._rest_of_the_order(v2)
+        if order_alone:
+            self._only_in_the_order(v2)
 
     def _rest_of_the_order(self, v2: V2Message) -> None:
         """What the order says outside the segments 360X uses. Kept as text: it can be clinical."""
         rows = lambda name: v2.segments.get(name, [])
         words = lambda row, n: _part(row, n, 2) or _part(row, n, 1)
         said = [f"Diagnosis: {words(r, 3) or _part(r, 4, 1)}" for r in rows("DG1")]
-        said += [f"Allergy: {words(r, 3)}" + (f" ({_as_read(r[5])})" if len(r) > 5 and _as_read(r[5]) else "") for r in rows("AL1")]
+        said += [f"Allergy: {', '.join(sum(_allergies_in(r), []))}" + (f" ({_as_read(r[5])})" if len(r) > 5 and _as_read(r[5]) else "") for r in rows("AL1")]
         if v2.note:
             said.insert(0, v2.note)
         if said:
@@ -219,9 +251,49 @@ class _Request:
         for name in ("PID", "ORC", "OBR"):
             if len(rows(name)) > 1:
                 self.loss.append(f"The order has more than one {name} segment. Only the first is read.")
-        unread = sorted(set(v2.segments) - READ_SEGMENTS)
+        unread = sorted(set(v2.segments) - READ_SEGMENTS - set(ABOUT_CARE if self.order_alone else ()))
         if unread:
             self.loss.append(f"Parts of the order that the bridge does not read: {', '.join(unread)}.")
+
+    def _only_in_the_order(self, v2: V2Message) -> None:
+        """No document came, so the order can be the only place where something stands. An allergy has to be seen as one: in words, without a
+        code. Segments about care are quoted. Others, such as those of an insured person, can hold private numbers: they are only named."""
+        shown = set()
+        for row in v2.segments.get("AL1", []) + v2.segments.get("IAM", []):       # the two have the same first fields
+            names, unread = _allergies_in(row)
+            reaction = _as_read(row[5]) if len(row) > 5 else ""
+            status = [_part(row, 17, n).strip() for n in (1, 2, 5)] if row[0] == "IAM" else []
+            doubt = next((DOUBTFUL[x.upper()] for x in status if x.upper() in DOUBTFUL), "")
+            if row[0] == "IAM" and (_part(row, 6, 1).strip().upper() == "D" or any(OVER.fullmatch(x) for x in status)):
+                self.loss.append(f"The order lists an allergy as deleted or not active: \"{', '.join(names + unread)}\". It is in the notes only.")
+                continue
+            for what in names:
+                if NO_ALLERGIES.fullmatch(what.strip(" .")) and not what.lower().startswith("no known"):
+                    of = "drug " if re.search("nkda|drug|medic", what, re.I) else "food " if re.search("food", what, re.I) else ""
+                    text = f"No known {of}allergies (the order says: {what})"
+                else:
+                    more = "; ".join(x for x in (reaction, f"the order says: {doubt}" if doubt else "") if x)
+                    text = what + (f" ({more})" if more else "")
+                if text.casefold() not in shown:
+                    shown.add(text.casefold())
+                    self._allergy(None, None, text)
+                    if doubt:
+                        self.entries[-1]["resource"]["verificationStatus"] = _code(TERMS + "allergyintolerance-verification", "unconfirmed")
+            if unread:
+                self.loss.append(f"The order names an allergy in a way that the bridge can not read: \"{', '.join(unread)}\". Ask the practice which one.")
+        said = []
+        for name in ABOUT_CARE:
+            for row in v2.segments.get(name, []):
+                row, file = row[1:] if name != "IAM" else [row[n] for n in (*range(3, 14), 17) if len(row) > n], False      # not who reported it
+                if name == "OBX" and (_part(row, 1, 1) in ("ED", "RP") or len(row) > 4 and re.search(r"\^(Base64|Hex)\^", row[4], re.I)):
+                    row[4:5], file = [], True
+                kept = [re.sub(r"[A-Za-z0-9+/]{200,}={0,2}", " (a file) ", x) for x in row]
+                if file or kept != row:
+                    self.loss.append(f"The order holds a file ({name}) that the bridge did not read and does not pass on. Ask the practice for it.")
+                words = "; ".join(x for x in map(_all_of, kept) if x)
+                said += [f"{name}: {words}"] if words else []
+        if said:
+            self._note("Other parts of the order, as sent", "\n".join(said))
 
     def _flag(self) -> None:
         """TQ1-9 of the order. 360X: such words mean different things to different practices, so the sender turns them
@@ -1388,8 +1460,10 @@ class _Request:
             sr["reasonReference"] = self.conditions
         if self.insurance:
             sr["insurance"] = self.insurance
-        sr["supportingInfo"] = [_ref(u) for u in self.documents] + self.support
-        task["input"] = [{"type": {"text": "Referral document"}, "valueReference": _ref(u)} for u in self.documents]
+        if self.documents or self.support:
+            sr["supportingInfo"] = [_ref(u) for u in self.documents] + self.support
+        if self.documents:
+            task["input"] = [{"type": {"text": "Referral document"}, "valueReference": _ref(u)} for u in self.documents]
         if self.notes:
             sr["note"] = [{"text": n} for n in self.notes]
         media = [m for root in self.roots for m in extract_observation_media(root)]

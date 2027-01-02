@@ -22,7 +22,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 from urllib.parse import quote
 
-from . import (answer_text, attachments, ccda_to_fhir, cow, document_request, fhir_to_ccda, hl7v2, referral_fhir,
+from . import (answer_text, attachments, ccda_to_fhir, cow, document_request, fhir_to_ccda, hl7v2, order_alone, referral_fhir,
                registry, request_to_fhir, state_machine)
 from .audit import AuditLog, NotAudited, NotRecorded, audited, fingerprint, where
 from .capability_links import CapabilityLinks, LinkExpired, LinkInvalid
@@ -129,10 +129,11 @@ class Adapter:
         """Read one 360X message. What it means is taken from the HL7 v2 message, not from
         the transaction name on the envelope: the same `OSU^O51` can be PCC-55 to PCC-59.
         A real XDM package (a ZIP) is always recognized, whatever codec is configured. So is a C-CDA by itself:
-        without a v2 message, a document can be a new referral and nothing else."""
+        without a v2 message, a document can be a new referral and nothing else. So is a v2 message by itself."""
         zipped = isinstance(raw, bytes) and raw[:2] == b"PK"
         codec = registry.create("codec", "xdm-zip") if zipped else self.codec
-        env = document_request.envelope(raw) if document_request.is_document(raw) else codec.unpack(raw)
+        env = (document_request.envelope(raw) if document_request.is_document(raw) else
+               order_alone.envelope(raw) if order_alone.is_message(raw) else codec.unpack(raw))
         if env.transaction and env.transaction not in state_machine.TRANSACTIONS:
             raise ValueError(f"Unsupported inbound transaction: {env.transaction}")
         alone = env.documents_alone
@@ -171,10 +172,16 @@ class Adapter:
         received, documents = fingerprint(v2.raw), document_request.fingerprint_of(env.documents)
         if alone and known and known.initiated_by == "dental":
             raise ValueError(f"referral {referral_id} was placed by this practice. A document alone can not answer it: send it with its HL7 v2 message")
-        same = known and (known.received_sha256 == received or alone and known.documents_sha256 == documents)
+        bare = known and known.documents_sha256 == document_request.fingerprint_of([])       # only an order came before
+        same = known and (known.received_sha256 == received and (not bare or env.message_alone) or alone and known.documents_sha256 == documents)
         if alone and known and not known.came_alone and not same:
             raise ValueError(f"referral {referral_id} came with an HL7 v2 order before. A document alone can not correct it, because the date to be seen by "
                              "and the insurance would be lost: send it with its order")
+        if env.message_alone and known and known.initiated_by == "dental":
+            raise ValueError(f"referral {referral_id} was placed by this practice. A new order can not take its number")
+        if env.message_alone and known and not bare and not same:
+            raise ValueError(f"referral {referral_id} came with a document before. An HL7 v2 message alone can not correct it, because the document "
+                             "would be lost: send it with its document")
         if same:                                          # the same message again: nothing new to write
             known.note("PCC-55 received again; nothing changed")
             self.store.save(known)
@@ -194,6 +201,12 @@ class Adapter:
                            f"{self.config.organization_oid}.")
         if alone:
             told = v2.told + told + (["It takes the place of a document received before with the same number."] if known else [])
+        elif env.message_alone:
+            told = [order_alone.told(request_to_fhir.says_more(v2))] + told + (["It takes the place of an order received before with the same number."] if known else [])
+        if env.encoding_guessed:
+            told.append("The message is not UTF-8, and MSH-18 does not say how its letters are written, or not in a way that the bridge knows. The bridge read it as Windows does: check names "
+                        "with accents or special letters.")
+        if alone or env.message_alone:
             if known:                                    # a file has no addresses: the ones on record stay
                 env.sender_direct_address = env.sender_direct_address or known.sender_direct_address
                 env.recipient_direct_address = env.recipient_direct_address or known.recipient_direct_address
@@ -201,7 +214,7 @@ class Adapter:
         handler = attachments.InboundAttachmentHandler(
             self.config, self.publisher, getattr(self.publisher, "registry", None))
         bundle = request_to_fhir.transform_request(
-            env.documents, referral_id=referral_id, v2=None if alone else v2, main=v2.main if alone else None, media_handler=handler,
+            env.documents, referral_id=referral_id, v2=None if alone else v2, main=v2.main if alone else None, order_alone=env.message_alone, media_handler=handler,
             loss_notes=loss_notes, told=told)
         loss_notes += _missing_oids(v2, "ask the sender to send it again with the OID", IN_A_DOCUMENT if alone else IN_AN_ORDER)
         _stamp_provenance(bundle)

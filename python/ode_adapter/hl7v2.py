@@ -365,6 +365,29 @@ class V2Message:
             orderer=self.orderer, initiator=self.sender, recipient=self.receiver)
 
 
+WINDOWS = {b: bytes([b]).decode("cp1252") for b in range(0x80, 0xA0) if b not in (0x81, 0x8D, 0x8F, 0x90, 0x9D)}
+
+
+def decode(data: bytes) -> tuple[str, bool]:
+    """(the text, whether its encoding is a guess). UTF-8, else what MSH-18 names, else what Windows programs write."""
+    try:
+        return data.decode("utf-8-sig"), False
+    except UnicodeDecodeError:
+        pass
+    head = re.split(rb"[\r\n]", data, maxsplit=1)[0].split(b"|")
+    named = re.fullmatch(r"8859/(\d{1,2})", head[17].split(b"~")[0].decode("latin-1").strip()) if len(head) > 17 else None
+    if named and named[1] != "1":
+        try:
+            return data.decode(f"iso8859-{int(named[1])}"), False
+        except (LookupError, UnicodeDecodeError):
+            pass
+    guessed = not named or named[1] != "1"
+    try:
+        return data.decode("cp1252"), guessed
+    except UnicodeDecodeError:              # five bytes have no letter there
+        return data.decode("latin-1").translate(WINDOWS), guessed
+
+
 def parse(raw: str) -> V2Message:
     """Read a message. Accepts CR (the standard), LF or CRLF between segments."""
     lines = [s for s in re.split(r"[\r\n]+", raw) if s.strip()]
