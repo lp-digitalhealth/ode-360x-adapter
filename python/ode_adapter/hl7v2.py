@@ -365,6 +365,9 @@ class V2Message:
             orderer=self.orderer, initiator=self.sender, recipient=self.receiver)
 
 
+WINDOWS = {b: bytes([b]).decode("cp1252") for b in range(0x80, 0xA0) if b not in (0x81, 0x8D, 0x8F, 0x90, 0x9D)}
+
+
 def decode(data: bytes) -> tuple[str, bool]:
     """(the text, whether its encoding is a guess). UTF-8, else what MSH-18 names, else what Windows programs write."""
     try:
@@ -378,7 +381,11 @@ def decode(data: bytes) -> tuple[str, bool]:
             return data.decode(f"iso8859-{int(named[1])}"), False
         except (LookupError, UnicodeDecodeError):
             pass
-    return "".join(bytes([b]).decode("cp1252", "ignore") or chr(b) for b in data), not named or named[1] != "1"
+    guessed = not named or named[1] != "1"
+    try:
+        return data.decode("cp1252"), guessed
+    except UnicodeDecodeError:              # five bytes have no letter there
+        return data.decode("latin-1").translate(WINDOWS), guessed
 
 
 def parse(raw: str) -> V2Message:

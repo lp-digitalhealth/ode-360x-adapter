@@ -73,6 +73,7 @@ ABOUT_AN_ENTRY = {"33999-4", "11323-3", "445518008", "225773000", "SEV", "82606-
 TIMING_EVENTS = {"HS", "WAKE", "C", "CM", "CD", "CV", "AC", "ACM", "ACD", "ACV", "PC", "PCM", "PCD", "PCV"}   # the ones FHIR has
 UNITS_OF_TIME = ("s", "min", "h", "d", "wk", "mo", "a")
 READ_SEGMENTS = {"MSH", "PID", "IN1", "ORC", "TQ1", "OBR", "NTE", "DG1", "AL1"}
+ABOUT_CARE = ("OBX", "PRB", "PR1", "RXO", "RXE", "RXR", "RXC")      # segments that 360X does not use in an order, about the patient's health
 CLINICAL = ("Condition", "MedicationRequest", "AllergyIntolerance")
 FACTS = (*CLINICAL, "Coverage", "RelatedPerson")
 # What can differ between two notes that say the same about a problem, a drug or an allergy.
@@ -111,8 +112,19 @@ def transform_request(documents: list[XdmDocument], *, referral_id: str,
 
 
 def says_more(v2: V2Message) -> bool:
-    """Whether the order has more than 360X puts there: a diagnosis, an allergy, or a segment of another kind."""
-    return bool({"DG1", "AL1"} & set(v2.segments) or set(v2.segments) - READ_SEGMENTS)
+    """Whether the order itself says something about the patient's health beside the reason."""
+    return bool(any(_allergies_in(r) for r in v2.segments.get("AL1", [])) or any(_all_of(x) for r in v2.segments.get("DG1", []) for x in r[3:5])
+                or any(name in v2.segments for name in ABOUT_CARE))
+
+
+def _allergies_in(row: list[str]) -> list[str]:
+    """What an AL1 names, in words: its name, or the sender's own (local) one, or a code that is a word. A number alone says nothing to a person."""
+    found = []
+    for cwe in row[3].split("~") if len(row) > 3 else ():
+        code, name, _, local_code, local, *_ = (_part([cwe], 0, n).strip().replace('""', "") for n in range(1, 7))
+        what = name or local or _part([cwe], 0, 9).strip() or next((c for c in (code, local_code) if re.search("[A-Za-z]{2}", c)), "")
+        found += [what] if what else []
+    return found
 
 
 def main_note(trees: list) -> int:
@@ -195,7 +207,7 @@ class _Request:
         rows = lambda name: v2.segments.get(name, [])
         words = lambda row, n: _part(row, n, 2) or _part(row, n, 1)
         said = [f"Diagnosis: {words(r, 3) or _part(r, 4, 1)}" for r in rows("DG1")]
-        said += [f"Allergy: {words(r, 3)}" + (f" ({_as_read(r[5])})" if len(r) > 5 and _as_read(r[5]) else "") for r in rows("AL1")]
+        said += [f"Allergy: {', '.join(_allergies_in(r)) or words(r, 3) or '(not readable)'}" + (f" ({_as_read(r[5])})" if len(r) > 5 and _as_read(r[5]) else "") for r in rows("AL1")]
         if v2.note:
             said.insert(0, v2.note)
         if said:
@@ -234,18 +246,24 @@ class _Request:
 
     def _only_in_the_order(self, v2: V2Message) -> None:
         """No document came, so the order can be the only place where something stands. An allergy has to be seen as one: in words, without a
-        code. The segments that 360X does not use are quoted."""
+        code. Segments about care are quoted. Others, such as those of an insured person, can hold private numbers: they are only named."""
         for row in v2.segments.get("AL1", []):
-            what, reaction = _part(row, 3, 2) or _part(row, 3, 1), _as_read(row[5]) if len(row) > 5 else ""
-            if what:
-                self._allergy(None, None, what + (f" ({reaction})" if reaction else ""))
+            names, reaction = _allergies_in(row), _as_read(row[5]) if len(row) > 5 else ""
+            for what in names:
+                none = NO_ALLERGIES.fullmatch(what.strip(" ."))
+                self._allergy(None, None, f"No known allergies (the order says: {what})" if none else what + (f" ({reaction})" if reaction else ""))
+            if not names and any(_all_of(x) for x in row[2:]):
+                self.loss.append("The order names an allergy in a way that the bridge can not read. Ask the practice which one.")
         said = []
-        for name in sorted(set(v2.segments) - READ_SEGMENTS):
-            for row in v2.segments[name]:
-                files = [x for x in row[1:] if re.search(r"[A-Za-z0-9+/=]{200}", x)]
-                if files:
+        for name in ABOUT_CARE:
+            for row in v2.segments.get(name, []):
+                row, file = row[1:], False
+                if name == "OBX" and (_part(row, 1, 1) in ("ED", "RP") or len(row) > 4 and re.search(r"\^(Base64|Hex)\^", row[4], re.I)):
+                    row[4:5], file = [], True
+                kept = [re.sub(r"[A-Za-z0-9+/]{200,}={0,2}", " (a file) ", x) for x in row]
+                if file or kept != row:
                     self.loss.append(f"The order holds a file ({name}) that the bridge did not read and does not pass on. Ask the practice for it.")
-                words = "; ".join(x for x in (_all_of(x) for x in row[1:] if x not in files) if x)
+                words = "; ".join(x for x in map(_all_of, kept) if x)
                 said += [f"{name}: {words}"] if words else []
         if said:
             self._note("Other parts of the order, as sent", "\n".join(said))

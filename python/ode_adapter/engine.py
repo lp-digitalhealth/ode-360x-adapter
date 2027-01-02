@@ -204,7 +204,7 @@ class Adapter:
         elif env.message_alone:
             told = [order_alone.told(request_to_fhir.says_more(v2))] + told + (["It takes the place of an order received before with the same number."] if known else [])
         if env.encoding_guessed:
-            told.append("The message is not UTF-8, and does not say in MSH-18 how its letters are written. The bridge read it as Windows does: check names "
+            told.append("The message is not UTF-8, and MSH-18 does not say how its letters are written, or not in a way that the bridge knows. The bridge read it as Windows does: check names "
                         "with accents or special letters.")
         if alone or env.message_alone:
             if known:                                    # a file has no addresses: the ones on record stay

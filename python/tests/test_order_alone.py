@@ -66,11 +66,36 @@ def test_what_the_order_says_of_allergies_and_diagnoses_is_carried_in_words():
     more = order().rstrip(b"\r\n") + b"\rDG1|1||N18.5^Chronic kidney disease, stage 5^I10\rAL1|1|DA|^Penicillin|MO|Hives\r"
     (sr,) = of(adapter().handle_inbound(more), "ServiceRequest")
     words = " ".join(n["text"] for n in sr["note"])
+    assert "Chronic kidney disease, stage 5" in words and "Allergy: Penicillin (Hives)" in words
     done = adapter().handle_inbound(more)
     (allergy,) = of(done, "AllergyIntolerance")
     assert allergy["code"] == {"text": "Penicillin (Hives)"} and allergy["clinicalStatus"]
-    assert "read the notes" in done["loss_notes"][0] and "has none" not in done["loss_notes"][0]
-    assert "Chronic kidney disease, stage 5" in words and "Allergy: Penicillin (Hives)" in words
+    assert "read the notes" in done["loss_notes"][0] and "There may be more" in done["loss_notes"][0]
+
+
+def with_rows(*rows: str) -> dict:
+    return adapter().handle_inbound(order().rstrip(b"\r\n") + "".join("\r" + r for r in rows).encode() + b"\r")
+
+
+@pytest.mark.parametrize("row, shown", [
+    ("AL1|1|DA|^NKDA", ["No known allergies (the order says: NKDA)"]), ("AL1|1|DA|^None", ["No known allergies (the order says: None)"]),
+    ("AL1|1|DA|^No known drug allergies", ["No known allergies (the order says: No known drug allergies)"]),
+    ("AL1|1|FA|^^^^Peanut", ["Peanut"]), ("AL1|1|DA|^Penicillin~^Latex", ["Penicillin", "Latex"]), ("AL1|1|DA|PCN", ["PCN"]), ("AL1|1", [])])
+def test_how_an_order_names_an_allergy(row, shown):
+    assert [a["code"]["text"] for a in of(with_rows(row), "AllergyIntolerance")] == shown
+
+
+@pytest.mark.parametrize("row", ["AL1|1|DA|716186003^^SCT", "AL1|1|DA|^|MO|Hives"])
+def test_an_allergy_that_can_not_be_read_is_told(row):
+    done = with_rows(row)
+    assert of(done, "AllergyIntolerance") == [] and any("names an allergy in a way" in x for x in done["loss_notes"])
+
+
+def test_private_numbers_and_harmless_segments_are_only_named():
+    done = with_rows("PV1|1|O", "IN2||123456789", "GT1|1||Brooks^Dana||||||||||123456780", "NK1|1|Brooks^Lee")
+    everything = str(done["bundle"]) + str(done["loss_notes"])
+    assert "123456789" not in everything and "123456780" not in everything and "IN2" in everything
+    assert "does not mean that the patient has none" in done["loss_notes"][0]
 
 
 @pytest.mark.parametrize("change", [
@@ -100,6 +125,18 @@ def test_what_stands_only_in_a_segment_that_360x_does_not_use_is_quoted():
     words = " ".join(n["text"] for n in of(done, "ServiceRequest")[0]["note"])
     assert "Warfarin 5 mg daily" in words and "QUJD" not in words
     assert any("holds a file (OBX)" in x for x in done["loss_notes"])
+
+
+@pytest.mark.parametrize("row, kept, file", [
+    ("OBX|1|TX|^Meds||Warfarin 5 mg " + "=" * 220 + " latex", ("Warfarin 5 mg", "latex"), False),
+    ("OBX|1|TX|^Meds||Warfarin 5 mg~" + "QUJD" * 100, ("Warfarin 5 mg",), True),
+    ("OBX|1|ED|^Letter||^^PDF^Base64^" + "\\.br\\".join(["QUJD" * 19] * 9), ("Letter",), True),
+    ("RXO|^Warfarin", ("Warfarin",), False)], ids=["a ruled line", "words beside a file", "a file in lines", "a drug"])
+def test_words_are_kept_and_files_are_told(row, kept, file):
+    done = with_rows(row)
+    words = " ".join(n["text"] for n in of(done, "ServiceRequest")[0]["note"])
+    assert all(w in words for w in kept) and "QUJDQUJD" not in words
+    assert any("holds a file" in x for x in done["loss_notes"]) == file
 
 
 def test_a_package_or_an_envelope_whose_document_is_missing_is_still_refused():

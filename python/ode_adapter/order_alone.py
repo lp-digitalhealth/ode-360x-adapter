@@ -29,6 +29,6 @@ def envelope(raw: bytes) -> InboundEnvelope:
 
 def told(says_more: bool) -> str:
     """`says_more`: the order itself has something about the patient's health."""
-    return "This referral came as an HL7 v2 order alone, without a document. No list of medications, allergies or health problems was sent" + (
-        ", only what the order itself says: read the notes. There may be more: ask the practice." if says_more else
-        ". That does not mean that the patient has none: ask the practice.")
+    return "This referral came as an HL7 v2 order alone, without a document. No list of medications, allergies or health problems was sent. " + (
+        "The order itself says something about the patient's health: read the notes. " if says_more else "") + (
+        "That does not mean that the patient has none: ask the practice." if not says_more else "There may be more: ask the practice.")
