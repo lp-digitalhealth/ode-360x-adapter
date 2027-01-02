@@ -114,18 +114,22 @@ def transform_request(documents: list[XdmDocument], *, referral_id: str,
 
 def says_more(v2: V2Message) -> bool:
     """Whether the order itself says something about the patient's health beside the reason."""
-    return bool(any(_allergies_in(r) for r in v2.segments.get("AL1", [])) or any(_all_of(x) for r in v2.segments.get("DG1", []) for x in r[3:5])
+    return bool(any(any(_allergies_in(r)) for r in v2.segments.get("AL1", [])) or any(_all_of(x) for r in v2.segments.get("DG1", []) for x in r[3:5])
                 or any(name in v2.segments for name in ABOUT_CARE))
 
 
-def _allergies_in(row: list[str]) -> list[str]:
-    """What an AL1 names, in words: its name, or the sender's own (local) one, or a code that is a word. A number alone says nothing to a person."""
-    found = []
+def _allergies_in(row: list[str]) -> tuple[list[str], list[str]]:
+    """(the allergies that an AL1 or IAM names in words, what can not be read as one). Each repetition that holds anything is in one of the two."""
+    names, unread = [], []
     for cwe in row[3].split("~") if len(row) > 3 else ():
-        code, name, _, local_code, local, *_ = (_part([cwe], 0, n).strip().replace('""', "") for n in range(1, 7))
-        what = name or local or _part([cwe], 0, 9).strip() or next((c for c in (code, local_code) if re.fullmatch("[A-Za-z][A-Za-z ]+", c)), "")
-        found += [what] if what and not NOT_AN_ALLERGY.fullmatch(what.strip(" .")) else []
-    return found
+        code, name, _, local_code, local = (_part([cwe], 0, n).strip().replace('""', "") for n in range(1, 6))
+        words = [name, local, _part([cwe], 0, 9).strip(), *(c for c in (code, local_code) if re.fullmatch(r"\D*[A-Za-z]{3}\D*", c))]
+        what = next((w for w in words if w and not NOT_AN_ALLERGY.fullmatch(w.strip(" ."))), None)
+        if what or _all_of(cwe):
+            (names if what else unread).append(what or _all_of(cwe))
+    if not names and not unread and any(_all_of(x) for x in row[4:6]):       # a reaction, and not to what
+        unread.append("no name")
+    return names, unread
 
 
 def main_note(trees: list) -> int:
@@ -208,7 +212,7 @@ class _Request:
         rows = lambda name: v2.segments.get(name, [])
         words = lambda row, n: _part(row, n, 2) or _part(row, n, 1)
         said = [f"Diagnosis: {words(r, 3) or _part(r, 4, 1)}" for r in rows("DG1")]
-        said += [f"Allergy: {', '.join(_allergies_in(r)) or words(r, 3) or '(not readable)'}" + (f" ({_as_read(r[5])})" if len(r) > 5 and _as_read(r[5]) else "") for r in rows("AL1")]
+        said += [f"Allergy: {', '.join(sum(_allergies_in(r), []))}" + (f" ({_as_read(r[5])})" if len(r) > 5 and _as_read(r[5]) else "") for r in rows("AL1")]
         if v2.note:
             said.insert(0, v2.note)
         if said:
@@ -248,19 +252,28 @@ class _Request:
     def _only_in_the_order(self, v2: V2Message) -> None:
         """No document came, so the order can be the only place where something stands. An allergy has to be seen as one: in words, without a
         code. Segments about care are quoted. Others, such as those of an insured person, can hold private numbers: they are only named."""
+        shown = set()
         for row in v2.segments.get("AL1", []) + v2.segments.get("IAM", []):       # the two have the same first fields
-            names, reaction = _allergies_in(row), _as_read(row[5]) if len(row) > 5 else ""
+            names, unread = _allergies_in(row)
+            reaction = _as_read(row[5]) if len(row) > 5 else ""
+            if row[0] == "IAM" and (_part(row, 6, 1).upper() == "D" or _part(row, 17, 1).strip().upper() not in ("", "A", "ACTIVE")):
+                self.loss.append(f"The order lists an allergy as deleted or not active: \"{', '.join(names + unread)}\". It is in the notes only.")
+                continue
             for what in names:
                 if NO_ALLERGIES.fullmatch(what.strip(" .")) and not what.lower().startswith("no known"):
-                    drugs = "drug " if re.search("nkda|drug|medic", what, re.I) else ""
-                    what, reaction = f"No known {drugs}allergies (the order says: {what})", ""
-                self._allergy(None, None, what + (f" ({reaction})" if reaction else ""))
-            if not names and any(_all_of(x) for x in row[2:]):
-                self.loss.append("The order names an allergy in a way that the bridge can not read. Ask the practice which one.")
+                    of = "drug " if re.search("nkda|drug|medic", what, re.I) else "food " if re.search("food", what, re.I) else ""
+                    text = f"No known {of}allergies (the order says: {what})"
+                else:
+                    text = what + (f" ({reaction})" if reaction else "")
+                if text.casefold() not in shown:
+                    shown.add(text.casefold())
+                    self._allergy(None, None, text)
+            if unread:
+                self.loss.append(f"The order names an allergy in a way that the bridge can not read: \"{', '.join(unread)}\". Ask the practice which one.")
         said = []
         for name in ABOUT_CARE:
             for row in v2.segments.get(name, []):
-                row, file = row[1:], False
+                row, file = row[1:] if name != "IAM" else [row[n] for n in (3, 4, 5, 6, 17) if len(row) > n], False      # not who reported it
                 if name == "OBX" and (_part(row, 1, 1) in ("ED", "RP") or len(row) > 4 and re.search(r"\^(Base64|Hex)\^", row[4], re.I)):
                     row[4:5], file = [], True
                 kept = [re.sub(r"[A-Za-z0-9+/]{200,}={0,2}", " (a file) ", x) for x in row]

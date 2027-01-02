@@ -81,6 +81,9 @@ def with_rows(*rows: str) -> dict:
     ("AL1|1|DA|^NKDA", ["No known drug allergies (the order says: NKDA)"]), ("AL1|1|DA|^None", ["No known allergies (the order says: None)"]),
     ("AL1|1|DA|^No known drug allergies", ["No known drug allergies"]),
     ("AL1|1|FA|^^^^Peanut", ["Peanut"]), ("AL1|1|DA|^Penicillin~^Latex", ["Penicillin", "Latex"]), ("AL1|1|DA|PCN", ["PCN"]), ("IAM|1|DA|^Penicillin|MO|Hives", ["Penicillin (Hives)"]),
+    ("AL1|1|DA|SULFA-TMP~^Latex", ["SULFA-TMP", "Latex"]), ("AL1|1|DA|PENICILLIN^Unknown", ["PENICILLIN"]), ("AL1|1|DA|^Unknown^L^123^Penicillin^L", ["Penicillin"]),
+    ("AL1|1|FA|^No food allergies", ["No known food allergies (the order says: No food allergies)"]),
+    ("AL1|1|DA|^Latex\rIAM|1|DA|^Latex", ["Latex"]), ("IAM|1|DA|^Latex||||||||||||||A^Active", ["Latex"]),
     ("AL1|1|DA|^No known allergies to latex", ["No known allergies to latex"]), ("AL1|1", [])])
 def test_how_an_order_names_an_allergy(row, shown):
     assert [a["code"]["text"] for a in of(with_rows(row), "AllergyIntolerance")] == shown
@@ -90,6 +93,24 @@ def test_how_an_order_names_an_allergy(row, shown):
 def test_an_allergy_that_can_not_be_read_is_told(row):
     done = with_rows(row)
     assert of(done, "AllergyIntolerance") == [] and any("names an allergy in a way" in x for x in done["loss_notes"])
+
+
+def test_no_allergy_in_a_list_is_lost():
+    done = with_rows("AL1|1|DA|7980^^RXNORM~^Latex")
+    assert [a["code"]["text"] for a in of(done, "AllergyIntolerance")] == ["Latex"]
+    assert any("can not read" in x and "7980" in x for x in done["loss_notes"])
+
+
+@pytest.mark.parametrize("row", ["IAM|1|DA|^Penicillin|MO|Hives|D", "IAM|1|DA|^Penicillin|MO|Hives||||||||||||I^Inactive"])
+def test_an_allergy_that_is_over_is_not_shown_as_one(row):
+    done = with_rows(row)
+    assert of(done, "AllergyIntolerance") == []
+    assert any("deleted or not active" in x and "Penicillin" in x for x in done["loss_notes"])
+
+
+def test_who_reported_an_allergy_is_not_passed_on():
+    done = with_rows("IAM|1|DA|^Penicillin|||||||||||Reporter^Rita|9 Hill Rd")
+    assert "Penicillin" in str(done["bundle"]) and "Rita" not in str(done) and "Hill Rd" not in str(done)
 
 
 def test_private_numbers_and_harmless_segments_are_only_named():
